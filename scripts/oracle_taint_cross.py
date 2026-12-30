@@ -20,17 +20,24 @@ C_SRC = r"""
 int printf(const char *fmt, ...);
 int system(const char *cmd);
 char *getenv(const char *name);
+char *fgets(char *s, int size, void *stream);
+int read(int fd, void *buf, size_t count);
 int safe_cmd(void) { return system("echo ok"); }
 int unsafe_env(void) { char *p = getenv("BRAY_TEST"); return system(p); }
 int unsafe_fmt(char *user) { return printf(user); }
 int safe_fmt(char *user) { return printf("hi %s\n", user); }
-int entry_fn(void) { return safe_cmd() + unsafe_env() + unsafe_fmt("x") + safe_fmt("y"); }
+int unsafe_fgets(void *fp) { char buf[64]; fgets(buf, 64, fp); return system(buf); }
+int unsafe_read(int fd) { char buf[64]; read(fd, buf, 64); return system(buf); }
+int entry_fn(void) { return safe_cmd() + unsafe_env() + unsafe_fmt("x") + safe_fmt("y") + unsafe_fgets(0) + unsafe_read(0); }
 """
 
 STUB_SRC = r"""
+#include <stddef.h>
 int printf(const char *fmt, ...) { (void)fmt; return 0; }
 int system(const char *cmd) { (void)cmd; return 0; }
 char *getenv(const char *name) { (void)name; return 0; }
+char *fgets(char *s, int size, void *stream) { (void)size; (void)stream; return s; }
+int read(int fd, void *buf, size_t count) { (void)fd; (void)buf; (void)count; return 0; }
 """
 
 
@@ -42,7 +49,7 @@ def find_tool(names):
     return None
 
 
-def check_case(bray, binary, arch, fn, exp_rule, exp_source):
+def check_case(bray, binary, arch, opt, fn, exp_rule, exp_source, exp_prov="taint"):
     r = subprocess.run(
         [bray, "taint", binary, "--func", fn, "--format", "json"],
         capture_output=True, text=True, check=True,
@@ -51,15 +58,15 @@ def check_case(bray, binary, arch, fn, exp_rule, exp_source):
     findings = d.get("findings", [])
     if exp_rule is None:
         if len(findings) != 0:
-            raise AssertionError(f"[{arch} {fn}] expected 0 findings, got {findings}")
-        print(f"PASS [taint-oracle {arch} {fn}]: 0 findings (no FP)")
+            raise AssertionError(f"[{arch} {opt} {fn}] expected 0 findings, got {findings}")
+        print(f"PASS [taint-oracle {arch} {opt} {fn}]: 0 findings (no FP)")
     else:
         if len(findings) != 1:
-            raise AssertionError(f"[{arch} {fn}] expected 1 finding ({exp_rule}), got {findings}")
+            raise AssertionError(f"[{arch} {opt} {fn}] expected 1 finding ({exp_rule}), got {findings}")
         f = findings[0]
-        if f.get("rule_id") != exp_rule or f.get("source") != exp_source:
-            raise AssertionError(f"[{arch} {fn}] expected ({exp_rule}, {exp_source}), got {f}")
-        print(f"PASS [taint-oracle {arch} {fn}]: {f['rule_id']} {f['sink']} {f['source']}")
+        if f.get("rule_id") != exp_rule or f.get("source") != exp_source or f.get("provenance") != exp_prov:
+            raise AssertionError(f"[{arch} {opt} {fn}] expected ({exp_rule}, {exp_prov}, {exp_source}), got {f}")
+        print(f"PASS [taint-oracle {arch} {opt} {fn}]: {f['rule_id']} {f['sink']} {f['provenance']}:{f['source']}")
 
 
 def main():
@@ -86,37 +93,43 @@ def main():
             f.write(STUB_SRC)
 
         if gcc:
-            elf = os.path.join(td, "x86_64.elf")
-            subprocess.run([gcc, "-O1", "-o", elf, cm_path], check=True)
-            check_case(bray, elf, "x86_64", "safe_cmd", None, None)
-            check_case(bray, elf, "x86_64", "unsafe_env", "TAINT001", "ret:getenv")
-            check_case(bray, elf, "x86_64", "unsafe_fmt", "TAINT002", "param:rdi")
-            check_case(bray, elf, "x86_64", "safe_fmt", None, None)
+            for opt in ["-O0", "-O1"]:
+                elf = os.path.join(td, f"x86_64_{opt}.elf")
+                subprocess.run([gcc, opt, "-o", elf, cm_path], check=True)
+                check_case(bray, elf, "x86_64", opt, "safe_cmd", None, None)
+                check_case(bray, elf, "x86_64", opt, "unsafe_env", "TAINT001", "ret:getenv")
+                check_case(bray, elf, "x86_64", opt, "unsafe_fmt", "TAINT002", "param:rdi")
+                check_case(bray, elf, "x86_64", opt, "safe_fmt", None, None)
+                check_case(bray, elf, "x86_64", opt, "unsafe_fgets", "TAINT001", "out:fgets")
+                check_case(bray, elf, "x86_64", opt, "unsafe_read", "TAINT001", "out:read")
 
         if clang and lld:
-            for arch, flags, param_src in [
-                ("aarch64", ["--target=aarch64-linux-gnu", "-O1"], "param:x0"),
-                ("riscv64", ["--target=riscv64-unknown-elf", "-march=rv64imc", "-mabi=lp64", "-O1"], "param:a0"),
-            ]:
-                o1 = os.path.join(td, f"{arch}.o")
-                o2 = os.path.join(td, f"{arch}_s.o")
-                ex = os.path.join(td, f"{arch}.elf")
-                c_res = subprocess.run(
-                    [clang, *flags, "-ffreestanding", "-fno-stack-protector", "-c", c_path, "-o", o1],
-                    capture_output=True, text=True,
-                )
-                if c_res.returncode != 0:
-                    print(f"SKIP [{arch}]: clang target unavailable")
-                    continue
-                subprocess.run(
-                    [clang, *flags, "-ffreestanding", "-fno-stack-protector", "-c", s_path, "-o", o2],
-                    check=True,
-                )
-                subprocess.run([lld, "-e", "entry_fn", "-o", ex, o1, o2], check=True)
-                check_case(bray, ex, arch, "safe_cmd", None, None)
-                check_case(bray, ex, arch, "unsafe_env", "TAINT001", "ret:getenv")
-                check_case(bray, ex, arch, "unsafe_fmt", "TAINT002", param_src)
-                check_case(bray, ex, arch, "safe_fmt", None, None)
+            for opt in ["-O0", "-O1"]:
+                for arch, flags, param_src in [
+                    ("aarch64", ["--target=aarch64-linux-gnu", opt], "param:x0"),
+                    ("riscv64", ["--target=riscv64-unknown-elf", "-march=rv64imc", "-mabi=lp64", opt], "param:a0"),
+                ]:
+                    o1 = os.path.join(td, f"{arch}_{opt}.o")
+                    o2 = os.path.join(td, f"{arch}_{opt}_s.o")
+                    ex = os.path.join(td, f"{arch}_{opt}.elf")
+                    c_res = subprocess.run(
+                        [clang, *flags, "-ffreestanding", "-fno-stack-protector", "-c", c_path, "-o", o1],
+                        capture_output=True, text=True,
+                    )
+                    if c_res.returncode != 0:
+                        print(f"SKIP [{arch} {opt}]: clang target unavailable")
+                        continue
+                    subprocess.run(
+                        [clang, *flags, "-ffreestanding", "-fno-stack-protector", "-c", s_path, "-o", o2],
+                        check=True,
+                    )
+                    subprocess.run([lld, "-e", "entry_fn", "-o", ex, o1, o2], check=True)
+                    check_case(bray, ex, arch, opt, "safe_cmd", None, None)
+                    check_case(bray, ex, arch, opt, "unsafe_env", "TAINT001", "ret:getenv")
+                    check_case(bray, ex, arch, opt, "unsafe_fmt", "TAINT002", param_src)
+                    check_case(bray, ex, arch, opt, "safe_fmt", None, None)
+                    check_case(bray, ex, arch, opt, "unsafe_fgets", "TAINT001", "out:fgets")
+                    check_case(bray, ex, arch, opt, "unsafe_read", "TAINT001", "out:read")
 
 
 if __name__ == "__main__":

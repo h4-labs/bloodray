@@ -1,6 +1,6 @@
 Package {
     name: "bloodray_wasm"
-    version: "4.7.0"
+    version: "4.8.0"
     deps: [
         Dep { name: "bloodray_core", source: .Path { path: "../core" }, caps: [] }
     ]
