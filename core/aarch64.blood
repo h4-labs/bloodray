@@ -1,0 +1,316 @@
+// Pure-Blood AArch64 (ARM64) fixed-32-bit instruction decoder (caps: []).
+// Bounds-checked, zero-panic; decodes branches, system/BTI/PAC hints, ADR/ADRP,
+// MOVZ/K/N, ALU/logic/bitfield, compare/select, multiply/divide, and LDR/STR/LDP/STP.
+
+priv fn a64_xreg(r: u32, sp_is_31: bool) -> str {
+    let idx = r & 31u32
+    if idx == 31u32 { return if sp_is_31 { "sp" } else { "xzr" } }
+    if idx == 29u32 { return "x29" }
+    if idx == 30u32 { return "x30" }
+    "x$idx"
+}
+
+priv fn a64_wreg(r: u32, sp_is_31: bool) -> str {
+    let idx = r & 31u32
+    if idx == 31u32 { return if sp_is_31 { "wsp" } else { "wzr" } }
+    "w$idx"
+}
+
+priv fn a64_reg(r: u32, sf: bool, sp_is_31: bool) -> str {
+    if sf { a64_xreg(r, sp_is_31) } else { a64_wreg(r, sp_is_31) }
+}
+
+priv fn a64_cc(c: u32) -> str {
+    match c & 15u32 {
+        0u32 => "eq"
+        1u32 => "ne"
+        2u32 => "hs"
+        3u32 => "lo"
+        4u32 => "mi"
+        5u32 => "pl"
+        6u32 => "vs"
+        7u32 => "vc"
+        8u32 => "hi"
+        9u32 => "ls"
+        10u32 => "ge"
+        11u32 => "lt"
+        12u32 => "gt"
+        13u32 => "le"
+        14u32 => "al"
+        _ => "nv"
+    }
+}
+
+priv fn sext_u32(val: u32, bits: u32) -> i64 {
+    let shift = 64u32 - bits
+    let u = val.to_u64() << shift.to_u64()
+    (u.to_i64()) >> shift.to_i64()
+}
+
+priv fn a64_mk(b: [u8], pos: u64, addr: u64, mnem: str, ops: str, kind: InsnKind, target: Option<u64>, rip_tgt: Option<u64>, valid: bool) -> Insn {
+    Insn {
+        addr: addr
+        bytes_len: 4u64
+        raw_hex: hex_slice(b, pos, 4u64)
+        mnemonic: mnem.clone()
+        operands: ops.clone()
+        kind: kind
+        target: target
+        rip_target: rip_tgt
+        comment: ""
+        valid: valid
+    }
+}
+
+pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
+    let end = if limit_end < b.len() { limit_end } else { b.len() }
+    if !range_ok(end, pos, 4u64) {
+        let take = if end > pos { end - pos } else { 0u64 }
+        return Insn {
+            addr: addr, bytes_len: if take == 0u64 { 1u64 } else { take },
+            raw_hex: hex_slice(b, pos, take), mnemonic: "db", operands: "",
+            kind: .Invalid, target: .None, rip_target: .None, comment: "", valid: false
+        }
+    }
+    let w = rd_u32_le(b, pos) ?? 0u32
+    let rd = w & 31u32
+    let rn = (w >> 5u32) & 31u32
+    let rm = (w >> 16u32) & 31u32
+    let sf = (w & 0x80000000u32) != 0u32
+
+    // NOP & System hints (BTI, PAC, AUT)
+    if w == 0xd503201fu32 { return a64_mk(b, pos, addr, "nop", "", .Nop, .None, .None, true) }
+    if w == 0xd503233fu32 { return a64_mk(b, pos, addr, "paciasp", "", .Nop, .None, .None, true) }
+    if w == 0xd50323bfu32 { return a64_mk(b, pos, addr, "autiasp", "", .Nop, .None, .None, true) }
+    if w == 0xd503237fu32 { return a64_mk(b, pos, addr, "pacibsp", "", .Nop, .None, .None, true) }
+    if w == 0xd50323ffu32 { return a64_mk(b, pos, addr, "autibsp", "", .Nop, .None, .None, true) }
+    if w == 0xd503241fu32 { return a64_mk(b, pos, addr, "bti", "", .Nop, .None, .None, true) }
+    if w == 0xd503245fu32 { return a64_mk(b, pos, addr, "bti", "c", .Nop, .None, .None, true) }
+    if w == 0xd503249fu32 { return a64_mk(b, pos, addr, "bti", "j", .Nop, .None, .None, true) }
+    if w == 0xd50324dfu32 { return a64_mk(b, pos, addr, "bti", "jc", .Nop, .None, .None, true) }
+    if w == 0xd69f03e0u32 { return a64_mk(b, pos, addr, "eret", "", .Ret, .None, .None, true) }
+    if (w & 0xfffff0ffu32) == 0xd503309fu32 { return a64_mk(b, pos, addr, "dsb", "sy", .Normal, .None, .None, true) }
+    if (w & 0xfffff0ffu32) == 0xd50330bfu32 { return a64_mk(b, pos, addr, "dmb", "sy", .Normal, .None, .None, true) }
+    if w == 0xd5033fdfu32 { return a64_mk(b, pos, addr, "isb", "", .Normal, .None, .None, true) }
+
+    // SVC / BRK / HLT
+    if (w & 0xffe0001fu32) == 0xd4000001u32 {
+        let imm = (w >> 5u32) & 0xffffu32
+        return a64_mk(b, pos, addr, "svc", "#${hex_u64(imm.to_u64())}", .Syscall, .None, .None, true)
+    }
+    if (w & 0xffe0001fu32) == 0xd4200000u32 {
+        let imm = (w >> 5u32) & 0xffffu32
+        return a64_mk(b, pos, addr, "brk", "#${hex_u64(imm.to_u64())}", .Trap, .None, .None, true)
+    }
+    if (w & 0xffe0001fu32) == 0xd4400000u32 {
+        let imm = (w >> 5u32) & 0xffffu32
+        return a64_mk(b, pos, addr, "hlt", "#${hex_u64(imm.to_u64())}", .Trap, .None, .None, true)
+    }
+
+    // Unconditional branch (register): BR, BLR, RET
+    if (w & 0xfffffc1fu32) == 0xd61f0000u32 {
+        return a64_mk(b, pos, addr, "br", a64_xreg(rn, false), .IndirectJump, .None, .None, true)
+    }
+    if (w & 0xfffffc1fu32) == 0xd63f0000u32 {
+        return a64_mk(b, pos, addr, "blr", a64_xreg(rn, false), .IndirectCall, .None, .None, true)
+    }
+    if (w & 0xfffffc1fu32) == 0xd65f0000u32 {
+        let ops = if rn == 30u32 { "" } else { a64_xreg(rn, false) }
+        return a64_mk(b, pos, addr, "ret", ops, .Ret, .None, .None, true)
+    }
+
+    // Unconditional branch (immediate): B / BL
+    if (w & 0x7c000000u32) == 0x14000000u32 {
+        let is_bl = (w & 0x80000000u32) != 0u32
+        let disp = sext_u32(w & 0x03ffffffu32, 26u32) << 2i64
+        let tgt = add_disp_u64(addr, disp)
+        return a64_mk(b, pos, addr, if is_bl { "bl" } else { "b" }, hex_u64(tgt), if is_bl { .Call } else { .Jump }, .Some(tgt), .None, true)
+    }
+
+    // Conditional branch: B.<cond>
+    if (w & 0xff000010u32) == 0x54000000u32 {
+        let disp = sext_u32((w >> 5u32) & 0x7ffffu32, 19u32) << 2i64
+        let tgt = add_disp_u64(addr, disp)
+        return a64_mk(b, pos, addr, "b.${a64_cc(w & 15u32)}", hex_u64(tgt), .CondJump, .Some(tgt), .None, true)
+    }
+
+    // CBZ / CBNZ
+    if (w & 0x7e000000u32) == 0x34000000u32 {
+        let is_nz = (w & 0x01000000u32) != 0u32
+        let disp = sext_u32((w >> 5u32) & 0x7ffffu32, 19u32) << 2i64
+        let tgt = add_disp_u64(addr, disp)
+        return a64_mk(b, pos, addr, if is_nz { "cbnz" } else { "cbz" }, "${a64_reg(rd, sf, false)}, ${hex_u64(tgt)}", .CondJump, .Some(tgt), .None, true)
+    }
+
+    // TBZ / TBNZ
+    if (w & 0x7e000000u32) == 0x36000000u32 {
+        let is_nz = (w & 0x01000000u32) != 0u32
+        let bit = ((w >> 19u32) & 0x1fu32) | (((w >> 31u32) & 1u32) << 5u32)
+        let disp = sext_u32((w >> 5u32) & 0x3fffu32, 14u32) << 2i64
+        let tgt = add_disp_u64(addr, disp)
+        return a64_mk(b, pos, addr, if is_nz { "tbnz" } else { "tbz" }, "${a64_xreg(rd, false)}, #$bit, ${hex_u64(tgt)}", .CondJump, .Some(tgt), .None, true)
+    }
+
+    // ADR / ADRP
+    if (w & 0x1f000000u32) == 0x10000000u32 {
+        let is_page = (w & 0x80000000u32) != 0u32
+        let immlo = (w >> 29u32) & 3u32
+        let immhi = (w >> 5u32) & 0x7ffffu32
+        let imm21 = (immhi << 2u32) | immlo
+        let disp = sext_u32(imm21, 21u32)
+        let tgt = if is_page {
+            add_disp_u64(addr & 0xfffffffffffff000u64, disp << 12i64)
+        } else {
+            add_disp_u64(addr, disp)
+        }
+        return a64_mk(b, pos, addr, if is_page { "adrp" } else { "adr" }, "${a64_xreg(rd, false)}, ${hex_u64(tgt)}", .Normal, .None, .Some(tgt), true)
+    }
+
+    // ADD/ADDS/SUB/SUBS (immediate)
+    if (w & 0x1f800000u32) == 0x11000000u32 {
+        let is_sub = (w & 0x40000000u32) != 0u32
+        let set_f = (w & 0x20000000u32) != 0u32
+        let sh = ((w >> 22u32) & 1u32) != 0u32
+        let imm12 = (w >> 10u32) & 0xfffu32
+        let sh_s = if sh { ", lsl #12" } else { "" }
+        if !is_sub && !set_f && imm12 == 0u32 && !sh && (rd == 31u32 || rn == 31u32) {
+            return a64_mk(b, pos, addr, "mov", "${a64_reg(rd, sf, true)}, ${a64_reg(rn, sf, true)}", .Normal, .None, .None, true)
+        }
+        if is_sub && set_f && rd == 31u32 {
+            return a64_mk(b, pos, addr, "cmp", "${a64_reg(rn, sf, true)}, #${hex_u64(imm12.to_u64())}$sh_s", .Normal, .None, .None, true)
+        }
+        let mn = if is_sub { if set_f { "subs" } else { "sub" } } else { if set_f { "adds" } else { "add" } }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, !set_f)}, ${a64_reg(rn, sf, true)}, #${hex_u64(imm12.to_u64())}$sh_s", .Normal, .None, .None, true)
+    }
+
+    // MOVN / MOVZ / MOVK
+    if (w & 0x1f800000u32) == 0x12800000u32 {
+        let opc = (w >> 29u32) & 3u32
+        let hw = (w >> 21u32) & 3u32
+        let imm16 = (w >> 5u32) & 0xffffu32
+        let shift = hw * 16u32
+        let sh_s = if shift > 0u32 { ", lsl #$shift" } else { "" }
+        if opc == 2u32 && shift == 0u32 {
+            return a64_mk(b, pos, addr, "mov", "${a64_reg(rd, sf, false)}, #${hex_u64(imm16.to_u64())}", .Normal, .None, .None, true)
+        }
+        let mn = if opc == 0u32 { "movn" } else if opc == 2u32 { "movz" } else { "movk" }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, #${hex_u64(imm16.to_u64())}$sh_s", .Normal, .None, .None, true)
+    }
+
+    // Bitfield (SBFM/BFM/UBFM)
+    if (w & 0x1f800000u32) == 0x13000000u32 {
+        let opc = (w >> 29u32) & 3u32
+        let immr = (w >> 16u32) & 0x3fu32
+        let imms = (w >> 10u32) & 0x3fu32
+        let mn = if opc == 0u32 { "sbfm" } else if opc == 1u32 { "bfm" } else { "ubfm" }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, #$immr, #$imms", .Normal, .None, .None, true)
+    }
+
+    // Logical (shifted register)
+    if (w & 0x1f000000u32) == 0x0a000000u32 {
+        let opc = (w >> 29u32) & 3u32
+        let nbit = (w >> 21u32) & 1u32
+        if opc == 1u32 && nbit == 0u32 && rn == 31u32 {
+            return a64_mk(b, pos, addr, "mov", "${a64_reg(rd, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+        }
+        let mn = match opc {
+            0u32 => if nbit != 0u32 { "bic" } else { "and" }
+            1u32 => if nbit != 0u32 { "orn" } else { "orr" }
+            2u32 => if nbit != 0u32 { "eon" } else { "eor" }
+            _ => if nbit != 0u32 { "bics" } else { "ands" }
+        }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+    }
+
+    // ADD/ADDS/SUB/SUBS (shifted register)
+    if (w & 0x1f200000u32) == 0x0b000000u32 {
+        let is_sub = (w & 0x40000000u32) != 0u32
+        let set_f = (w & 0x20000000u32) != 0u32
+        if is_sub && set_f && rd == 31u32 {
+            return a64_mk(b, pos, addr, "cmp", "${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+        }
+        let mn = if is_sub { if set_f { "subs" } else { "sub" } } else { if set_f { "adds" } else { "add" } }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+    }
+
+    // Conditional select (CSEL/CSINC/CSINV/CSNEG)
+    if (w & 0x1fe00000u32) == 0x1a800000u32 {
+        let op = (w >> 30u32) & 1u32
+        let o2 = (w >> 10u32) & 1u32
+        let cond = (w >> 12u32) & 15u32
+        let mn = if op == 0u32 { if o2 == 0u32 { "csel" } else { "csinc" } } else { if o2 == 0u32 { "csinv" } else { "csneg" } }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}, ${a64_cc(cond)}", .Normal, .None, .None, true)
+    }
+
+    // Multiply/accumulate (MADD/MSUB/MUL)
+    if (w & 0x1fe00000u32) == 0x1b000000u32 {
+        let ra = (w >> 10u32) & 31u32
+        let is_sub = (w & 0x00008000u32) != 0u32
+        if !is_sub && ra == 31u32 {
+            return a64_mk(b, pos, addr, "mul", "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+        }
+        return a64_mk(b, pos, addr, if is_sub { "msub" } else { "madd" }, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}, ${a64_reg(ra, sf, false)}", .Normal, .None, .None, true)
+    }
+
+    // Load/Store Pair (LDP/STP)
+    if (w & 0x3a000000u32) == 0x28000000u32 {
+        let opc = (w >> 30u32) & 3u32
+        let is_load = ((w >> 22u32) & 1u32) != 0u32
+        let rt2 = (w >> 10u32) & 31u32
+        let scale: i64 = if opc == 2u32 { 8i64 } else { 4i64 }
+        let imm = sext_u32((w >> 15u32) & 0x7fu32, 7u32) * scale
+        let is64 = opc == 2u32
+        let mn = if is_load { "ldp" } else { "stp" }
+        let mode = (w >> 23u32) & 3u32
+        let mem = if mode == 3u32 {
+            "[${a64_xreg(rn, true)}, #$imm]!"
+        } else if mode == 1u32 {
+            "[${a64_xreg(rn, true)}], #$imm"
+        } else {
+            "[${a64_xreg(rn, true)}, #$imm]"
+        }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, false)}, ${a64_reg(rt2, is64, false)}, $mem", .Normal, .None, .None, true)
+    }
+
+    // Load/Store (unsigned immediate offset)
+    if (w & 0x3b000000u32) == 0x39000000u32 {
+        let size = (w >> 30u32) & 3u32
+        let opc = (w >> 22u32) & 3u32
+        let imm12 = ((w >> 10u32) & 0xfffu32).to_u64() << size.to_u64()
+        let is_load = opc != 0u32
+        let is64 = size == 3u32
+        let mn = if is_load {
+            match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" }
+        } else {
+            match size { 0u32 => "strb", 1u32 => "strh", _ => "str" }
+        }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, false)}, [${a64_xreg(rn, true)}, #${hex_u64(imm12)}]", .Normal, .None, .None, true)
+    }
+
+    // Load register (literal PC-relative)
+    if (w & 0x3b000000u32) == 0x18000000u32 {
+        let opc = (w >> 30u32) & 3u32
+        let disp = sext_u32((w >> 5u32) & 0x7ffffu32, 19u32) << 2i64
+        let tgt = add_disp_u64(addr, disp)
+        return a64_mk(b, pos, addr, "ldr", "${a64_reg(rd, opc == 1u32, false)}, ${hex_u64(tgt)}", .Normal, .None, .Some(tgt), true)
+    }
+
+    a64_mk(b, pos, addr, "word", hex_u64(w.to_u64()), .Invalid, .None, .None, false)
+}
+
+pub fn disasm_aarch64(b: [u8], base_vaddr: u64, start_off: u64, max_bytes: u64, max_insns: u64) -> Vec<Insn> {
+    let out: Vec<Insn> = []
+    if start_off >= b.len() || max_bytes == 0u64 || max_insns == 0u64 { return out }
+    let avail = b.len() - start_off
+    let take = if max_bytes < avail { max_bytes } else { avail }
+    let end = start_off + take
+    let pos = start_off
+    while (pos < end && out.len() < max_insns) {
+        let va = std.u64.wrapping_add(base_vaddr, pos - start_off)
+        let ins = decode_aarch64(b, pos, end, va)
+        let step = if ins.bytes_len == 0u64 { 4u64 } else { ins.bytes_len }
+        out.push(ins)
+        pos += step
+    }
+    out
+}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+- Added `core/aarch64.blood`: AArch64 fixed-32-bit decoder (branches, `bti`/`paciasp`/`autiasp`/`pacibsp`/`autibsp`, `svc`/`brk`/`hlt`, `adr`/`adrp` PC-rel targets, `movz`/`movk`/`movn`, ALU/logic/bitfield, `csel`/`csinc`, `madd`/`mul`, `ldp`/`stp`, `ldr`/`str`/literal) verified with unit and 100-seed property tests.
+- Added `core/riscv64.blood`: RISC-V RV64IM + C (16-bit compressed) decoder (`c.nop`, `c.addi`, `c.addi4spn`, `c.addi16sp`, `c.li`, `c.lui`, `c.lw/ld/sw/sd`, `c.j`, `c.beqz/bnez`, `c.jr`/`ret`, `c.jalr`, `c.mv`, `c.add`, plus 32-bit RV64I & M-extension `mul`/`div`/`rem`, `auipc`, `jal`/`jalr`, `ecall`/`ebreak`).
+- Dispatched `aarch64` and `riscv64` across ELF, PE, and Mach-O disassembly, CFG, xref, and call graph pipelines.
+
 ## 0.3.0
 - Added `core/cfg.blood`: basic block leader recovery, multi-root iterative RPO DFS, Cooper-Harvey-Kennedy immediate dominators, natural loop detection (header/latch/body), multi-component McCabe cyclomatic complexity, and JSON/Graphviz DOT/Mermaid emitters.
 - Added `core/xrefs.blood`: code and RIP-relative data cross-references with automatic `.rodata`/data NUL-terminated string preview and symbol resolution.

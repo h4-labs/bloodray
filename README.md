@@ -20,8 +20,10 @@ flowchart LR
   - **PE32 / PE32+** (Windows COFF): DOS/COFF/Optional headers, sections, RWX & overlay detection, ILT/IAT `DLL!func` & ordinal imports, exports, TLS directory warning, Authenticode table presence, ASLR/DEP/CFG/HIGH_ENTROPY_VA/NO_SEH scoring.
   - **Mach-O 64 & Fat/Universal**: slices, `LC_SEGMENT_64` + nested sections, dylibs, `LC_RPATH` hijack checks, `LC_MAIN`, `LC_SYMTAB`, `LC_CODE_SIGNATURE`, `LC_ENCRYPTION_INFO_64`, MH_PIE/NX/canary scoring.
   - **WebAssembly v1**: full section table, exact 0-import authority audit, memory limits, custom sections, and bytecode disassembler (including `0xFC` bulk memory ops).
-- **Disassemblers:**
+- **Disassemblers (4 Architectures):**
   - **x86-64** Intel decoder (legacy/REX + **VEX2/VEX3 AVX/AVX2/BMI1/BMI2**, ModRM/SIB/RIP-relative, ALU/MOV/LEA/CMOVcc/SETcc/branches/calls/SSE/SSE2/`0F 38`/`0F 3A`, `endbr64`, multi-byte NOPs, `syscall`), verified differentially against GNU `objdump -d -M intel` on both default and `-mavx2 -mfma -mbmi -mbmi2` GCC builds.
+  - **AArch64 (ARM64)** fixed-32-bit decoder (branches, `bti`/`pac`/`aut`, `svc`/`brk`, `adr`/`adrp`, `movz`/`movk`/`movn`, ALU/logic/bitfield, `csel`, `mul`/`madd`, `ldp`/`stp`, `ldr`/`str`/PC-rel literal).
+  - **RISC-V RV64IM + C** decoder (32-bit base + M-extension + 16-bit compressed instructions with ABI register names).
   - **WebAssembly bytecode** decoder (self-disassembles `bloodray.wasm`).
 - **Strings & Signatures:** ASCII + UTF-16LE string extractor/classifier (`url`, `ip`, `path`, `registry`, `crypto`, `email`, `cmd`) and XOR-masked constant/packer/compiler signature scanner (AES S-boxes, SHA-256/512/1, MD5, ChaCha20, SipHash, CRC-32, Base64, UPX, PyInstaller, Go/Blood/Rust/AWS-LC/OpenSSL — zero self-matching false positives).
 - **Delivery:** Native CLI (`caps: [.Fs, .Stdio, .Env]`), reproducible zero-import `bloodray.wasm` (`caps: []`, `CLI === WASM` byte-for-byte parity), and offline browser shell.

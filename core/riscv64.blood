@@ -1,0 +1,282 @@
+// Pure-Blood RISC-V RV64IM + C (16-bit compressed) instruction decoder (caps: []).
+// Bounds-checked, zero-panic; uses standard RISC-V ABI register names.
+
+priv fn rv_reg(r: u32) -> str {
+    match r & 31u32 {
+        0u32 => "zero", 1u32 => "ra", 2u32 => "sp", 3u32 => "gp"
+        4u32 => "tp", 5u32 => "t0", 6u32 => "t1", 7u32 => "t2"
+        8u32 => "s0", 9u32 => "s1", 10u32 => "a0", 11u32 => "a1"
+        12u32 => "a2", 13u32 => "a3", 14u32 => "a4", 15u32 => "a5"
+        16u32 => "a6", 17u32 => "a7", 18u32 => "s2", 19u32 => "s3"
+        20u32 => "s4", 21u32 => "s5", 22u32 => "s6", 23u32 => "s7"
+        24u32 => "s8", 25u32 => "s9", 26u32 => "s10", 27u32 => "s11"
+        28u32 => "t3", 29u32 => "t4", 30u32 => "t5", _ => "t6"
+    }
+}
+
+priv fn rv_sext(val: u32, bits: u32) -> i64 {
+    let shift = 64u32 - bits
+    let u = val.to_u64() << shift.to_u64()
+    (u.to_i64()) >> shift.to_i64()
+}
+
+priv fn rv_mk(b: [u8], pos: u64, ilen: u64, addr: u64, mnem: str, ops: str, kind: InsnKind, target: Option<u64>, rip_tgt: Option<u64>, valid: bool) -> Insn {
+    Insn {
+        addr: addr
+        bytes_len: ilen
+        raw_hex: hex_slice(b, pos, ilen)
+        mnemonic: mnem.clone()
+        operands: ops.clone()
+        kind: kind
+        target: target
+        rip_target: rip_tgt
+        comment: ""
+        valid: valid
+    }
+}
+
+priv fn decode_rv16(b: [u8], pos: u64, addr: u64, h: u32) -> Insn {
+    let q = h & 3u32
+    let f3 = (h >> 13u32) & 7u32
+    if h == 0x0001u32 { return rv_mk(b, pos, 2u64, addr, "c.nop", "", .Nop, .None, .None, true) }
+    if h == 0x9002u32 { return rv_mk(b, pos, 2u64, addr, "c.ebreak", "", .Trap, .None, .None, true) }
+
+    if q == 0u32 {
+        let rdp = 8u32 + ((h >> 2u32) & 7u32)
+        let rs1p = 8u32 + ((h >> 7u32) & 7u32)
+        if f3 == 0u32 {
+            let nzu = (((h >> 5u32) & 1u32) << 3u32) | (((h >> 6u32) & 1u32) << 2u32) | (((h >> 7u32) & 0xfu32) << 6u32) | (((h >> 11u32) & 3u32) << 4u32)
+            return rv_mk(b, pos, 2u64, addr, "c.addi4spn", "${rv_reg(rdp)}, sp, $nzu", .Normal, .None, .None, true)
+        }
+        if f3 == 2u32 || f3 == 3u32 || f3 == 6u32 || f3 == 7u32 {
+            let off = if f3 == 2u32 || f3 == 6u32 {
+                (((h >> 6u32) & 1u32) << 2u32) | (((h >> 10u32) & 7u32) << 3u32) | (((h >> 5u32) & 1u32) << 6u32)
+            } else {
+                (((h >> 10u32) & 7u32) << 3u32) | (((h >> 5u32) & 3u32) << 6u32)
+            }
+            let mn = match f3 { 2u32 => "c.lw", 3u32 => "c.ld", 6u32 => "c.sw", _ => "c.sd" }
+            return rv_mk(b, pos, 2u64, addr, mn, "${rv_reg(rdp)}, $off(${rv_reg(rs1p)})", .Normal, .None, .None, true)
+        }
+    }
+    if q == 1u32 {
+        let rd = (h >> 7u32) & 31u32
+        let imm6 = rv_sext((((h >> 12u32) & 1u32) << 5u32) | ((h >> 2u32) & 31u32), 6u32)
+        if f3 == 0u32 { return rv_mk(b, pos, 2u64, addr, "c.addi", "${rv_reg(rd)}, $imm6", .Normal, .None, .None, true) }
+        if f3 == 1u32 { return rv_mk(b, pos, 2u64, addr, "c.addiw", "${rv_reg(rd)}, $imm6", .Normal, .None, .None, true) }
+        if f3 == 2u32 { return rv_mk(b, pos, 2u64, addr, "c.li", "${rv_reg(rd)}, $imm6", .Normal, .None, .None, true) }
+        if f3 == 3u32 {
+            if rd == 2u32 {
+                let nz = (((h >> 12u32) & 1u32) << 9u32) | (((h >> 3u32) & 3u32) << 7u32) | (((h >> 5u32) & 1u32) << 6u32) | (((h >> 2u32) & 1u32) << 5u32) | (((h >> 6u32) & 1u32) << 4u32)
+                return rv_mk(b, pos, 2u64, addr, "c.addi16sp", "sp, ${rv_sext(nz, 10u32)}", .Normal, .None, .None, true)
+            }
+            return rv_mk(b, pos, 2u64, addr, "c.lui", "${rv_reg(rd)}, ${hex_u64(imm6.to_u64() & 0xfffffu64)}", .Normal, .None, .None, true)
+        }
+        if f3 == 4u32 {
+            let rdp = 8u32 + ((h >> 7u32) & 7u32)
+            let rs2p = 8u32 + ((h >> 2u32) & 7u32)
+            let sub = (h >> 10u32) & 3u32
+            let sh = (((h >> 12u32) & 1u32) << 5u32) | ((h >> 2u32) & 31u32)
+            if sub == 0u32 { return rv_mk(b, pos, 2u64, addr, "c.srli", "${rv_reg(rdp)}, $sh", .Normal, .None, .None, true) }
+            if sub == 1u32 { return rv_mk(b, pos, 2u64, addr, "c.srai", "${rv_reg(rdp)}, $sh", .Normal, .None, .None, true) }
+            if sub == 2u32 { return rv_mk(b, pos, 2u64, addr, "c.andi", "${rv_reg(rdp)}, $imm6", .Normal, .None, .None, true) }
+            let hi = (h >> 12u32) & 1u32
+            let lo2 = (h >> 5u32) & 3u32
+            let mn = if hi == 0u32 {
+                match lo2 { 0u32 => "c.sub", 1u32 => "c.xor", 2u32 => "c.or", _ => "c.and" }
+            } else {
+                match lo2 { 0u32 => "c.subw", _ => "c.addw" }
+            }
+            return rv_mk(b, pos, 2u64, addr, mn, "${rv_reg(rdp)}, ${rv_reg(rs2p)}", .Normal, .None, .None, true)
+        }
+        if f3 == 5u32 {
+            // CJ-type jump offset
+            let joff = (((h >> 12u32) & 1u32) << 11u32) | (((h >> 11u32) & 1u32) << 4u32)
+                | (((h >> 9u32) & 3u32) << 8u32) | (((h >> 8u32) & 1u32) << 10u32)
+                | (((h >> 7u32) & 1u32) << 6u32) | (((h >> 6u32) & 1u32) << 7u32)
+                | (((h >> 3u32) & 7u32) << 1u32) | (((h >> 2u32) & 1u32) << 5u32)
+            let tgt = add_disp_u64(addr, rv_sext(joff, 12u32))
+            return rv_mk(b, pos, 2u64, addr, "c.j", hex_u64(tgt), .Jump, .Some(tgt), .None, true)
+        }
+        if f3 == 6u32 || f3 == 7u32 {
+            let rs1p = 8u32 + ((h >> 7u32) & 7u32)
+            let boff = (((h >> 12u32) & 1u32) << 8u32) | (((h >> 10u32) & 3u32) << 3u32)
+                | (((h >> 5u32) & 3u32) << 6u32) | (((h >> 3u32) & 3u32) << 1u32)
+                | (((h >> 2u32) & 1u32) << 5u32)
+            let tgt = add_disp_u64(addr, rv_sext(boff, 9u32))
+            return rv_mk(b, pos, 2u64, addr, if f3 == 6u32 { "c.beqz" } else { "c.bnez" }, "${rv_reg(rs1p)}, ${hex_u64(tgt)}", .CondJump, .Some(tgt), .None, true)
+        }
+    }
+    if q == 2u32 {
+        let rd = (h >> 7u32) & 31u32
+        let rs2 = (h >> 2u32) & 31u32
+        if f3 == 0u32 {
+            let sh = (((h >> 12u32) & 1u32) << 5u32) | rs2
+            return rv_mk(b, pos, 2u64, addr, "c.slli", "${rv_reg(rd)}, $sh", .Normal, .None, .None, true)
+        }
+        if f3 == 2u32 || f3 == 3u32 {
+            let off = if f3 == 2u32 {
+                (((h >> 12u32) & 1u32) << 5u32) | (((h >> 4u32) & 7u32) << 2u32) | (((h >> 2u32) & 3u32) << 6u32)
+            } else {
+                (((h >> 12u32) & 1u32) << 5u32) | (((h >> 5u32) & 3u32) << 3u32) | (((h >> 2u32) & 7u32) << 6u32)
+            }
+            return rv_mk(b, pos, 2u64, addr, if f3 == 2u32 { "c.lwsp" } else { "c.ldsp" }, "${rv_reg(rd)}, $off(sp)", .Normal, .None, .None, true)
+        }
+        if f3 == 4u32 {
+            let b12 = (h >> 12u32) & 1u32
+            if b12 == 0u32 {
+                if rs2 == 0u32 {
+                    if rd == 1u32 { return rv_mk(b, pos, 2u64, addr, "ret", "", .Ret, .None, .None, true) }
+                    return rv_mk(b, pos, 2u64, addr, "c.jr", rv_reg(rd), .IndirectJump, .None, .None, true)
+                }
+                return rv_mk(b, pos, 2u64, addr, "c.mv", "${rv_reg(rd)}, ${rv_reg(rs2)}", .Normal, .None, .None, true)
+            }
+            if rs2 == 0u32 {
+                return rv_mk(b, pos, 2u64, addr, "c.jalr", rv_reg(rd), .IndirectCall, .None, .None, true)
+            }
+            return rv_mk(b, pos, 2u64, addr, "c.add", "${rv_reg(rd)}, ${rv_reg(rs2)}", .Normal, .None, .None, true)
+        }
+        if f3 == 6u32 || f3 == 7u32 {
+            let off = if f3 == 6u32 {
+                (((h >> 9u32) & 0xfu32) << 2u32) | (((h >> 7u32) & 3u32) << 6u32)
+            } else {
+                (((h >> 10u32) & 7u32) << 3u32) | (((h >> 7u32) & 7u32) << 6u32)
+            }
+            return rv_mk(b, pos, 2u64, addr, if f3 == 6u32 { "c.swsp" } else { "c.sdsp" }, "${rv_reg(rs2)}, $off(sp)", .Normal, .None, .None, true)
+        }
+    }
+    rv_mk(b, pos, 2u64, addr, "c.unk", hex_u64(h.to_u64()), .Invalid, .None, .None, false)
+}
+
+pub fn decode_riscv64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
+    let end = if limit_end < b.len() { limit_end } else { b.len() }
+    if !range_ok(end, pos, 2u64) {
+        return rv_mk(b, pos, 1u64, addr, "db", "", .Invalid, .None, .None, false)
+    }
+    let lo16 = (rd_u16_le(b, pos) ?? 0u16).to_u32()
+    if (lo16 & 3u32) != 3u32 {
+        return decode_rv16(b, pos, addr, lo16)
+    }
+    if !range_ok(end, pos, 4u64) {
+        return rv_mk(b, pos, 2u64, addr, "db", "", .Invalid, .None, .None, false)
+    }
+    let w = rd_u32_le(b, pos) ?? 0u32
+    let op = w & 0x7fu32
+    let rd = (w >> 7u32) & 31u32
+    let f3 = (w >> 12u32) & 7u32
+    let rs1 = (w >> 15u32) & 31u32
+    let rs2 = (w >> 20u32) & 31u32
+    let f7 = (w >> 25u32) & 0x7fu32
+
+    if op == 0x37u32 {
+        return rv_mk(b, pos, 4u64, addr, "lui", "${rv_reg(rd)}, ${hex_u64((w >> 12u32).to_u64())}", .Normal, .None, .None, true)
+    }
+    if op == 0x17u32 {
+        let disp = rv_sext(w & 0xfffff000u32, 32u32)
+        let tgt = add_disp_u64(addr, disp)
+        return rv_mk(b, pos, 4u64, addr, "auipc", "${rv_reg(rd)}, ${hex_u64(tgt)}", .Normal, .None, .Some(tgt), true)
+    }
+    if op == 0x6fu32 {
+        let jimm = (((w >> 31u32) & 1u32) << 20u32) | (((w >> 12u32) & 0xffu32) << 12u32)
+            | (((w >> 20u32) & 1u32) << 11u32) | (((w >> 21u32) & 0x3ffu32) << 1u32)
+        let tgt = add_disp_u64(addr, rv_sext(jimm, 21u32))
+        if rd == 0u32 {
+            return rv_mk(b, pos, 4u64, addr, "j", hex_u64(tgt), .Jump, .Some(tgt), .None, true)
+        }
+        return rv_mk(b, pos, 4u64, addr, "jal", "${rv_reg(rd)}, ${hex_u64(tgt)}", .Call, .Some(tgt), .None, true)
+    }
+    if op == 0x67u32 {
+        let imm = rv_sext(w >> 20u32, 12u32)
+        if rd == 0u32 && rs1 == 1u32 && imm == 0i64 {
+            return rv_mk(b, pos, 4u64, addr, "ret", "", .Ret, .None, .None, true)
+        }
+        let kind: InsnKind = if rd == 0u32 { .IndirectJump } else { .IndirectCall }
+        return rv_mk(b, pos, 4u64, addr, "jalr", "${rv_reg(rd)}, $imm(${rv_reg(rs1)})", kind, .None, .None, true)
+    }
+    if op == 0x63u32 {
+        let bimm = (((w >> 31u32) & 1u32) << 12u32) | (((w >> 7u32) & 1u32) << 11u32)
+            | (((w >> 25u32) & 0x3fu32) << 5u32) | (((w >> 8u32) & 0xfu32) << 1u32)
+        let tgt = add_disp_u64(addr, rv_sext(bimm, 13u32))
+        let mn = match f3 { 0u32 => "beq", 1u32 => "bne", 4u32 => "blt", 5u32 => "bge", 6u32 => "bltu", 7u32 => "bgeu", _ => "b?" }
+        return rv_mk(b, pos, 4u64, addr, mn, "${rv_reg(rs1)}, ${rv_reg(rs2)}, ${hex_u64(tgt)}", .CondJump, .Some(tgt), .None, true)
+    }
+    if op == 0x03u32 {
+        let imm = rv_sext(w >> 20u32, 12u32)
+        let mn = match f3 { 0u32 => "lb", 1u32 => "lh", 2u32 => "lw", 3u32 => "ld", 4u32 => "lbu", 5u32 => "lhu", 6u32 => "lwu", _ => "ld?" }
+        return rv_mk(b, pos, 4u64, addr, mn, "${rv_reg(rd)}, $imm(${rv_reg(rs1)})", .Normal, .None, .None, true)
+    }
+    if op == 0x23u32 {
+        let simm = ((w >> 25u32) << 5u32) | ((w >> 7u32) & 31u32)
+        let imm = rv_sext(simm, 12u32)
+        let mn = match f3 { 0u32 => "sb", 1u32 => "sh", 2u32 => "sw", 3u32 => "sd", _ => "st?" }
+        return rv_mk(b, pos, 4u64, addr, mn, "${rv_reg(rs2)}, $imm(${rv_reg(rs1)})", .Normal, .None, .None, true)
+    }
+    if op == 0x13u32 || op == 0x1bu32 {
+        let is_w = op == 0x1bu32
+        let imm = rv_sext(w >> 20u32, 12u32)
+        if !is_w && f3 == 0u32 && rd == 0u32 && rs1 == 0u32 && imm == 0i64 {
+            return rv_mk(b, pos, 4u64, addr, "nop", "", .Nop, .None, .None, true)
+        }
+        let mn = match f3 {
+            0u32 => if is_w { "addiw" } else { "addi" }
+            1u32 => if is_w { "slliw" } else { "slli" }
+            2u32 => "slti"
+            3u32 => "sltiu"
+            4u32 => "xori"
+            5u32 => if (f7 & 0x20u32) != 0u32 { if is_w { "sraiw" } else { "srai" } } else { if is_w { "srliw" } else { "srli" } }
+            6u32 => "ori"
+            _ => "andi"
+        }
+        let imm_out = if f3 == 1u32 || f3 == 5u32 { ((w >> 20u32) & 0x3fu32).to_i64() } else { imm }
+        return rv_mk(b, pos, 4u64, addr, mn, "${rv_reg(rd)}, ${rv_reg(rs1)}, $imm_out", .Normal, .None, .None, true)
+    }
+    if op == 0x33u32 || op == 0x3bu32 {
+        let is_w = op == 0x3bu32
+        let is_m = f7 == 1u32
+        let mn = if is_m {
+            if is_w {
+                match f3 { 0u32 => "mulw", 4u32 => "divw", 5u32 => "divuw", 6u32 => "remw", _ => "remuw" }
+            } else {
+                match f3 { 0u32 => "mul", 1u32 => "mulh", 2u32 => "mulhsu", 3u32 => "mulhu", 4u32 => "div", 5u32 => "divu", 6u32 => "rem", _ => "remu" }
+            }
+        } else {
+            let alt = (f7 & 0x20u32) != 0u32
+            match f3 {
+                0u32 => if alt { if is_w { "subw" } else { "sub" } } else { if is_w { "addw" } else { "add" } }
+                1u32 => if is_w { "sllw" } else { "sll" }
+                2u32 => "slt"
+                3u32 => "sltu"
+                4u32 => "xor"
+                5u32 => if alt { if is_w { "sraw" } else { "sra" } } else { if is_w { "srlw" } else { "srl" } }
+                6u32 => "or"
+                _ => "and"
+            }
+        }
+        return rv_mk(b, pos, 4u64, addr, mn, "${rv_reg(rd)}, ${rv_reg(rs1)}, ${rv_reg(rs2)}", .Normal, .None, .None, true)
+    }
+    if op == 0x73u32 {
+        if w == 0x00000073u32 { return rv_mk(b, pos, 4u64, addr, "ecall", "", .Syscall, .None, .None, true) }
+        if w == 0x00100073u32 { return rv_mk(b, pos, 4u64, addr, "ebreak", "", .Trap, .None, .None, true) }
+        return rv_mk(b, pos, 4u64, addr, "system", hex_u64(w.to_u64()), .Syscall, .None, .None, true)
+    }
+    if op == 0x0fu32 {
+        return rv_mk(b, pos, 4u64, addr, if f3 == 1u32 { "fence.i" } else { "fence" }, "", .Normal, .None, .None, true)
+    }
+    rv_mk(b, pos, 4u64, addr, "word", hex_u64(w.to_u64()), .Invalid, .None, .None, false)
+}
+
+pub fn disasm_riscv64(b: [u8], base_vaddr: u64, start_off: u64, max_bytes: u64, max_insns: u64) -> Vec<Insn> {
+    let out: Vec<Insn> = []
+    if start_off >= b.len() || max_bytes == 0u64 || max_insns == 0u64 { return out }
+    let avail = b.len() - start_off
+    let take = if max_bytes < avail { max_bytes } else { avail }
+    let end = start_off + take
+    let pos = start_off
+    while (pos < end && out.len() < max_insns) {
+        let va = std.u64.wrapping_add(base_vaddr, pos - start_off)
+        let ins = decode_riscv64(b, pos, end, va)
+        let step = if ins.bytes_len == 0u64 { 2u64 } else { ins.bytes_len }
+        out.push(ins)
+        pos += step
+    }
+    out
+}
