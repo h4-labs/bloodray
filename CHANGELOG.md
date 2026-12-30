@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.1
+- Browser Studio polish: render `IBT/BTI` and `SHSTK/PAC` badges as `N/A` on `wasm32` (since hardware CFI flags do not apply to WebAssembly) and added a 1-click `Copy Mermaid` button to the SVG CFG toolbar.
+
 ## 1.0.0
 - Hardened release: promoted property fuzz gate to 200 seeds (`blood test --seeds 200`) including adversarial `demangle` and `yara` fuzzing.
 - Expanded `scripts/test_wasm_node.mjs` to exercise all 10 zero-import WASM32 exports (`bray_inspect`, `bray_disasm`, `bray_cfg`, `bray_xrefs`, `bray_callgraph`, `bray_ir`, `bray_strings`, `bray_sigs`, `bray_audit`, `bray_diff`).
