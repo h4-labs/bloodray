@@ -174,12 +174,16 @@ pub fn build_dossier_html_with_taint(
     }
     out.push_str("</tbody></table></div>")
 
-    // Symbols (top 40)
-    if info.symbols.len() > 0u64 {
-        let sym_lim = if info.symbols.len() < 40u64 { info.symbols.len() } else { 40u64 }
-        out.push_str("<div class=\"card\"><h2>Symbols (showing $sym_lim of ${info.symbols.len()})</h2><table><thead><tr><th>Bind</th><th>Type</th><th>VAddr</th><th>Name</th></tr></thead><tbody>")
+    // Symbols (top 40, excluding ELF mapping symbols $x/$d/$a/$t)
+    let visible_idx: Vec<u64> = []
+    for i in 0..info.symbols.len() {
+        if !is_elf_mapping_symbol(info.symbols[i].name) { visible_idx.push(i) }
+    }
+    if visible_idx.len() > 0u64 {
+        let sym_lim = if visible_idx.len() < 40u64 { visible_idx.len() } else { 40u64 }
+        out.push_str("<div class=\"card\"><h2>Symbols (showing $sym_lim of ${visible_idx.len()})</h2><table><thead><tr><th>Bind</th><th>Type</th><th>VAddr</th><th>Name</th></tr></thead><tbody>")
         for i in 0..sym_lim {
-            let sym = info.symbols[i]
+            let sym = info.symbols[visible_idx[i]]
             let dn = if should_demangle_sym(sym.name) { demangle_symbol(sym.name) } else { sym.name.clone() }
             out.push_str("<tr><td>${html_escape(sym.bind)}</td><td>${html_escape(sym.sym_type)}</td><td>${hex_u64(sym.vaddr)}</td><td>${html_escape(dn)}</td></tr>")
         }

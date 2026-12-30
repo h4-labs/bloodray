@@ -70,7 +70,7 @@ pub fn build_callgraph(info: BinaryInfo, insns: [Insn], seed_bytes: [u8]) -> Cal
         fn_addrs.push(info.entry)
     }
     for sym in info.symbols {
-        if sym.vaddr > 0u64 && (sym.sym_type == "FUNC" || sym.is_export) && fn_addrs.len() < MAX_CG_NODES {
+        if sym.vaddr > 0u64 && (sym.sym_type == "FUNC" || sym.is_export) && !is_elf_mapping_symbol(sym.name) && fn_addrs.len() < MAX_CG_NODES {
             let k = hex_u64(sym.vaddr)
             if !name_map.contains_str(k) { name_map.insert(k.clone(), sym.name.clone()) }
             if !seen_fn.contains_str(k) {
