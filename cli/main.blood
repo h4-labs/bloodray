@@ -29,6 +29,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|mermaid] [--demangle]\n")
     write_stdout("  bloodray ir <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text] [--structured]\n")
     write_stdout("  bloodray decompile <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
+    write_stdout("  bloodray taint <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray dossier <file> [--baseline <base>] [--format html|json]\n")
     write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw --arch x86_64|aarch64|riscv64] [--format json|text]\n")
@@ -255,6 +256,22 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             bray_decompile_out(data.view_of(), file_path, sec_arg, max_insns, fmt == "json", arch_override)
         } else {
             bray_ir_out(data.view_of(), file_path, sec_arg, max_insns, fmt == "json")
+        }
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "taint" {
+        if fmt != "json" && fmt != "text" {
+            std.sys.Stdio.eprintln("bloodray: taint format must be json|text")
+            return 2u8
+        }
+        let sec_arg = if raw_mode { "raw" } else { section }
+        let lim = if max_insns == 256u64 { 512u64 } else { max_insns }
+        let out = if func_name.len() > 0u64 {
+            bray_func_taint(data.view_of(), file_path, func_name, lim, fmt == "json")
+        } else {
+            bray_taint_out(data.view_of(), file_path, sec_arg, lim, fmt == "json", arch_override)
         }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }

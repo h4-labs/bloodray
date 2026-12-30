@@ -362,7 +362,12 @@ if (ddosJson.schema !== "bloodray-dossier-diff/v1" || ddosJson.identical !== fal
   throw new Error(`unexpected bray_dossier_diff JSON output: ${JSON.stringify(ddosJson)}`);
 }
 
-console.log("PASS [wasm-node 2]: all 20 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch/dossier/dossier_diff)");
+const taintWasm = JSON.parse(callBuf("bray_taint", raw, "bloodray.wasm", "code", 64));
+if (taintWasm.schema !== "bloodray-taint/v1" || !Array.isArray(taintWasm.findings)) {
+  throw new Error(`unexpected bray_taint output: ${JSON.stringify(taintWasm)}`);
+}
+
+console.log("PASS [wasm-node 2]: all 21 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch/dossier/dossier_diff/taint)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);
@@ -424,6 +429,16 @@ if (cliPath && fs.existsSync(cliPath)) {
     throw new Error(`CLI !== WASM func_decompile parity mismatch (wasm=${wasmFDec.length}, cli=${cliFDec.length})`);
   }
   console.log(`PASS [wasm-node 7]: CLI === WASM byte-for-byte func_disasm+func_decompile parity (${entryVa})`);
+
+  const wasmTaint = callBuf("bray_taint", cliBytes, cliPath, ".text", 128);
+  const cliTaint = execFileSync(cliPath, ["taint", cliPath, "--section", ".text", "--count", "128", "--format", "json"], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  }).trim();
+  if (wasmTaint !== cliTaint) {
+    throw new Error(`CLI !== WASM taint parity mismatch (wasm=${wasmTaint.length}, cli=${cliTaint.length})`);
+  }
+  console.log(`PASS [wasm-node 8]: CLI === WASM byte-for-byte taint parity (${cliTaint.length} bytes)`);
 }
 
 console.log("ALL BLOODRAY WASM32 NODE TESTS PASSED");

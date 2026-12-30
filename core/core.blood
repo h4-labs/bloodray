@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "4.4.0"
+pub const VERSION: str = "4.5.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -924,6 +924,35 @@ pub fn bray_scan_rules(b: [u8], path: str, rules_src: str, max_hits_per_str: u64
     let rules = parse_yara_rules(rules_src)
     let results = scan_yara_rules(b, rules.view_of(), max_hits_per_str)
     emit_yara_rules_json(path, results.view_of())
+}
+
+pub fn bray_taint_out(b: [u8], path: str, target_section: str, max_insns: u64, as_json: bool, arch_override: str) -> str {
+    let res = decode_code_insns_arch(b, path, target_section, max_insns, arch_override)
+    if res.3.len() > 0u64 {
+        return if as_json { emit_taint_json(path, res.0.arch, target_section, []) } else { "// bloodray taint error: ${res.3}\n" }
+    }
+    let stmts = lift_to_ir(b, res.0, res.1.view_of())
+    let findings = analyze_taint_ir(res.0.arch, res.2, stmts.view_of(), b)
+    if as_json { emit_taint_json(path, res.0.arch, res.2, findings.view_of()) }
+    else { emit_taint_text(path, res.0.arch, res.2, findings.view_of()) }
+}
+
+pub fn bray_func_taint(b: [u8], path: str, func_q: str, max_insns: u64, as_json: bool) -> str {
+    let info = inspect_bytes(b, path)
+    if info.parse_error.len() > 0u64 {
+        return if as_json { emit_taint_json(path, info.arch, func_q, []) } else { "// bloodray taint error: ${info.parse_error}\n" }
+    }
+    match resolve_symbol_range_bytes(b, info, func_q) {
+        .Some(r) => {
+            let lim = if max_insns == 0u64 { 512u64 } else if max_insns > 4096u64 { 4096u64 } else { max_insns }
+            let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
+            let stmts = lift_to_ir(b, info, insns.view_of())
+            let findings = analyze_taint_ir(info.arch, r.3, stmts.view_of(), b)
+            if as_json { emit_taint_json(path, info.arch, r.3, findings.view_of()) }
+            else { emit_taint_text(path, info.arch, r.3, findings.view_of()) }
+        }
+        .None => if as_json { emit_taint_json(path, info.arch, func_q, []) } else { "// bloodray taint: function '$func_q' not found\n" }
+    }
 }
 
 pub fn bray_capa_json(b: [u8], path: str) -> str {

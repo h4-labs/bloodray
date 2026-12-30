@@ -1884,6 +1884,77 @@ test "decompiler keeps nested if inside while loop body instead of orphaning blo
     assert i_pos > w_pos
 }
 
+test "taint analyzer flags non-constant sinks and suppresses constant .rodata literals" {
+    let stmts: Vec<IrStmt> = [
+        // Safe: system("ls") -> constant .rodata pointer
+        IrStmt { addr: 0x100u64, op: "addr", dst: "rdi", src: "[rip+0x20]", pseudo: "rdi = \"ls\";", note: "\"ls\"" },
+        IrStmt { addr: 0x107u64, op: "call", dst: "system@plt", src: "\"ls\"", pseudo: "system(\"ls\");", note: "" },
+        // Unsafe: printf(rdi) using live-in param rdi -> TAINT002
+        IrStmt { addr: 0x110u64, op: "ret", dst: "", src: "", pseudo: "return;", note: "" },
+        IrStmt { addr: 0x120u64, op: "call", dst: "_printf", src: "", pseudo: "printf();", note: "" },
+        // Unsafe: getenv -> rax -> rdi -> system -> TAINT001 with ret:getenv
+        IrStmt { addr: 0x130u64, op: "ret", dst: "", src: "", pseudo: "return;", note: "" },
+        IrStmt { addr: 0x140u64, op: "call", dst: "getenv@plt", src: "\"CMD\"", pseudo: "getenv(\"CMD\");", note: "" },
+        IrStmt { addr: 0x145u64, op: "assign", dst: "rdi", src: "rax", pseudo: "rdi = rax;", note: "" },
+        IrStmt { addr: 0x148u64, op: "call", dst: "system@plt", src: "rdi", pseudo: "system(rdi);", note: "" },
+        // Unsafe: memcpy with live-in rdx length -> TAINT005
+        IrStmt { addr: 0x150u64, op: "ret", dst: "", src: "", pseudo: "return;", note: "" },
+        IrStmt { addr: 0x160u64, op: "call", dst: "memcpy@plt", src: "rdi, rsi, rdx", pseudo: "memcpy(rdi, rsi, rdx);", note: "" },
+    ]
+    let fs = analyze_taint_ir("x86_64", "demo_fn", stmts.view_of(), [])
+    assert fs.len() == 3u64
+    assert fs[0].rule_id == "TAINT002" && fs[0].cwe == "CWE-134" && fs[0].sink == "printf"
+    assert fs[1].rule_id == "TAINT001" && fs[1].cwe == "CWE-78" && fs[1].source == "ret:getenv"
+    assert fs[2].rule_id == "TAINT005" && fs[2].cwe == "CWE-190" && fs[2].arg_index == 2u64
+    let js = emit_taint_json("demo.elf", "x86_64", "demo_fn", fs.view_of())
+    assert js.contains("bloodray-taint/v1") && js.contains("TAINT001") && js.contains("ret:getenv")
+}
+
+test "riscv64 emulator computes exact mulh/mulhsu/mulhu upper 64 bits" {
+    let insns: Vec<Insn> = [
+        Insn { addr: 0u64, bytes_len: 4u64, raw_hex: "", mnemonic: "lui", operands: "a0, 0x80000", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 4u64, bytes_len: 4u64, raw_hex: "", mnemonic: "slli", operands: "a0, a0, 32", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 8u64, bytes_len: 4u64, raw_hex: "", mnemonic: "addi", operands: "a1, zero, -4", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 12u64, bytes_len: 4u64, raw_hex: "", mnemonic: "mulh", operands: "a2, a0, a1", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 16u64, bytes_len: 4u64, raw_hex: "", mnemonic: "mulhu", operands: "a3, a1, a1", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 20u64, bytes_len: 4u64, raw_hex: "", mnemonic: "mulhsu", operands: "a4, a1, a1", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 24u64, bytes_len: 2u64, raw_hex: "", mnemonic: "ret", operands: "", kind: .Ret, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let rep = emulate_riscv64_ex(EmuConfig { path: "mulh.bin", arch: "riscv64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: 32u64 }, [], 0u64, [], insns.view_of(), [])
+    assert rep.stop_reason == "ret"
+    // packed: [ra, sp, a0, a1, a2, a3, a4, ...]
+    assert rep.regs[4] == 2u64 // (-2^63) * (-4) = +2 * 2^64 -> hi = 2
+    assert rep.regs[5] == 0xfffffffffffffff8u64 // (2^64 - 4)^2 -> hi = 2^64 - 8
+    assert rep.regs[6] == 0xfffffffffffffffcu64 // (-4) * (2^64 - 4) -> hi = -4
+}
+
+test "x86_64 emulator handles adc, sbb, and setcc conditions" {
+    let insns: Vec<Insn> = [
+        Insn { addr: 0u64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "eax, 0xffffffff", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 5u64, bytes_len: 3u64, raw_hex: "", mnemonic: "add", operands: "eax, 1", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 8u64, bytes_len: 3u64, raw_hex: "", mnemonic: "sete", operands: "bl", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 11u64, bytes_len: 3u64, raw_hex: "", mnemonic: "adc", operands: "ecx, 5", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 14u64, bytes_len: 3u64, raw_hex: "", mnemonic: "cmp", operands: "ecx, 10", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 17u64, bytes_len: 3u64, raw_hex: "", mnemonic: "sbb", operands: "edx, 0", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 20u64, bytes_len: 1u64, raw_hex: "", mnemonic: "ret", operands: "", kind: .Ret, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let rep = emulate_x86_64(EmuConfig { path: "adc.bin", arch: "x86_64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: 32u64 }, [], insns.view_of(), [])
+    assert rep.stop_reason == "ret"
+    assert rep.regs[0] == 0u64
+    assert (rep.regs[3] & 0xffu64) == 1u64 // sete bl
+    assert rep.regs[1] == 6u64 // adc 0 + 5 + CF(1)
+    assert rep.regs[2] == 0xffffffffu64 // sbb 0 - 0 - CF(1)
+}
+
+test "property: taint analyzer survives arbitrary raw x86_64 bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(96u64)
+    let insns = disasm_x86_64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)
+    let info = empty_binary_info("fuzz_taint.bin", raw.len(), "0", "elf64", "")
+    let stmts = lift_to_ir(raw.view_of(), info, insns.view_of())
+    let fs = analyze_taint_ir("x86_64", "fuzz", stmts.view_of(), raw.view_of())
+    assert fs.len() <= 128u64
+}
+
 test "property: riscv64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
     let raw = random.bytes(96u64)
     let insns = disasm_riscv64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)
