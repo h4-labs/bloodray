@@ -985,13 +985,15 @@
       const ehWarn = (info.warnings || []).find((w) => w.includes(".eh_frame"));
       const pdWarn = (info.warnings || []).find((w) => w.includes(".pdata"));
       const dlWarn = (info.warnings || []).find((w) => w.includes("delay-loaded"));
+      const tlsWarn = (info.warnings || []).find((w) => w.includes("PE defines TLS directory"));
       const verWarns = (info.warnings || []).filter((w) => w.startsWith("PE version: "));
-      if (goWarn || ehWarn || pdWarn || dlWarn || verWarns.length) {
+      if (goWarn || ehWarn || pdWarn || dlWarn || tlsWarn || verWarns.length) {
         const badgeRow = [];
         if (goWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#bc8cff;border-color:rgba(188,140,255,.5);margin-right:8px", text: `Go pclntab: ${goWarn}` }));
         if (ehWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#79c0ff;border-color:rgba(121,192,255,.5);margin-right:8px", text: `.eh_frame: ${ehWarn}` }));
         if (pdWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#79c0ff;border-color:rgba(121,192,255,.5);margin-right:8px", text: `.pdata: ${pdWarn}` }));
         if (dlWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#d29922;border-color:rgba(210,153,34,.5);margin-right:8px", text: dlWarn }));
+        if (tlsWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#f85149;border-color:rgba(248,81,73,.5);margin-right:8px", text: `TLS: ${tlsWarn}` }));
         for (const vw of verWarns.slice(0, 6)) {
           badgeRow.push(el("span", { class: "badge info", style: "color:#3fb950;border-color:rgba(63,185,80,.5);margin-right:8px", text: vw.slice(12) }));
         }

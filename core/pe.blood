@@ -84,6 +84,7 @@ priv fn pe_find_rich_key(b: [u8], pe_off: u64) -> str {
 
 priv const MAX_PDATA_ENTRIES: u64 = 16384u64
 priv const MAX_PDATA_FUNCS: u64 = 2048u64
+priv const MAX_TLS_CALLBACKS: u64 = 64u64
 
 priv fn pe_rva_is_exec(secs: [Section], rva: u64) -> bool {
     for sec in secs {
@@ -144,6 +145,13 @@ pub fn pe_parse_pdata_funcs(b: [u8], exc_rva: u64, exc_sz: u64, hdr_sz: u64, mut
                 is_dynamic: false
             })
             recovered += 1u64
+        } else {
+            for j in 0..info.symbols.len() {
+                if info.symbols[j].vaddr == va && info.symbols[j].size == 0u64 && info.symbols[j].bind == "TLS" {
+                    info.symbols[j].size = end_rva - begin_rva
+                    break
+                }
+            }
         }
     }
     recovered
@@ -366,6 +374,74 @@ priv fn pe_res_find_child(b: [u8], rsrc_off: u64, dir_rel: u64, target_id: u32, 
         }
     }
     .None
+}
+
+
+pub fn pe_parse_tls_callbacks(
+    b: [u8],
+    tls_rva: u64,
+    tls_sz: u64,
+    hdr_sz: u64,
+    is64: bool,
+    mut info: BinaryInfo,
+) -> u64 {
+    let min_sz: u64 = if is64 { 40u64 } else { 24u64 }
+    if tls_rva == 0u64 || tls_sz < min_sz { return 0u64 }
+    let tls_off = pe_rva_to_offset(info.sections.view_of(), tls_rva, hdr_sz) ?? { return 0u64 }
+    if !range_ok(b.len(), tls_off, min_sz) { return 0u64 }
+    let cb_arr_va: u64 = if is64 {
+        rd_u64_le(b, tls_off + 24u64) ?? 0u64
+    } else {
+        (rd_u32_le(b, tls_off + 12u64) ?? 0u32).to_u64()
+    }
+    if cb_arr_va == 0u64 || cb_arr_va < info.image_base { return 0u64 }
+    let cb_arr_rva = cb_arr_va - info.image_base
+    let arr_off = pe_rva_to_offset(info.sections.view_of(), cb_arr_rva, hdr_sz) ?? { return 0u64 }
+    let step: u64 = if is64 { 8u64 } else { 4u64 }
+    let seen_key = derive_sip_key_bytes("bloodray.pe.tls", b)
+    let seen_va: std.SecureMap<str, bool> = std.SecureMap.with_key(seen_key)
+    for sym in info.symbols {
+        if sym.vaddr > 0u64 {
+            let k = hex_u64(sym.vaddr)
+            if !seen_va.contains_str(k) { seen_va.insert(k, true) }
+        }
+    }
+    let count: u64 = 0u64
+    for i in 0..MAX_TLS_CALLBACKS {
+        let eo = arr_off + i * step
+        if !range_ok(b.len(), eo, step) { break }
+        let cb_va: u64 = if is64 {
+            rd_u64_le(b, eo) ?? 0u64
+        } else {
+            (rd_u32_le(b, eo) ?? 0u32).to_u64()
+        }
+        if cb_va == 0u64 { break }
+        if cb_va < info.image_base { continue }
+        let cb_rva = cb_va - info.image_base
+        if !pe_rva_is_exec(info.sections.view_of(), cb_rva) { continue }
+        let pk = hex_u64(cb_va)
+        if !seen_va.contains_str(pk) {
+            seen_va.insert(pk.clone(), true)
+            if info.symbols.len() < MAX_SYMBOLS {
+                info.symbols.push(Symbol {
+                    name: "tls_callback_$count"
+                    vaddr: cb_va
+                    size: 0u64
+                    bind: "TLS"
+                    sym_type: "FUNC"
+                    section: ".tls"
+                    is_import: false
+                    is_export: false
+                    is_dynamic: false
+                })
+            }
+            if count < 8u64 && info.warnings.len() < 128u64 {
+                info.warnings.push("PE TLS callback[$count]: $pk (runs before AddressOfEntryPoint)")
+            }
+            count += 1u64
+        }
+    }
+    count
 }
 
 pub fn pe_parse_version_info(b: [u8], rsrc_rva: u64, rsrc_sz: u64, hdr_sz: u64, mut info: BinaryInfo) -> u64 {
@@ -794,16 +870,22 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     info.pdb_path = pe_find_pdb_path(b, info.sections.view_of(), dbg_dd.0, dbg_dd.1, size_of_headers)
     info.rich_xor_key = pe_find_rich_key(b, pe_off)
     info.imphash_sha256 = pe_compute_imphash_sha256(info.imports.view_of())
+    let tls_dd = pe_data_dir(b, dd_base, num_rvas, 9u64)
+    let min_tls_sz: u64 = if is64 { 40u64 } else { 24u64 }
+    if tls_dd.0 > 0u64 && tls_dd.1 >= min_tls_sz {
+        let n_tls = pe_parse_tls_callbacks(b, tls_dd.0, tls_dd.1, size_of_headers, is64, mut info)
+        if n_tls > 0u64 {
+            info.warnings.push("PE defines TLS directory ($n_tls executable callback(s) run before entry point)")
+        } else {
+            info.mitigations.notes.push("PE defines TLS directory (0 executable TLS callbacks)")
+        }
+    }
     if is64 && info.arch == "x86_64" {
         let exc_dd = pe_data_dir(b, dd_base, num_rvas, 3u64)
         let n_pdata = pe_parse_pdata_funcs(b, exc_dd.0, exc_dd.1, size_of_headers, mut info)
         if n_pdata > 0u64 {
             info.warnings.push("recovered $n_pdata function boundaries from PE32+ .pdata")
         }
-    }
-    let tls_dd = pe_data_dir(b, dd_base, num_rvas, 9u64)
-    if tls_dd.0 > 0u64 && tls_dd.1 >= 24u64 {
-        info.warnings.push("PE defines TLS directory (check TLS callbacks before execution)")
     }
 
     let rsrc_dd = pe_data_dir(b, dd_base, num_rvas, 2u64)

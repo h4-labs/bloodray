@@ -2547,3 +2547,54 @@ test "property: pe rt_version parser survives arbitrary bytes" (seed: u64, mut r
     let _ = pe_parse_version_info(raw.view_of(), 0x3000u64, raw.len() - off, 0u64, mut info)
     assert info.warnings.len() <= 16u64
 }
+
+test "pe tls directory parses PE32+ and PE32 callbacks and skips non-exec/underflow pointers" {
+    // PE32+: IMAGE_TLS_DIRECTORY64 at RVA 0x2000 (off 0x100), AddressOfCallBacks at +24 -> VA 0x140002040
+    let img64: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..0x200u64 { img64.push_byte(0u8) }
+    img64.put_u64_le(0x118u64, 0x140002040u64) // AddressOfCallBacks
+    img64.put_u64_le(0x140u64, 0x140001010u64) // valid exec (.text)
+    img64.put_u64_le(0x148u64, 0x140002080u64) // non-exec (.rdata) -> skipped
+    img64.put_u64_le(0x150u64, 0x00001000u64)  // < image_base -> skipped
+    img64.put_u64_le(0x158u64, 0x140001020u64) // valid exec (.text)
+    img64.put_u64_le(0x160u64, 0x140001010u64) // duplicate -> skipped
+    img64.put_u64_le(0x168u64, 0u64)           // terminator
+    img64.put_u64_le(0x170u64, 0x140001030u64) // after terminator -> ignored
+    let i64 = empty_binary_info("tls64.exe", img64.len(), "0", "pe32+", "")
+    i64.image_base = 0x140000000u64
+    i64.sections.push(Section { name: ".text", sec_type: "COFF_SEC", flags: 0x60000020u64, perms: "r-x", vaddr: 0x1000u64, offset: 0x200u64, size: 0x200u64, entsize: 0x200u64, entropy_milli: 0u64 })
+    i64.sections.push(Section { name: ".rdata", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x2000u64, offset: 0x100u64, size: 0x100u64, entsize: 0x100u64, entropy_milli: 0u64 })
+    let n64 = pe_parse_tls_callbacks(img64.view_of(), 0x2000u64, 40u64, 0x100u64, true, mut i64)
+    assert n64 == 2u64
+    assert i64.symbols.len() == 2u64
+    assert i64.symbols[0].name == "tls_callback_0"
+    assert i64.symbols[0].vaddr == 0x140001010u64
+    assert i64.symbols[0].bind == "TLS"
+    assert i64.symbols[1].name == "tls_callback_1"
+    assert i64.symbols[1].vaddr == 0x140001020u64
+
+    // PE32: IMAGE_TLS_DIRECTORY32 at RVA 0x2000 (off 0x100), AddressOfCallBacks at +12 -> VA 0x00402020
+    let img32: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..0x180u64 { img32.push_byte(0u8) }
+    img32.put_u32_le(0x10cu64, 0x00402020u32)
+    img32.put_u32_le(0x120u64, 0x00401040u32)
+    img32.put_u32_le(0x124u64, 0u32)
+    let i32 = empty_binary_info("tls32.exe", img32.len(), "0", "pe32", "")
+    i32.image_base = 0x00400000u64
+    i32.sections.push(Section { name: ".text", sec_type: "COFF_SEC", flags: 0x60000020u64, perms: "r-x", vaddr: 0x1000u64, offset: 0x200u64, size: 0x200u64, entsize: 0x200u64, entropy_milli: 0u64 })
+    i32.sections.push(Section { name: ".rdata", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x2000u64, offset: 0x100u64, size: 0x80u64, entsize: 0x80u64, entropy_milli: 0u64 })
+    let n32 = pe_parse_tls_callbacks(img32.view_of(), 0x2000u64, 24u64, 0x100u64, false, mut i32)
+    assert n32 == 1u64
+    assert i32.symbols[0].vaddr == 0x00401040u64
+}
+
+test "property: pe tls callback parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(224u64)
+    let info = empty_binary_info("fuzz_tls.exe", raw.len(), "seed", "pe32+", "")
+    info.image_base = 0x140000000u64
+    info.sections.push(Section { name: ".text", sec_type: "COFF_SEC", flags: 0x60000020u64, perms: "r-x", vaddr: 0x1000u64, offset: 0u64, size: raw.len(), entsize: raw.len(), entropy_milli: 0u64 })
+    let is64 = (seed & 1u64) == 0u64
+    let _ = pe_parse_tls_callbacks(raw.view_of(), 0x1000u64, raw.len(), 0u64, is64, mut info)
+    assert info.symbols.len() <= 64u64
+    assert info.warnings.len() <= 8u64
+}

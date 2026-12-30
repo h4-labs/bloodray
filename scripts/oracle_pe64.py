@@ -70,6 +70,39 @@ int entry(const char *arg) {
 """
 
 
+
+TLS_APP_SRC = r"""
+#include <stdint.h>
+typedef void (__stdcall *PIMAGE_TLS_CALLBACK)(void *dll, uint32_t reason, void *reserved);
+typedef struct {
+    uint64_t StartAddressOfRawData;
+    uint64_t EndAddressOfRawData;
+    uint64_t AddressOfIndex;
+    uint64_t AddressOfCallBacks;
+    uint32_t SizeOfZeroFill;
+    uint32_t Characteristics;
+} IMAGE_TLS_DIRECTORY64;
+__declspec(dllimport) unsigned int WinExec(const char *cmd, unsigned int show);
+__declspec(dllimport) char *getenv(const char *name);
+__attribute__((noinline)) static void __stdcall my_tls_cb(void *dll, uint32_t reason, void *reserved) {
+    (void)dll; (void)reserved;
+    if (reason == 1u) {
+        char *cmd = getenv("RUN_CMD");
+        if (cmd) WinExec(cmd, 0u);
+    }
+}
+static uint32_t tls_index = 0;
+static uint8_t tls_data[8] = {0};
+__attribute__((section(".CRT$XLB"), used)) static PIMAGE_TLS_CALLBACK p_tls_cb = my_tls_cb;
+__attribute__((section(".CRT$XLZ"), used)) static PIMAGE_TLS_CALLBACK p_tls_end = 0;
+__attribute__((used)) const IMAGE_TLS_DIRECTORY64 _tls_used = {
+    (uint64_t)&tls_data[0], (uint64_t)&tls_data[8],
+    (uint64_t)&tls_index, (uint64_t)&p_tls_cb, 0, 0
+};
+int _start(void) { return 0; }
+"""
+
+
 def find_tool(names):
     for n in names:
         p = shutil.which(n)
@@ -169,6 +202,30 @@ def main():
         assert len(safe_fns) == 2, f"expected 2 safe .pdata funcs verified, got {safe_fns}"
         assert sarif_2hop and sarif_2hop["version"] == "2.1.0" and len(sarif_2hop["runs"][0]["results"]) == 1, sarif_2hop
         print(f"PASS [pe64-oracle taint]: 5/5 unsafe (incl. 2-hop stripped PE32+ leaf wrappers) + 2/2 safe 0-FP + SARIF 2.1.0")
+
+        # Verify real PE32+ TLS Directory callback recovery + pre-entry audit/capa + taint
+        (td / "tls_app.c").write_text(TLS_APP_SRC)
+        subprocess.run([
+            clang, "--target=x86_64-pc-windows-msvc", "-O1", "-funwind-tables",
+            "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-mno-stack-arg-probe",
+            "-c", str(td / "tls_app.c"), "-o", str(td / "tls_app.obj"),
+        ], check=True)
+        tls_exe = td / "tls_app.exe"
+        subprocess.run([
+            lld_link, "/entry:_start", "/subsystem:console", "/nodefaultlib",
+            f"/out:{tls_exe}", str(td / "tls_app.obj"), str(td / "KERNEL32.lib"),
+        ], check=True)
+        tinfo = run_json([bray, "inspect", str(tls_exe), "--format", "json"])
+        tls_syms = [s for s in tinfo["symbols"] if s.get("bind") == "TLS"]
+        assert len(tls_syms) == 1 and tls_syms[0]["name"] == "tls_callback_0" and tls_syms[0]["size"] > 0, f"TLS sym missing or unsized: {tls_syms}"
+        assert any("PE defines TLS directory (1 executable callback(s)" in w for w in tinfo["warnings"]), tinfo["warnings"]
+        taudit = run_json([bray, "audit", str(tls_exe), "--format", "json"])
+        assert any(r["ruleId"] == "BRAY019" for r in taudit["runs"][0]["results"]), taudit
+        tcapa = run_json([bray, "capa", str(tls_exe), "--format", "json"])
+        assert any(c["id"] == "CAPA020" for c in tcapa["capabilities"]), tcapa
+        ttaint = run_json([bray, "taint", str(tls_exe), "--func", tls_syms[0]["vaddr"], "--count", "128", "--format", "json"])
+        assert len(ttaint["findings"]) == 1 and ttaint["findings"][0]["rule_id"] == "TAINT001" and ttaint["findings"][0]["sink"] == "WinExec", ttaint
+        print(f"PASS [pe64-oracle tls]: tls_callback_0 ({tls_syms[0]['vaddr']}, sz={tls_syms[0]['size']}), BRAY019, CAPA020, and pre-entry TAINT001 verified")
     return 0
 
 
