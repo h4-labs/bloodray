@@ -110,3 +110,19 @@ pub fn bray_decompile(input: [u8], filename: [u8], section: [u8], max_insns: u32
     let lim = if max_insns == 0u32 { 256u64 } else { max_insns.to_u64() }
     write_result(bray_decompile_out(input, fname, sec, lim, true, ""), mut out_buf)
 }
+
+@export("bray_func_disasm")
+pub fn bray_wasm_func_disasm(input: [u8], filename: [u8], func_bytes: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let fq = std.text.from_utf8_lossy(func_bytes)
+    let lim = if max_insns == 0u32 { 512u64 } else { max_insns.to_u64() }
+    write_result(bray_func_disasm(input, fname, fq, lim, true), mut out_buf)
+}
+
+@export("bray_func_decompile")
+pub fn bray_wasm_func_decompile(input: [u8], filename: [u8], func_bytes: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let fq = std.text.from_utf8_lossy(func_bytes)
+    let lim = if max_insns == 0u32 { 512u64 } else { max_insns.to_u64() }
+    write_result(bray_func_decompile(input, fname, fq, lim, true), mut out_buf)
+}

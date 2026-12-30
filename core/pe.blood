@@ -269,8 +269,14 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
             .Some(eo) => {
                 if range_ok(b.len(), eo, 40u64) {
                     let name_rva = (rd_u32_le(b, eo + 12u64) ?? 0u32).to_u64()
+                    let num_funcs = (rd_u32_le(b, eo + 20u64) ?? 0u32).to_u64()
                     let num_names = (rd_u32_le(b, eo + 24u64) ?? 0u32).to_u64()
+                    let funcs_rva = (rd_u32_le(b, eo + 28u64) ?? 0u32).to_u64()
                     let names_rva = (rd_u32_le(b, eo + 32u64) ?? 0u32).to_u64()
+                    let ords_rva = (rd_u32_le(b, eo + 36u64) ?? 0u32).to_u64()
+                    let funcs_off: Option<u64> = if funcs_rva > 0u64 { pe_rva_to_offset(info.sections.view_of(), funcs_rva, size_of_headers) } else { .None }
+                    let ords_off: Option<u64> = if ords_rva > 0u64 { pe_rva_to_offset(info.sections.view_of(), ords_rva, size_of_headers) } else { .None }
+                    let exp_end = std.u64.wrapping_add(exp_dd.0, exp_dd.1)
                     match pe_rva_to_offset(info.sections.view_of(), name_rva, size_of_headers) {
                         .Some(no) => info.soname = rd_cstr(b, no, 128u64)
                         .None => {}
@@ -286,12 +292,44 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
                                     .Some(so) => {
                                         let en = rd_cstr(b, so, 128u64)
                                         if en.len() > 0u64 {
-                                            push_unique_capped(mut info.exports, en.clone(), MAX_ENTRIES)
-                                            if info.symbols.len() < MAX_SYMBOLS {
-                                                info.symbols.push(Symbol {
-                                                    name: en, vaddr: srva, size: 0u64, bind: "EXPORT",
-                                                    sym_type: "FUNC", section: "export", is_import: false, is_export: true, is_dynamic: true
-                                                })
+                                            let fn_rva: u64 = 0u64
+                                            match (funcs_off, ords_off) {
+                                                (.Some(fo), .Some(oo)) => {
+                                                    let ord_pos = oo + k * 2u64
+                                                    if range_ok(b.len(), ord_pos, 2u64) {
+                                                        let ord_idx = (rd_u16_le(b, ord_pos) ?? 0u16).to_u64()
+                                                        if ord_idx < num_funcs {
+                                                            let fn_pos = fo + ord_idx * 4u64
+                                                            if range_ok(b.len(), fn_pos, 4u64) {
+                                                                fn_rva = (rd_u32_le(b, fn_pos) ?? 0u32).to_u64()
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                            let is_fwd = fn_rva >= exp_dd.0 && fn_rva < exp_end && exp_end > exp_dd.0
+                                            if is_fwd {
+                                                let fwd_tgt = match pe_rva_to_offset(info.sections.view_of(), fn_rva, size_of_headers) {
+                                                    .Some(fdo) => rd_cstr(b, fdo, 128u64)
+                                                    .None => ""
+                                                }
+                                                let label = if fwd_tgt.len() > 0u64 { "$en -> $fwd_tgt" } else { "$en -> (invalid forwarder)" }
+                                                push_unique_capped(mut info.exports, label.clone(), MAX_ENTRIES)
+                                                if info.symbols.len() < MAX_SYMBOLS {
+                                                    info.symbols.push(Symbol {
+                                                        name: label, vaddr: 0u64, size: 0u64, bind: "EXPORT",
+                                                        sym_type: "FORWARDER", section: "export", is_import: false, is_export: true, is_dynamic: true
+                                                    })
+                                                }
+                                            } else {
+                                                push_unique_capped(mut info.exports, en.clone(), MAX_ENTRIES)
+                                                if info.symbols.len() < MAX_SYMBOLS {
+                                                    info.symbols.push(Symbol {
+                                                        name: en, vaddr: fn_rva, size: 0u64, bind: "EXPORT",
+                                                        sym_type: "FUNC", section: "export", is_import: false, is_export: true, is_dynamic: true
+                                                    })
+                                                }
                                             }
                                         }
                                     }

@@ -218,6 +218,8 @@
     let strCatFilter = "all";
     let cfgLayout = "layered";
     let pseudoMode = "structured";
+    let selectedFunc = "";
+    let selectedFuncLabel = "";
     let cfgZoom = 1, cfgTx = 20, cfgTy = 20;
     let cgZoom = 1, cgTx = 20, cgTy = 20;
     const DEFAULT_YARA_RULES = [
@@ -547,6 +549,8 @@
       binA = bytes;
       nameA = fname;
       hexOffset = 0;
+      selectedFunc = "";
+      selectedFuncLabel = "";
       cache = {};
       lastYaraResult = null;
       document.getElementById("curFileLabel").textContent = `${fname} (${bytes.length.toLocaleString()} B)`;
@@ -568,6 +572,11 @@
     function getQ() { return (document.getElementById("searchBox").value || "").trim().toLowerCase(); }
 
     function ensureDisasm() {
+      if (selectedFunc) {
+        const k = "fdis:" + selectedFunc;
+        if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_func_disasm", binA, nameA, selectedFunc, 512));
+        return cache[k];
+      }
       const k = "dis:" + getSec();
       if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_disasm", binA, nameA, getSec(), 512));
       return cache[k];
@@ -583,6 +592,11 @@
       return cache[k];
     }
     function ensureDecompile() {
+      if (selectedFunc) {
+        const k = "fdec:" + selectedFunc;
+        if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_func_decompile", binA, nameA, selectedFunc, 512));
+        return cache[k];
+      }
       const k = "dec:" + getSec();
       if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_decompile", binA, nameA, getSec(), 256));
       return cache[k];
@@ -746,11 +760,29 @@
         const syms = info.symbols.filter((s) => !q || (`${s.name} ${s.bind} ${s.section}`.toLowerCase().includes(q))).slice(0, 120);
         const symRows = syms.map((s) => {
           const dm = (s.name.startsWith("_Z") || s.name.startsWith("__Z") || s.name.startsWith("_R") || s.name.startsWith("__R")) ? callDemangle(s.name) : s.name;
+          const canJump = s.type === "FUNC" && s.vaddr && s.vaddr !== "0x0" && s.vaddr !== "0x00000000";
+          const nameCell = el("td", { style: dm !== s.name ? "color:var(--accent)" : "" });
+          if (canJump) {
+            nameCell.appendChild(el("span", {
+              class: "tgt-link",
+              text: dm,
+              onclick: () => { selectedFunc = s.vaddr; selectedFuncLabel = dm; pseudoMode = "structured"; activeTab = "pseudo"; renderActive(); },
+            }));
+            nameCell.appendChild(document.createTextNode(" "));
+            nameCell.appendChild(el("button", {
+              class: "btn",
+              style: "padding:1px 6px;font-size:10px;margin-left:4px",
+              text: "disasm",
+              onclick: () => { selectedFunc = s.vaddr; selectedFuncLabel = dm; activeTab = "disasm"; renderActive(); },
+            }));
+          } else {
+            nameCell.textContent = dm;
+          }
           return el("tr", null, [
             el("td", { style: "color:var(--muted)", text: s.vaddr }),
             el("td", { text: s.bind }),
             el("td", { text: s.section }),
-            el("td", { style: dm !== s.name ? "color:var(--accent)" : "", text: dm }),
+            nameCell,
           ]);
         });
         root.appendChild(el("div", { class: "card", style: "margin-top:12px" }, [
@@ -793,7 +825,14 @@
           el("td", { class: "cmt", text: ins.comment }),
         ]));
       }
-      root.appendChild(el("div", { class: "muted", style: "margin-bottom:6px", text: `${d.arch} • ${d.section} • ${rows.length}/${d.count} instructions shown` }));
+      const scopeBar = selectedFunc ? el("span", { class: "badge info", style: "margin-left:8px" }, [
+        document.createTextNode(`func: ${selectedFuncLabel || selectedFunc} `),
+        el("button", { class: "btn", style: "padding:0 5px;font-size:10px;margin-left:4px", text: "Clear", onclick: () => { selectedFunc = ""; selectedFuncLabel = ""; renderActive(); } }),
+      ]) : null;
+      root.appendChild(el("div", { style: "display:flex;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap" }, [
+        el("span", { class: "muted", text: `${d.arch} • ${d.section} • ${rows.length}/${d.count} instructions shown` }),
+        scopeBar,
+      ]));
       root.appendChild(el("div", { class: "table-wrap" }, [
         el("table", null, [
           el("thead", null, [el("tr", null, ["Address", "Bytes", "Mnemonic", "Operands", "Note"].map((h) => el("th", { text: h })))]),
@@ -1030,10 +1069,13 @@
       });
       if (pseudoMode === "structured") {
         const dc = ensureDecompile();
+        const clearBtn = selectedFunc ? el("button", { class: "btn", text: `Clear func (${selectedFuncLabel || selectedFunc})`, onclick: () => { selectedFunc = ""; selectedFuncLabel = ""; renderActive(); } }) : null;
         root.appendChild(el("div", { style: "display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap" }, [
           el("span", { class: "badge info", text: `Blocks: ${dc.block_count}` }),
           el("span", { class: `badge ${dc.loop_count ? "warn" : "ok"}`, text: `Structured Loops: ${dc.loop_count}` }),
+          selectedFunc ? el("span", { class: "badge info", text: `Scope: ${dc.name || selectedFuncLabel}` }) : null,
           toggle,
+          clearBtn,
         ]));
         const pre = el("pre", { class: "code" });
         for (const ln of (dc.code || "").split("\n")) {
@@ -1388,7 +1430,7 @@
       activeTab = "audit"; renderActive();
     };
     document.getElementById("searchBox").oninput = () => renderActive();
-    document.getElementById("secSel").onchange = () => renderActive();
+    document.getElementById("secSel").onchange = () => { selectedFunc = ""; selectedFuncLabel = ""; renderActive(); };
     for (const b of document.querySelectorAll(".tab")) {
       b.onclick = () => { activeTab = b.dataset.tab; renderActive(); };
     }

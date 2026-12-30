@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.0
+- Fixed PE Export Directory symbol resolution (`core/pe.blood`) to resolve real function RVAs via `AddressOfFunctions` + `AddressOfNameOrdinals` (instead of name string RVAs) and detect **PE Export Forwarders** (`sym_type: "FORWARDER"`, `"name -> target"`).
+- Decoded exact Intel/GNU `objdump` SSE2 shift-immediate mnemonics (`psrlw`/`psraw`/`psllw`, `psrld`/`psrad`/`pslld`, `psrlq`/`psrldq`/`psllq`/`pslldq`) in `core/x86_64.blood`.
+- Expanded MITRE ATT&CK capability inference (`core/capa.blood`) with `CAPA013` (`T1057` Process Discovery) and `CAPA014` (`T1105` Ingress Tool Transfer).
+- Added 15th and 16th zero-import WASM32 exports (`bray_func_disasm`, `bray_func_decompile`) with byte-for-byte `CLI === WASM` parity checks and wired clickable `FUNC` rows in Browser Studio Overview (`web/index.html`) to jump straight into function-scoped `Pseudocode` or `Disasm`.
+- Expanded unit tests (`50/50` tests, `17/17 × 200` seeds = `3,400` adversarial cases).
+
 ## 2.0.0
 - Added **function-scoped analysis (`--func <name|demangled|0xVA>`)** across `disasm`, `cfg`, `ir`, `decompile`, and MCP (`bray_disasm`, `bray_cfg`, `bray_ir`), resolving exact function boundaries from ELF `.eh_frame`, Go `pclntab`, symbol tables, and WASM `name` sections (`resolve_symbol_range`).
 - Added Mach-O `LC_VERSION_MIN_MACOSX` / `LC_VERSION_MIN_IPHONEOS` fallback in `core/macho.blood`.

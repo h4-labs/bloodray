@@ -870,7 +870,13 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
             let mn = if op2 == 0x70u8 { if has_f3 { "pshufhw" } else if has_f2 { "pshuflw" } else { "pshufd" } }
                 else if op2 == 0xc2u8 { "cmpps" }
                 else if op2 == 0xc6u8 { "shufps" }
-                else { "pshift_${hex_u64_w(op2.to_u64(), 2u64)}" }
+                else if op2 == 0x71u8 {
+                    match mr.reg_field { 2u8 => "psrlw", 4u8 => "psraw", 6u8 => "psllw", _ => "pshift_71" }
+                } else if op2 == 0x72u8 {
+                    match mr.reg_field { 2u8 => "psrld", 4u8 => "psrad", 6u8 => "pslld", _ => "pshift_72" }
+                } else {
+                    match mr.reg_field { 2u8 => "psrlq", 3u8 => "psrldq", 6u8 => "psllq", 7u8 => "pslldq", _ => "pshift_73" }
+                }
             let ops = if op2 == 0x71u8 || op2 == 0x72u8 || op2 == 0x73u8 {
                 "${mr.rm_text}, ${hex_u64(imm.to_u64())}"
             } else {
