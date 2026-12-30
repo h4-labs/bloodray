@@ -958,7 +958,7 @@ test "property: capa engine handles arbitrary import names safely" (seed: u64, m
     let nm = std.text.from_utf8_lossy(raw.view_of())
     info.imports.push(nm)
     let caps = infer_capabilities(info, [])
-    assert caps.len() <= 14u64
+    assert caps.len() <= 16u64
 }
 
 test "structured decompiler recovers while loop and negates conditions" {
@@ -1336,4 +1336,20 @@ test "bindiff detects changed vs unchanged named functions across ELF64 binaries
     assert !d.identical
     assert d.changed_funcs.len() == 1u64
     assert d.changed_funcs[0].name == "target" && d.changed_funcs[0].sim_permille < 1000u64
+}
+
+test "capa detects CAPA015 input capture and CAPA016 screen capture" {
+    let info = empty_binary_info("spy.exe", 2048u64, "spy1", "pe32+", "")
+    info.imports.push("USER32.dll!SetWindowsHookExW")
+    info.imports.push("USER32.dll!GetAsyncKeyState")
+    info.imports.push("GDI32.dll!BitBlt")
+    info.imports.push("USER32.dll!GetDC")
+    let caps = infer_capabilities(info, [])
+    let saw_key = false
+    let saw_scr = false
+    for c in caps {
+        if c.id == "CAPA015" && c.technique_id == "T1056.001" && c.confidence == "high" { saw_key = true }
+        if c.id == "CAPA016" && c.technique_id == "T1113" { saw_scr = true }
+    }
+    assert saw_key && saw_scr
 }
