@@ -1631,6 +1631,48 @@ test "riscv64 sandbox emulator recovers XOR-decrypted payload via compressed loo
     assert out.contains("\"arch\":\"riscv64\"") && out.contains("\"source\":\"decoded\"") && out.contains("\"rv64-ok!\"")
 }
 
+test "scan_signatures detects modern crypto, archive, NSIS, Bun, and Deno markers without false positives" {
+    let buf = std.bytes.Bytes.new()
+    // ---- Bun! ---- + d3n0l4nd + 7z magic + XZ magic + NSIS + Keccak RC
+    buf.push_str("---- Bun! ----")
+    buf.push_str("d3n0l4nd")
+    let raw_marks: Vec<u8> = [
+        0x37u8, 0x7au8, 0xbcu8, 0xafu8, 0x27u8, 0x1cu8,
+        0xfdu8, 0x37u8, 0x7au8, 0x58u8, 0x5au8, 0x00u8,
+        0xefu8, 0xbeu8, 0xadu8, 0xdeu8, 0x4eu8, 0x75u8, 0x6cu8, 0x6cu8,
+        0x73u8, 0x6fu8, 0x66u8, 0x74u8, 0x49u8, 0x6eu8, 0x73u8, 0x74u8,
+        0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x82u8, 0x80u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    for m in raw_marks { buf.push_byte(m) }
+    let sigs = scan_signatures(buf.view_of())
+    let names = ""
+    for s in sigs { names.push("${s.name}|") }
+    assert names.contains("Bun Standalone Runtime|")
+    assert names.contains("Deno Standalone Runtime|")
+    assert names.contains("7-Zip Archive|")
+    assert names.contains("XZ Stream|")
+    assert names.contains("Nullsoft NSIS Installer|")
+    assert names.contains("Keccak/SHA-3 RC (LE)|")
+}
+
+test "x86_64 sandbox emulator handles cmov, bswap, cdqe, and xchg" {
+    let insns: Vec<Insn> = [
+        Insn { addr: 0u64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "eax, 0x01020304", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 5u64, bytes_len: 2u64, raw_hex: "", mnemonic: "bswap", operands: "eax", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 7u64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "ebx, 0xffffffff", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 12u64, bytes_len: 2u64, raw_hex: "", mnemonic: "cmp", operands: "eax, 0x04030201", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 14u64, bytes_len: 3u64, raw_hex: "", mnemonic: "cmove", operands: "ecx, ebx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 17u64, bytes_len: 2u64, raw_hex: "", mnemonic: "xchg", operands: "eax, ecx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 19u64, bytes_len: 2u64, raw_hex: "", mnemonic: "cdqe", operands: "", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 21u64, bytes_len: 1u64, raw_hex: "", mnemonic: "ret", operands: "", kind: .Ret, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let rep = emulate_x86_64(EmuConfig { path: "ops.bin", arch: "x86_64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: 64u64 }, [], insns.view_of(), [])
+    assert rep.stop_reason == "ret"
+    assert rep.regs[0] == 0xffffffffffffffffu64
+    assert rep.regs[1] == 0x04030201u64
+}
+
 test "audit BRAY019/BRAY020 and capa CAPA017-CAPA020 fire on PE TLS, Mach-O adhoc, and privileged APIs" {
     let info = empty_binary_info("sample.exe", 1024u64, "1234", "pe32+", "")
     info.warnings.push("PE defines TLS directory (check TLS callbacks before execution)")

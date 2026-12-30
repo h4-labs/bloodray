@@ -660,6 +660,52 @@ pub fn emulate_x86_64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_init
             pc += 1u64
             continue
         }
+        if mn == "cbw" {
+            let v = emu_sign_extend(st.regs[0] & 0xffu64, 1u64) & 0xffffu64
+            st.regs[0] = (st.regs[0] & 0xffffffffffff0000u64) | v
+            pc += 1u64; continue
+        }
+        if mn == "cwde" {
+            st.regs[0] = emu_sign_extend(st.regs[0] & 0xffffu64, 2u64) & 0xffffffffu64
+            pc += 1u64; continue
+        }
+        if mn == "cdqe" {
+            st.regs[0] = emu_sign_extend(st.regs[0] & 0xffffffffu64, 4u64)
+            pc += 1u64; continue
+        }
+        if mn == "bswap" {
+            let dr = emu_reg_spec(d_op)
+            if dr.0 && (dr.2 == 4u64 || dr.2 == 8u64) {
+                let v = emu_read_reg(st, dr.1, dr.2, false)
+                let res: u64 = 0u64
+                for bi in 0..dr.2 {
+                    let bval = (v >> (bi * 8u64)) & 0xffu64
+                    res = res | (bval << ((dr.2 - 1u64 - bi) * 8u64))
+                }
+                emu_write_reg(mut st, dr.1, dr.2, false, res)
+            }
+            pc += 1u64; continue
+        }
+        if mn == "xchg" {
+            let dr = emu_read_dst(d_op, st, rip_next)
+            let sr = emu_read_dst(s_op, st, rip_next)
+            if dr.0 && sr.0 {
+                emu_write_dst(mut st, d_op, dr.3, sr.1)
+                emu_write_dst(mut st, s_op, sr.3, dr.1)
+            }
+            pc += 1u64; continue
+        }
+        if mn.starts_with("cmov") && mn.len() > 4u64 {
+            let cc = "j${mn[4..mn.len()].clone()}"
+            if emu_cond_taken(cc, st) {
+                let dr = emu_read_dst(d_op, st, rip_next)
+                let sv = emu_eval_src(s_op, st, rip_next)
+                if dr.0 && sv.0 {
+                    emu_write_dst(mut st, d_op, dr.3, sv.1)
+                }
+            }
+            pc += 1u64; continue
+        }
         if mn == "movdqa" || mn == "movdqu" || mn == "movaps" || mn == "movups" || mn == "movapd" || mn == "movupd" || mn == "vmovdqa" || mn == "vmovdqu" {
             let xd = emu_xmm_idx(d_op)
             if xd.0 {
