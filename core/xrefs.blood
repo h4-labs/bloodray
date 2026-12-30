@@ -24,6 +24,15 @@ pub fn preview_ro_string(b: [u8], info: BinaryInfo, vaddr: u64) -> str {
                 if c >= 0x20u8 && c <= 0x7eu8 {
                     buf.push_byte(c)
                     i += 1u64
+                } else if c == 0x0au8 {
+                    buf.push_byte(0x5cu8); buf.push_byte(0x6eu8)
+                    i += 1u64
+                } else if c == 0x0du8 {
+                    buf.push_byte(0x5cu8); buf.push_byte(0x72u8)
+                    i += 1u64
+                } else if c == 0x09u8 {
+                    buf.push_byte(0x5cu8); buf.push_byte(0x74u8)
+                    i += 1u64
                 } else {
                     return ""
                 }

@@ -800,6 +800,47 @@ pub fn emulate_x86_64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_init
             }
             pc += 1u64; continue
         }
+        if mn == "adc" || mn == "sbb" {
+            let dr = emu_read_dst(d_op, st, rip_next)
+            let sv = emu_eval_src(s_op, st, rip_next)
+            if dr.0 && sv.0 {
+                let m = emu_mask(dr.2)
+                let sb = emu_sign_bit(dr.2)
+                let cin: u64 = if st.cf { 1u64 } else { 0u64 }
+                let av = dr.1 & m
+                let bv = sv.1 & m
+                if mn == "adc" {
+                    let s1 = std.u64.wrapping_add(av, bv) & m
+                    let c1 = s1 < av
+                    let rv = std.u64.wrapping_add(s1, cin) & m
+                    let c2 = rv < s1
+                    st.cf = c1 || c2
+                    st.zf = rv == 0u64
+                    st.sf = (rv & sb) != 0u64
+                    st.of = ((((av ^ bv) ^ m) & (av ^ rv)) & sb) != 0u64
+                    emu_write_dst(mut st, d_op, dr.3, rv)
+                } else {
+                    let sub_b = std.u64.wrapping_add(bv, cin) & m
+                    let c1 = av < bv || (cin == 1u64 && av == bv)
+                    let rv = std.u64.wrapping_sub(av, sub_b) & m
+                    st.cf = c1
+                    st.zf = rv == 0u64
+                    st.sf = (rv & sb) != 0u64
+                    st.of = (((av ^ bv) & (av ^ rv)) & sb) != 0u64
+                    emu_write_dst(mut st, d_op, dr.3, rv)
+                }
+            }
+            pc += 1u64; continue
+        }
+        if mn.starts_with("set") && mn.len() > 3u64 {
+            let cc = "j${mn[3..mn.len()].clone()}"
+            let dr = emu_read_dst(d_op, st, rip_next)
+            if dr.0 {
+                let val: u64 = if emu_cond_taken(cc, st) { 1u64 } else { 0u64 }
+                emu_write_dst(mut st, d_op, dr.3, val)
+            }
+            pc += 1u64; continue
+        }
         if mn.starts_with("cmov") && mn.len() > 4u64 {
             let cc = "j${mn[4..mn.len()].clone()}"
             if emu_cond_taken(cc, st) {

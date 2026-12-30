@@ -156,3 +156,11 @@ pub fn bray_wasm_dossier_diff(base_bytes: [u8], base_name: [u8], tgt_bytes: [u8]
     let tn = std.text.from_utf8_lossy(tgt_name)
     write_result(bray_dossier_diff_out(base_bytes, bn, tgt_bytes, tn, as_json != 0u32), mut out_buf)
 }
+
+@export("bray_taint")
+pub fn bray_wasm_taint(input: [u8], filename: [u8], section: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let sec = std.text.from_utf8_lossy(section)
+    let lim = if max_insns == 0u32 { 512u64 } else { max_insns.to_u64() }
+    write_result(bray_taint_out(input, fname, sec, lim, true, ""), mut out_buf)
+}

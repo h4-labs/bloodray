@@ -26,6 +26,7 @@ def main():
         {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "bray_dossier", "arguments": {"path": bray, "format": "html"}}},
         {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "bray_dossier", "arguments": {"path": bray, "baseline": bray, "format": "json"}}},
         {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "bray_dossier", "arguments": {"path": bray, "baseline": bray, "format": "html"}}},
+        {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "bray_taint", "arguments": {"path": bray, "count": 64}}},
     ]
     payload = "\n".join(json.dumps(r) for r in requests) + "\n"
     res = subprocess.run([bray, "mcp"], input=payload, text=True, capture_output=True, check=True)
@@ -33,7 +34,7 @@ def main():
     by_id = {r["id"]: r for r in lines}
     assert by_id[1]["result"]["protocolVersion"] == "2026-07-28"
     tools = by_id[2]["result"]["tools"]
-    assert len(tools) == 15, f"expected 15 tools, got {len(tools)}"
+    assert len(tools) == 16, f"expected 16 tools, got {len(tools)}"
     insp = json.loads(by_id[3]["result"]["content"][0]["text"])
     assert insp["format"] == "elf64"
     sarif = json.loads(by_id[4]["result"]["content"][0]["text"])
@@ -56,7 +57,9 @@ def main():
     assert ddos_j["schema"] == "bloodray-dossier-diff/v1" and ddos_j["identical"] is True
     ddos_h = by_id[13]["result"]["content"][0]["text"]
     assert "<script" not in ddos_h.lower() and "default-src 'none'" in ddos_h and "Patch Summary" in ddos_h
-    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara+capa+emulate+dossier+dossier_diff OK)")
+    taint = json.loads(by_id[14]["result"]["content"][0]["text"])
+    assert taint["schema"] == "bloodray-taint/v1" and isinstance(taint["findings"], list)
+    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara+capa+emulate+dossier+dossier_diff+taint OK)")
 
 
 if __name__ == "__main__":

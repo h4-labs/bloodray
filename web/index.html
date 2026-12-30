@@ -657,6 +657,11 @@
       if (!cache.capa) cache.capa = JSON.parse(callWasm("bray_capa", binA, nameA));
       return cache.capa;
     }
+    function ensureTaint() {
+      const k = "taint:" + getSec();
+      if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_taint", binA, nameA, getSec(), 512));
+      return cache[k];
+    }
     function makeDemoA64Xor() {
       return new Uint8Array([
         0x20, 0x01, 0x00, 0x10, 0x21, 0x01, 0x80, 0x52, 0x42, 0x0b, 0x80, 0x52,
@@ -1432,6 +1437,32 @@
     }
 
     function renderAuditAndDiff(root) {
+      const taint = ensureTaint();
+      const dlTaint = el("button", { class: "btn", text: "Download Taint JSON", onclick: () => {
+        const blob = new Blob([JSON.stringify(taint, null, 2)], { type: "application/json" });
+        const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "binary"}.taint.json` });
+        a.click();
+      }});
+      root.appendChild(el("div", { class: "card", style: "margin-bottom:14px" }, [
+        el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px" }, [
+          el("h3", { style: "margin:0", text: `Intra-Procedural Dataflow Taint Audit — CWE-78/134/120/427/190/94 (${taint.count || 0} findings)` }),
+          dlTaint,
+        ]),
+        taint.findings && taint.findings.length
+          ? el("table", null, [
+              el("thead", null, [el("tr", null, ["Rule", "CWE", "Severity", "Addr", "Sink", "Provenance", "Source"].map((h) => el("th", { text: h })))]),
+              el("tbody", null, taint.findings.map((f) => el("tr", null, [
+                el("td", { text: f.rule_id }),
+                el("td", { style: "color:var(--accent)", text: f.cwe }),
+                el("td", { class: f.severity === "critical" ? "diff-rm" : f.severity === "high" || f.severity === "warning" ? "diff-mod" : "muted", text: f.severity }),
+                el("td", { text: f.call_addr }),
+                el("td", { text: `${f.sink}(arg${f.arg_index})` }),
+                el("td", { text: f.provenance }),
+                el("td", { class: "muted", text: f.source }),
+              ]))),
+            ])
+          : el("div", { class: "muted", text: "No non-constant tainted arguments reached monitored command/format/copy/memory sinks in the active slice." }),
+      ]));
       const capa = ensureCapa();
       const dlCapa = el("button", { class: "btn", text: "Download CAPA JSON", onclick: () => {
         const blob = new Blob([JSON.stringify(capa, null, 2)], { type: "application/json" });
