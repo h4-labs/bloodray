@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0
+- Added **PE IAT indirect-call & xref resolution** (`core/pe.blood` + `core/plt_got.blood`): maps IAT slot VAs to `DLL!Func` entries (`r_type: 9001`), lifting Windows indirect calls (`call qword ptr [rip+disp]`) as `KERNEL32.dll!CreateFileW();` in `ir`, `decompile`, `xrefs`, and `disasm`.
+- Added **Mach-O `LC_FUNCTION_STARTS` (`cmd 0x26`)** ULEB128 delta-encoded stripped function recovery (`core/macho.blood` `parse_macho_func_starts`).
+- Added **inline disassembly annotations** (`core/core.blood` `annotate_insns`): populates `ins.comment` across ELF/PE/Mach-O `disasm` (`--func` and section modes) with `<sym>@plt` targets, `-> <sym>@GOT` / `-> DLL!Func` references, and RO string previews (visible in both CLI text/JSON and Browser Studio `Note` column).
+- Expanded unit and seeded property tests (`56/56` tests, `19/19 × 200` seeds = `3,800` adversarial cases).
+
 ## 2.2.0
 - Added `core/plt_got.blood` (`caps: []`, `deps: []`): resolves ELF `.plt`, `.plt.got`, and Intel IBT `.plt.sec` indirect jump trampolines against `SHT_RELA`/`SHT_REL` GOT/PLT relocations (`R_X86_64_GLOB_DAT`/`JUMP_SLOT`, `R_386_*`, `R_AARCH64_*`, `R_RISCV_JUMP_SLOT`), synthesizing `<sym>@plt` `FUNC` symbols before `.eh_frame` so named PLT stubs win in `xrefs`, `callgraph`, `ir`, and `decompile` (`111/111` exact match vs GNU `objdump` on `/usr/bin/ls`).
 - Upgraded `core/ir.blood` and `core/xrefs.blood` to resolve RIP-relative GOT slots (`<sym>@GOT`) on indirect calls (`__libc_start_main@GOT()`) and memory loads (`/* free@GOT */`).

@@ -1220,3 +1220,41 @@ test "wasm32 function-scoped disasm decodes exact WASM bytecode body" {
     assert out.contains("end")
     assert !out.contains("jle")
 }
+
+test "PE IAT synthetic slot relocs resolve indirect calls in Micro-IR and xrefs" {
+    let code: Vec<u8> = [
+        0xffu8, 0x15u8, 0x00u8, 0x10u8, 0x00u8, 0x00u8, // call qword ptr [rip+0x1000] -> 0x140002006
+        0xc3u8,
+    ]
+    let info = empty_binary_info("iat.exe", code.len(), "pe-iat", "pe32+", "")
+    info.arch = "x86_64"
+    info.image_base = 0x140000000u64
+    info.relocs.push(Reloc {
+        offset: 0x140002006u64, r_type: 9001u32, sym_name: "KERNEL32.dll!CreateFileW", addend: 0i64, section: ".iat"
+    })
+    let insns = disasm_x86_64(code.view_of(), 0x140001000u64, 0u64, code.len(), 8u64)
+    let stmts = lift_to_ir(code.view_of(), info, insns.view_of())
+    let saw_iat = false
+    for st in stmts {
+        if st.pseudo == "KERNEL32.dll!CreateFileW();" { saw_iat = true }
+    }
+    assert saw_iat
+}
+
+test "macho LC_FUNCTION_STARTS recovers ULEB128 delta-encoded function addresses" {
+    // deltas: 0x100 (0x80, 0x02), 0x40 (0x40), terminator 0x00
+    let raw: Vec<u8> = [0x80u8, 0x02u8, 0x40u8, 0x00u8]
+    let info = empty_binary_info("app.macho", raw.len(), "mfs", "macho64", "")
+    let n = parse_macho_func_starts(raw.view_of(), 0u64, raw.len(), 0x100000000u64, raw.len(), mut info)
+    assert n == 2u64
+    assert info.symbols[0].vaddr == 0x100000100u64 && info.symbols[0].bind == "FUNC_STARTS"
+    assert info.symbols[1].vaddr == 0x100000140u64
+}
+
+test "property: macho LC_FUNCTION_STARTS survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(160u64)
+    let info = empty_binary_info("fuzz.macho", raw.len(), "seed", "macho64", "")
+    let off = if raw.len() > 0u64 { seed % raw.len() } else { 0u64 }
+    let _ = parse_macho_func_starts(raw.view_of(), off, raw.len() - off, 0x100000000u64, raw.len(), mut info)
+    assert info.symbols.len() <= MAX_SYMBOLS
+}

@@ -11,7 +11,7 @@ pub struct Xref {
     pub preview: str
 }
 
-priv fn preview_ro_string(b: [u8], info: BinaryInfo, vaddr: u64) -> str {
+pub fn preview_ro_string(b: [u8], info: BinaryInfo, vaddr: u64) -> str {
     let off_opt = elf_vaddr_to_offset(info, vaddr)
     match off_opt {
         .Some(off) => {

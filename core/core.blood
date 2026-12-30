@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "2.2.0"
+pub const VERSION: str = "2.3.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -340,6 +340,45 @@ priv fn resolve_symbol_range_bytes(b: [u8], info: BinaryInfo, query: str) -> Opt
     }
 }
 
+priv fn annotate_insns(b: [u8], info: BinaryInfo, mut insns: Vec<Insn>) {
+    if insns.len() == 0u64 || info.format == "wasm32" { return }
+    let key = derive_sip_key_bytes("bloodray.disasm.ann", b)
+    let sym_map: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    for sym in info.symbols {
+        if sym.vaddr > 0u64 && sym.name.len() > 0u64 {
+            let k = hex_u64(sym.vaddr)
+            if !sym_map.contains_str(k) { sym_map.insert(k, sym.name.clone()) }
+        }
+    }
+    add_got_relocs_to_sym_map(info, mut sym_map)
+    for i in 0..insns.len() {
+        let tgt_note = match insns[i].target {
+            .Some(t) => sym_map.get_cloned_str(hex_u64(t)) ?? ""
+            .None => ""
+        }
+        if tgt_note.len() > 0u64 {
+            insns[i].comment = tgt_note
+            continue
+        }
+        match insns[i].rip_target {
+            .Some(rt) => {
+                match sym_map.get_cloned_str(hex_u64(rt)) {
+                    .Some(sn) => { insns[i].comment = "-> $sn" }
+                    .None => {
+                        if info.format == "elf64" || info.format == "elf32" {
+                            let prev = preview_ro_string(b, info, rt)
+                            if prev.len() > 0u64 {
+                                insns[i].comment = "\"$prev\""
+                            }
+                        }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+}
+
 pub fn bray_func_disasm(b: [u8], path: str, func_q: str, max_insns: u64, as_json: bool) -> str {
     let info = inspect_bytes(b, path)
     if info.parse_error.len() > 0u64 {
@@ -349,6 +388,7 @@ pub fn bray_func_disasm(b: [u8], path: str, func_q: str, max_insns: u64, as_json
     match resolve_symbol_range_bytes(b, info, func_q) {
         .Some(r) => {
             let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
+            annotate_insns(b, info, mut insns)
             if as_json {
                 emit_disasm_json(path, info.arch, r.3, r.0, insns.view_of(), "")
             } else {
@@ -576,6 +616,7 @@ pub fn bray_disasm_section_arch(
         } else {
             disasm_x86_64(b, va, off, sz, lim)
         }
+        annotate_insns(b, info, mut insns)
         return if as_json {
             emit_disasm_json(path, info.arch, sec_name, va, insns.view_of(), "")
         } else {
@@ -655,6 +696,7 @@ pub fn bray_disasm_section_arch(
                 } else {
                     disasm_x86_64(b, va, sec.offset, sz, lim)
                 }
+                annotate_insns(b, info, mut insns)
                 return if as_json {
                     emit_disasm_json(path, info.arch, sec.name, va, insns.view_of(), "")
                 } else {

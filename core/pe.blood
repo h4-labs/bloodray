@@ -387,6 +387,16 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
                                 }
                                 if fn_name.len() > 0u64 {
                                     let full = "$dll_name!$fn_name"
+                                    if iat_rva > 0u64 && info.relocs.len() < MAX_RELOCS {
+                                        let slot_va = std.u64.wrapping_add(info.image_base, std.u64.wrapping_add(iat_rva, t * step))
+                                        info.relocs.push(Reloc {
+                                            offset: slot_va
+                                            r_type: 9001u32
+                                            sym_name: full.clone()
+                                            addend: 0i64
+                                            section: ".iat"
+                                        })
+                                    }
                                     if !seen_imp.contains_str(full) {
                                         seen_imp.insert(full.clone(), true)
                                         if info.imports.len() < MAX_ENTRIES {

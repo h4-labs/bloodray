@@ -14,10 +14,17 @@ pub fn is_got_plt_reloc(r_type: u32) -> bool {
 
 pub fn add_got_relocs_to_sym_map(info: BinaryInfo, mut sym_map: std.SecureMap<str, str>) {
     for r in info.relocs {
-        if r.offset > 0u64 && r.sym_name.len() > 0u64 && is_got_plt_reloc(r.r_type) {
-            let k = hex_u64(r.offset)
-            if !sym_map.contains_str(k) {
-                sym_map.insert(k, "${r.sym_name}@GOT")
+        if r.offset > 0u64 && r.sym_name.len() > 0u64 {
+            if r.r_type == 9001u32 {
+                let k = hex_u64(r.offset)
+                if !sym_map.contains_str(k) {
+                    sym_map.insert(k, r.sym_name.clone())
+                }
+            } else if is_got_plt_reloc(r.r_type) {
+                let k = hex_u64(r.offset)
+                if !sym_map.contains_str(k) {
+                    sym_map.insert(k, "${r.sym_name}@GOT")
+                }
             }
         }
     }
