@@ -1,6 +1,6 @@
 // Binary security auditor and OASIS SARIF 2.1.0 emitter (caps: []).
-// Evaluates 18 deterministic hardening, memory-safety, import, entropy,
-// signature, and sandbox-authority rules across ELF, PE, Mach-O, and WASM.
+// Evaluates 20 deterministic hardening, memory-safety, import, entropy,
+// signature, TLS/entitlement, and sandbox-authority rules across ELF, PE, Mach-O, and WASM.
 
 pub struct AuditFinding {
     pub rule_id: str
@@ -93,6 +93,13 @@ pub fn audit_binary(info: BinaryInfo, sigs: [SigMatch]) -> Vec<AuditFinding> {
         if w.contains("missing LC_CODE_SIGNATURE") {
             add_finding(mut findings, AuditFinding { rule_id: "BRAY014", level: "note", title: "Unsigned Mach-O", message: w.clone(), location: loc.clone() })
         }
+        if w.contains("PE defines TLS directory") {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY019", level: "warning", title: "PE TLS directory present", message: w.clone(), location: loc.clone() })
+        }
+        if w.contains("CS_ADHOC") || w.contains("get-task-allow") || w.contains("disable-library-validation")
+            || w.contains("allow-unsigned-executable-memory") || w.contains("allow-dyld-environment-variables") {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY020", level: "warning", title: "Relaxed Mach-O code signing", message: w.clone(), location: loc.clone() })
+        }
     }
     if info.format == "wasm32" && info.imports.len() > 0u64 {
         add_finding(mut findings, AuditFinding { rule_id: "BRAY016", level: "warning", title: "Non-freestanding WASM module", message: "WebAssembly module imports ${info.imports.len()} host symbols.", location: loc.clone() })
@@ -153,6 +160,8 @@ pub fn emit_sarif_json(info: BinaryInfo, findings: [AuditFinding]) -> str {
     push_sarif_rule(mut out, "BRAY016", "Non-freestanding WASM", "WebAssembly module imports host functions.", true)
     push_sarif_rule(mut out, "BRAY017", "Stripped binary", "Local symbol table absent.", true)
     push_sarif_rule(mut out, "BRAY018", "Legacy/TLS crypto marker", "Legacy TLS-library or SHA-1/MD5 constant marker detected.", true)
+    push_sarif_rule(mut out, "BRAY019", "PE TLS directory present", "PE defines a TLS directory; inspect callbacks that run before entry point.", true)
+    push_sarif_rule(mut out, "BRAY020", "Relaxed Mach-O code signing", "Ad-hoc signature or relaxed hardened-runtime entitlement detected.", true)
     out.push_byte(93u8)
     out.push_byte(125u8)
     out.push_byte(125u8)

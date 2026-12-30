@@ -1631,6 +1631,36 @@ test "riscv64 sandbox emulator recovers XOR-decrypted payload via compressed loo
     assert out.contains("\"arch\":\"riscv64\"") && out.contains("\"source\":\"decoded\"") && out.contains("\"rv64-ok!\"")
 }
 
+test "audit BRAY019/BRAY020 and capa CAPA017-CAPA020 fire on PE TLS, Mach-O adhoc, and privileged APIs" {
+    let info = empty_binary_info("sample.exe", 1024u64, "1234", "pe32+", "")
+    info.warnings.push("PE defines TLS directory (check TLS callbacks before execution)")
+    info.warnings.push("Mach-O signed ad-hoc (CS_ADHOC)")
+    info.imports.push("ADVAPI32.dll!OpenProcessToken")
+    info.imports.push("ADVAPI32.dll!AdjustTokenPrivileges")
+    info.imports.push("USER32.dll!GetClipboardData")
+    info.imports.push("compress2")
+    let findings = audit_binary(info, [])
+    let saw_19 = false
+    let saw_20 = false
+    for f in findings {
+        if f.rule_id == "BRAY019" { saw_19 = true }
+        if f.rule_id == "BRAY020" { saw_20 = true }
+    }
+    assert saw_19 && saw_20
+    let caps = infer_capabilities(info, [])
+    let saw_c17 = false
+    let saw_c18 = false
+    let saw_c19 = false
+    let saw_c20 = false
+    for c in caps {
+        if c.id == "CAPA017" { saw_c17 = true }
+        if c.id == "CAPA018" { saw_c18 = true }
+        if c.id == "CAPA019" { saw_c19 = true }
+        if c.id == "CAPA020" { saw_c20 = true }
+    }
+    assert saw_c17 && saw_c18 && saw_c19 && saw_c20
+}
+
 test "dossier diff HTML escapes untrusted names and reports finding and mitigation deltas" {
     let info_a = empty_binary_info("<a&b>.elf", 512u64, "aaaa", "elf64", "")
     info_a.mitigations.score = 80u64

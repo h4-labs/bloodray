@@ -288,6 +288,35 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
         capa_push(mut out, CapaSpec { id: "CAPA016", technique_id: "T1113", tactic: "collection", name: "Screen capture APIs", confidence: "medium" }, ev16)
     }
 
+    // CAPA017 — Data Staged / Compression (T1074.001)
+    let ev17: Vec<str> = []
+    capa_match_apis(av, [
+        "deflate", "compress2", "BZ2_bzBuffToBuffCompress", "lzma_code", "archive_write_open"
+    ], "import", mut ev17)
+    capa_push(mut out, CapaSpec { id: "CAPA017", technique_id: "T1074.001", tactic: "collection", name: "Compression or archive staging APIs", confidence: "low" }, ev17)
+
+    // CAPA018 — Access Token / Privilege Manipulation (T1134)
+    let ev18: Vec<str> = []
+    capa_match_apis(av, [
+        "OpenProcessToken", "AdjustTokenPrivileges", "DuplicateTokenEx",
+        "ImpersonateLoggedOnUser", "setuid", "setreuid", "setgid"
+    ], "import", mut ev18)
+    capa_push(mut out, CapaSpec { id: "CAPA018", technique_id: "T1134", tactic: "privilege-escalation", name: "Access token or privilege manipulation APIs", confidence: if ev18.len() >= 2u64 { "high" } else { "medium" } }, ev18)
+
+    // CAPA019 — Clipboard Data Collection (T1115)
+    let ev19: Vec<str> = []
+    capa_match_apis(av, [
+        "OpenClipboard", "GetClipboardData", "SetClipboardData", "NSPasteboard"
+    ], "import", mut ev19)
+    capa_push(mut out, CapaSpec { id: "CAPA019", technique_id: "T1115", tactic: "collection", name: "Clipboard read or capture APIs", confidence: if ev19.len() >= 2u64 { "high" } else { "medium" } }, ev19)
+
+    // CAPA020 — PE TLS Pre-Entry Callback (T1027.002)
+    let ev20: Vec<str> = []
+    for w in info.warnings {
+        if w.contains("PE defines TLS directory") { push_unique_capped(mut ev20, "pe:tls_directory", 12u64) }
+    }
+    capa_push(mut out, CapaSpec { id: "CAPA020", technique_id: "T1027.002", tactic: "defense-evasion", name: "PE TLS directory pre-entry callback surface", confidence: "low" }, ev20)
+
     out
 }
 
