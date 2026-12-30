@@ -50,6 +50,7 @@ pub fn extract_xrefs(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<Xref> {
             }
         }
     }
+    add_got_relocs_to_sym_map(info, mut sym_map)
 
     for ins in insns {
         if out.len() >= MAX_XREFS { break }

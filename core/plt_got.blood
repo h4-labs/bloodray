@@ -1,0 +1,102 @@
+// Pure-Blood ELF PLT/GOT symbol resolution from SHT_RELA/SHT_REL relocations (caps: []).
+// Synthesizes `<sym>@plt` FUNC symbols for .plt/.plt.got/.plt.sec trampolines and maps
+// GOT relocation slots (`<sym>@GOT`) for xrefs, call graphs, and Micro-IR decompilation.
+
+pub fn is_got_plt_reloc(r_type: u32) -> bool {
+    r_type == 6u32     // R_X86_64_GLOB_DAT
+        || r_type == 7u32     // R_X86_64_JUMP_SLOT
+        || r_type == 21u32    // R_386_GLOB_DAT
+        || r_type == 22u32    // R_386_JMP_SLOT
+        || r_type == 1025u32  // R_AARCH64_GLOB_DAT
+        || r_type == 1026u32  // R_AARCH64_JUMP_SLOT
+        || r_type == 5u32     // R_RISCV_JUMP_SLOT
+}
+
+pub fn add_got_relocs_to_sym_map(info: BinaryInfo, mut sym_map: std.SecureMap<str, str>) {
+    for r in info.relocs {
+        if r.offset > 0u64 && r.sym_name.len() > 0u64 && is_got_plt_reloc(r.r_type) {
+            let k = hex_u64(r.offset)
+            if !sym_map.contains_str(k) {
+                sym_map.insert(k, "${r.sym_name}@GOT")
+            }
+        }
+    }
+}
+
+pub fn extract_elf_plt_symbols(b: [u8], mut info: BinaryInfo) -> u64 {
+    if (info.format != "elf64" && info.format != "elf32") || info.arch != "x86_64" {
+        return 0u64
+    }
+    let key = derive_sip_key_bytes("bloodray.plt", b)
+    let got_map: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    for r in info.relocs {
+        if r.offset > 0u64 && r.sym_name.len() > 0u64 && is_got_plt_reloc(r.r_type) {
+            let k = hex_u64(r.offset)
+            if !got_map.contains_str(k) {
+                got_map.insert(k, r.sym_name.clone())
+            }
+        }
+    }
+    if got_map.len() == 0u64 { return 0u64 }
+
+    let seen_va: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let added: u64 = 0u64
+    let nsecs = info.sections.len()
+    for si in 0..nsecs {
+        let sec = info.sections[si]
+        if sec.name != ".plt" && sec.name != ".plt.got" && sec.name != ".plt.sec" {
+            continue
+        }
+        if sec.size == 0u64 || sec.offset >= b.len() { continue }
+        let avail = b.len() - sec.offset
+        let raw_sz = if sec.size < avail { sec.size } else { avail }
+        let sz = if raw_sz > 65536u64 { 65536u64 } else { raw_sz }
+        let insns = disasm_x86_64(b, sec.vaddr, sec.offset, sz, 16384u64)
+
+        let stub_start: u64 = 0u64
+        let have_start = false
+        for ins in insns {
+            if info.symbols.len() >= MAX_SYMBOLS { break }
+            if ins.mnemonic == "endbr64" {
+                stub_start = ins.addr
+                have_start = true
+                continue
+            }
+            if ins.kind == .IndirectJump {
+                match ins.rip_target {
+                    .Some(slot) => {
+                        match got_map.get_cloned_str(hex_u64(slot)) {
+                            .Some(sym) => {
+                                let sa = if have_start { stub_start } else { ins.addr }
+                                let sk = hex_u64(sa)
+                                if !seen_va.contains_str(sk) {
+                                    seen_va.insert(sk, true)
+                                    info.symbols.push(Symbol {
+                                        name: "${sym}@plt"
+                                        vaddr: sa
+                                        size: 0u64
+                                        bind: "PLT"
+                                        sym_type: "FUNC"
+                                        section: sec.name.clone()
+                                        is_import: false
+                                        is_export: false
+                                        is_dynamic: true
+                                    })
+                                    added += 1u64
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                    .None => {}
+                }
+                have_start = false
+                continue
+            }
+            if ins.kind == .Jump || ins.kind == .Nop {
+                have_start = false
+            }
+        }
+    }
+    added
+}
