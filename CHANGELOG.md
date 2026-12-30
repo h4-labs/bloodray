@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.1.0
+- Expanded OASIS SARIF 2.1.0 security auditor from 18 to **20 rules (`BRAY001`–`BRAY020`)**: `BRAY019` (PE TLS directory pre-entry callback surface) and `BRAY020` (relaxed Mach-O code signing / ad-hoc / entitlement flags).
+- Expanded MITRE ATT&CK `capa` inference from 16 to **20 rules (`CAPA001`–`CAPA020`)**: `CAPA017` (`T1074.001` archive/compression staging), `CAPA018` (`T1134` token/privilege manipulation), `CAPA019` (`T1115` clipboard access), and `CAPA020` (`T1027.002` PE TLS pre-entry surface).
+- Added unit tests verifying all 6 new rules (`75/75` unit tests, `24/24 × 200` seeds = `4,800` adversarial cases).
+
 ## 4.0.0
 - Added **Differential Patch & Security HTML Dossier** (`core/dossier.blood`: `build_dossier_diff_html`, `bray_dossier_diff_out`): zero-script, zero-CDN, strict CSP (`default-src 'none'; style-src 'unsafe-inline'`), full `html_escape` XSS protection, side-by-side 64-bin SVG entropy sparklines, mitigation delta, code similarity permille, section/import deltas, changed functions, and added/removed SARIF findings + MITRE ATT&CK capabilities.
 - Enabled triple-ISA (`x86_64`, `aarch64`, `riscv64`) sandboxed string recovery inside `bray_dossier_out` (fixing missing `riscv`/`riscv64` branch).
