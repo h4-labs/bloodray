@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.0
+- Added `core/decompile_cfg.blood`: pure-Blood (`caps: []`, `deps: []`) **Structured Control-Flow Decompiler** reconstructing indented `while`, `do-while`, `if`, and `if-else` C-like pseudocode directly from Dominators, Natural Loops (`core/cfg.blood`), and lifted Micro-IR (`core/ir.blood`), with clean condition inversion and redundant fallthrough suppression.
+- Upgraded `core/ir.blood` to lift `inc`/`dec` to `+= 1;`/`-= 1;`.
+- Added CLI `bloodray decompile <file>` / `bloodray ir <file> --structured` (`--format json|text`), **14th zero-import WASM32 export** `bray_decompile`, and Browser Studio `Structured (C) / Linear IR` toggle in Tab `4` (`Pseudocode`).
+- Expanded unit and 200-seed `std.Tape` property fuzz tests (`44/44` tests, `17/17` properties = `3,400` adversarial cases).
+
 ## 1.7.1
 - Fixed two self-scan false positives where `AWS-LC` (`core/signatures.blood`) and `OpenSSL ` (`core/audit.blood` `BRAY018` description) matched BloodRay's own `.rodata`; renamed labels/descriptions and added a regression check in `scripts/test_wasm_node.mjs`.
 - Resolved all remaining `blood lint` advice notices (`@derive(Copy)` on `YaraByte`, `for ... else` in `eval_yara_condition`, `EhFrameAbi` struct in `core/eh_frame.blood`, `CapaSpec` struct in `core/capa.blood`) — **`0` errors, `0` warnings, `0` advice**.

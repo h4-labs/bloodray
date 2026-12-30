@@ -960,3 +960,27 @@ test "property: capa engine handles arbitrary import names safely" (seed: u64, m
     let caps = infer_capabilities(info, [])
     assert caps.len() <= 12u64
 }
+
+test "structured decompiler recovers while loop and negates conditions" {
+    assert decomp_negate_cond("eax >= 0xa") == "eax < 0xa"
+    assert decomp_negate_cond("rax == 0") == "rax != 0"
+    let loop_bytes: Vec<u8> = [
+        0xf3u8, 0x0fu8, 0x1eu8, 0xfau8, // endbr64
+        0x31u8, 0xc0u8,                 // xor eax, eax
+        0x83u8, 0xf8u8, 0x0au8,         // cmp eax, 10
+        0x7du8, 0x04u8,                 // jge +4
+        0xffu8, 0xc0u8,                 // inc eax
+        0xebu8, 0xf7u8,                 // jmp -9
+        0xc3u8,                         // ret
+    ]
+    let code = bray_decompile_out(loop_bytes.view_of(), "loop.bin", "raw", 64u64, false, "x86_64")
+    assert code.contains("while (eax < ")
+    assert code.contains("eax += 1;")
+    assert code.contains("return;")
+}
+
+test "property: structured decompiler survives arbitrary raw x86_64 bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(96u64)
+    let code = bray_decompile_out(raw.view_of(), "fuzz.bin", "raw", 48u64, false, "x86_64")
+    assert code.contains("fn raw()")
+}

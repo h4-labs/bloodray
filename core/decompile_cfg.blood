@@ -1,0 +1,361 @@
+// Structured Control-Flow Decompiler (caps: []).
+// Reconstructs indented while / do-while / if / if-else C-like pseudocode
+// directly from Dominators, Natural Loops (core/cfg.blood), and Micro-IR (core/ir.blood).
+
+priv fn decomp_replace_op(cond: str, from_op: str, to_op: str) -> Option<str> {
+    let idx = try { cond.find(from_op)? } catch { std.NotFound { .. } => return .None }
+    let lhs = cond[0..idx].clone()
+    let rhs_start = idx + from_op.len()
+    let rhs = if rhs_start < cond.len() { cond[rhs_start..cond.len()].clone() } else { "" }
+    .Some("$lhs$to_op$rhs")
+}
+
+pub fn decomp_negate_cond(cond: str) -> str {
+    let c = cond.trim()
+    if c.len() == 0u64 { return "true" }
+    match decomp_replace_op(c, " == ", " != ") { .Some(r) => return r, .None => {} }
+    match decomp_replace_op(c, " != ", " == ") { .Some(r) => return r, .None => {} }
+    match decomp_replace_op(c, " >=u ", " <u ") { .Some(r) => return r, .None => {} }
+    match decomp_replace_op(c, " <=u ", " >u ") { .Some(r) => return r, .None => {} }
+    match decomp_replace_op(c, " >= ", " < ") { .Some(r) => return r, .None => {} }
+    match decomp_replace_op(c, " <= ", " > ") { .Some(r) => return r, .None => {} }
+    match decomp_replace_op(c, " >u ", " <=u ") { .Some(r) => return r, .None => {} }
+    match decomp_replace_op(c, " <u ", " >=u ") { .Some(r) => return r, .None => {} }
+    match decomp_replace_op(c, " > ", " <= ") { .Some(r) => return r, .None => {} }
+    match decomp_replace_op(c, " < ", " >= ") { .Some(r) => return r, .None => {} }
+    if c.ends_with(" >=0") {
+        let pfx = c[0..(c.len() - 4u64)].clone()
+        return "$pfx <0"
+    }
+    if c.ends_with(" <0") {
+        let pfx = c[0..(c.len() - 3u64)].clone()
+        return "$pfx >=0"
+    }
+    "!($c)"
+}
+
+priv fn decomp_indent(mut out: std.bytes.Bytes, depth: u64) {
+    let cap = if depth < 12u64 { depth } else { 12u64 }
+    for _ in 0..cap {
+        out.push_str("  ")
+    }
+}
+
+priv fn decomp_contains(xs: [u64], v: u64) -> bool {
+    for x in xs {
+        if x == v { return true }
+    }
+    false
+}
+
+priv fn decomp_find_bb_for_addr(blocks: [BasicBlock], addr: u64) -> Option<u64> {
+    for b in blocks {
+        if addr >= b.start_addr && addr < b.end_addr {
+            return .Some(b.id)
+        }
+    }
+    .None
+}
+
+priv fn decomp_edge_target(edges: [CfgEdge], src: u64, kind: str) -> Option<u64> {
+    for e in edges {
+        if e.src == src && e.kind == kind { return .Some(e.dst) }
+    }
+    .None
+}
+
+priv fn decomp_loop_at_header(loops: [NaturalLoop], bid: u64) -> Option<u64> {
+    for i in 0..loops.len() {
+        if loops[i].header_id == bid { return .Some(i) }
+    }
+    .None
+}
+
+priv fn decomp_emit_body_stmts(
+    mut out: std.bytes.Bytes,
+    stmts: [IrStmt],
+    bb_stmts: [u64],
+    depth: u64,
+    skip_trailing_branch: bool
+) {
+    let n = bb_stmts.len()
+    for i in 0..n {
+        let st = stmts[bb_stmts[i]]
+        if st.op == "cmp" { continue }
+        if skip_trailing_branch && i + 1u64 == n && (st.op == "br" || st.op == "jmp") {
+            continue
+        }
+        decomp_indent(mut out, depth)
+        out.push_str("${st.pseudo}\n")
+    }
+}
+
+priv fn decomp_tail_cond(stmts: [IrStmt], bb_stmts: [u64]) -> str {
+    if bb_stmts.len() == 0u64 { return "cond" }
+    let st = stmts[bb_stmts[bb_stmts.len() - 1u64]]
+    if st.op == "br" && st.src.len() > 0u64 { st.src.clone() } else { "cond" }
+}
+
+priv fn decomp_block_has_single_succ(edges: [CfgEdge], src: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let cnt: u64 = 0u64
+    for e in edges {
+        if e.src == src {
+            found = .Some(e.dst)
+            cnt += 1u64
+        }
+    }
+    if cnt == 1u64 { found } else { .None }
+}
+
+priv fn decomp_first_non_loop_succ(edges: [CfgEdge], src: u64, loop_blocks: [u64]) -> Option<u64> {
+    for e in edges {
+        if e.src == src && !decomp_contains(loop_blocks, e.dst) {
+            return .Some(e.dst)
+        }
+    }
+    .None
+}
+
+priv fn decomp_loop_block_ids(blocks: [BasicBlock], addrs: [u64]) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for a in addrs {
+        for b in blocks {
+            if b.start_addr == a {
+                ids.push(b.id)
+                break
+            }
+        }
+    }
+    ids
+}
+
+priv fn decomp_emit_seq(
+    mut out: std.bytes.Bytes,
+    cfg: CfgReport,
+    stmts: [IrStmt],
+    bb_map: [Vec<u64>],
+    mut emitted: Vec<bool>,
+    start_bb: u64,
+    stop_bb: Option<u64>,
+    depth: u64,
+    budget: u64
+) {
+    if depth > 14u64 || budget == 0u64 { return }
+    let cur = start_bb
+    let steps: u64 = 0u64
+    while (cur < cfg.blocks.len() && steps < budget) {
+        match stop_bb {
+            .Some(sb) => if cur == sb { return }
+            .None => {}
+        }
+        if emitted[cur] { return }
+        emitted[cur] = true
+        steps += 1u64
+
+        // 1. Check if `cur` is a natural loop header
+        match decomp_loop_at_header(cfg.loops.view_of(), cur) {
+            .Some(li) => {
+                let lp = cfg.loops[li]
+                let lb_vec = decomp_loop_block_ids(cfg.blocks.view_of(), lp.blocks.view_of())
+                let lb = lb_vec.view_of()
+                let t_opt = decomp_edge_target(cfg.edges.view_of(), cur, "branch_true")
+                let f_opt = decomp_edge_target(cfg.edges.view_of(), cur, "branch_false")
+                let hdr_cond = decomp_tail_cond(stmts, bb_map[cur].view_of())
+
+                let is_while_t = match (t_opt, f_opt) {
+                    (.Some(tb), .Some(fb)) => decomp_contains(lb, tb) && !decomp_contains(lb, fb)
+                    _ => false
+                }
+                let is_while_f = match (t_opt, f_opt) {
+                    (.Some(tb), .Some(fb)) => !decomp_contains(lb, tb) && decomp_contains(lb, fb)
+                    _ => false
+                }
+
+                if is_while_t || is_while_f {
+                    let wcond = if is_while_t { hdr_cond } else { decomp_negate_cond(hdr_cond) }
+                    let body_bb = if is_while_t { t_opt ?? cur } else { f_opt ?? cur }
+                    let exit_bb = if is_while_t { f_opt ?? cfg.blocks.len() } else { t_opt ?? cfg.blocks.len() }
+                    decomp_emit_body_stmts(mut out, stmts, bb_map[cur].view_of(), depth, true)
+                    decomp_indent(mut out, depth)
+                    out.push_str("while ($wcond) {\n")
+                    // Emit body blocks belonging to this loop (skip header & exit)
+                    let nxt = body_bb
+                    let inner_guard: u64 = 0u64
+                    while (nxt < cfg.blocks.len() && nxt != cur && decomp_contains(lb, nxt) && inner_guard < lb.len() + 2u64) {
+                        if emitted[nxt] { break }
+                        emitted[nxt] = true
+                        decomp_emit_body_stmts(mut out, stmts, bb_map[nxt].view_of(), depth + 1u64, true)
+                        match decomp_block_has_single_succ(cfg.edges.view_of(), nxt) {
+                            .Some(sn) => nxt = sn
+                            .None => break
+                        }
+                        inner_guard += 1u64
+                    }
+                    decomp_indent(mut out, depth)
+                    out.push_str("}\n")
+                    cur = exit_bb
+                    continue
+                }
+
+                // Fallback do-while structure when latch conditionally branches to header
+                let latch = lp.latch_id
+                let lt = decomp_edge_target(cfg.edges.view_of(), latch, "branch_true")
+                let lf = decomp_edge_target(cfg.edges.view_of(), latch, "branch_false")
+                let lcond = decomp_tail_cond(stmts, bb_map[latch].view_of())
+                let dw_cond = match (lt, lf) {
+                    (.Some(tb), .Some(_)) if tb == cur => lcond
+                    (.Some(_), .Some(fb)) if fb == cur => decomp_negate_cond(lcond)
+                    _ => "true"
+                }
+                let exit_opt = decomp_first_non_loop_succ(cfg.edges.view_of(), latch, lb)
+                decomp_indent(mut out, depth)
+                out.push_str("do {\n")
+                decomp_emit_body_stmts(mut out, stmts, bb_map[cur].view_of(), depth + 1u64, true)
+                for mb in lb {
+                    if mb != cur && !emitted[mb] {
+                        emitted[mb] = true
+                        decomp_emit_body_stmts(mut out, stmts, bb_map[mb].view_of(), depth + 1u64, true)
+                    }
+                }
+                decomp_indent(mut out, depth)
+                out.push_str("} while ($dw_cond);\n")
+                match exit_opt {
+                    .Some(eb) => { cur = eb; continue }
+                    .None => return
+                }
+            }
+            .None => {}
+        }
+
+        // 2. Conditional branch (if / if-else) recovery
+        let bt = decomp_edge_target(cfg.edges.view_of(), cur, "branch_true")
+        let bf = decomp_edge_target(cfg.edges.view_of(), cur, "branch_false")
+        match (bt, bf) {
+            (.Some(t_bb), .Some(f_bb)) => {
+                let cond = decomp_tail_cond(stmts, bb_map[cur].view_of())
+                decomp_emit_body_stmts(mut out, stmts, bb_map[cur].view_of(), depth, true)
+                let t_succ = decomp_block_has_single_succ(cfg.edges.view_of(), t_bb)
+                let f_succ = decomp_block_has_single_succ(cfg.edges.view_of(), f_bb)
+
+                // Pattern: if (!cond) { f_bb }  (t_bb is the skip target)
+                let is_skip_t = match f_succ { .Some(fs) => fs == t_bb, .None => false }
+                let is_skip_f = match t_succ { .Some(ts) => ts == f_bb, .None => false }
+                let merge_opt: Option<u64> = match (t_succ, f_succ) {
+                    (.Some(ts), .Some(fs)) if ts == fs => .Some(ts)
+                    _ => .None
+                }
+
+                if is_skip_t && !emitted[f_bb] {
+                    decomp_indent(mut out, depth)
+                    out.push_str("if (${decomp_negate_cond(cond)}) {\n")
+                    decomp_emit_seq(mut out, cfg, stmts, bb_map, mut emitted, f_bb, .Some(t_bb), depth + 1u64, 16u64)
+                    decomp_indent(mut out, depth)
+                    out.push_str("}\n")
+                    cur = t_bb
+                    continue
+                }
+                if is_skip_f && !emitted[t_bb] {
+                    decomp_indent(mut out, depth)
+                    out.push_str("if ($cond) {\n")
+                    decomp_emit_seq(mut out, cfg, stmts, bb_map, mut emitted, t_bb, .Some(f_bb), depth + 1u64, 16u64)
+                    decomp_indent(mut out, depth)
+                    out.push_str("}\n")
+                    cur = f_bb
+                    continue
+                }
+                match merge_opt {
+                    .Some(mg) if !emitted[t_bb] && !emitted[f_bb] => {
+                        decomp_indent(mut out, depth)
+                        out.push_str("if ($cond) {\n")
+                        decomp_emit_seq(mut out, cfg, stmts, bb_map, mut emitted, t_bb, .Some(mg), depth + 1u64, 16u64)
+                        decomp_indent(mut out, depth)
+                        out.push_str("} else {\n")
+                        decomp_emit_seq(mut out, cfg, stmts, bb_map, mut emitted, f_bb, .Some(mg), depth + 1u64, 16u64)
+                        decomp_indent(mut out, depth)
+                        out.push_str("}\n")
+                        cur = mg
+                        continue
+                    }
+                    _ => {
+                        decomp_indent(mut out, depth)
+                        out.push_str("if ($cond) goto lbl_${hex_u64(cfg.blocks[t_bb].start_addr)};\n")
+                        cur = f_bb
+                        continue
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // 3. Straight-line block (suppress redundant fallthrough goto)
+        let jmp_t = decomp_edge_target(cfg.edges.view_of(), cur, "jmp")
+        let fall_t = decomp_edge_target(cfg.edges.view_of(), cur, "fallthrough")
+        let suppress = match (jmp_t, fall_t) {
+            (.Some(jt), _) => jt == cur + 1u64
+            (.None, .Some(_)) => true
+            _ => false
+        }
+        decomp_emit_body_stmts(mut out, stmts, bb_map[cur].view_of(), depth, suppress)
+        match (jmp_t, fall_t) {
+            (.Some(jt), _) => cur = jt
+            (.None, .Some(ft)) => cur = ft
+            _ => return
+        }
+    }
+}
+
+pub fn decompile_structured_text(b: [u8], info: BinaryInfo, section_name: str, insns: [Insn]) -> str {
+    let cfg = build_flow_graph(section_name, insns, b)
+    let stmts = lift_to_ir(b, info, insns)
+    let sv = stmts.view_of()
+    let nbb = cfg.blocks.len()
+    let bb_map: Vec<Vec<u64>> = []
+    for _ in 0..nbb { bb_map.push([]) }
+    for si in 0..sv.len() {
+        match decomp_find_bb_for_addr(cfg.blocks.view_of(), sv[si].addr) {
+            .Some(bid) => { bb_map[bid].push(si) }
+            .None => {}
+        }
+    }
+    let emitted: Vec<bool> = []
+    for _ in 0..nbb { emitted.push(false) }
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("// bloodray $VERSION structured decompiler — ${info.path} (${info.arch}, $section_name)\n")
+    out.push_str("fn $section_name() {\n")
+    if nbb > 0u64 {
+        decomp_emit_seq(mut out, cfg, sv, bb_map.view_of(), mut emitted, 0u64, .None, 1u64, 512u64)
+        for bi in 0..nbb {
+            if !emitted[bi] {
+                out.push_str("  // lbl_${hex_u64(cfg.blocks[bi].start_addr)}:\n")
+                decomp_emit_seq(mut out, cfg, sv, bb_map.view_of(), mut emitted, bi, .None, 1u64, 64u64)
+            }
+        }
+    }
+    out.push_str("}\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub struct DecompileMeta {
+    pub path: str
+    pub arch: str
+    pub name: str
+    pub blocks: u64
+    pub loops: u64
+}
+
+pub fn emit_decompile_json(meta: DecompileMeta, code: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-decompile/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", meta.path, true)
+    push_kv_str(mut out, "arch", meta.arch, true)
+    push_kv_str(mut out, "name", meta.name, true)
+    push_kv_u64(mut out, "block_count", meta.blocks, true)
+    push_kv_u64(mut out, "loop_count", meta.loops, true)
+    push_kv_str(mut out, "code", code, true)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}

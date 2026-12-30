@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "1.7.1"
+pub const VERSION: str = "1.8.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -625,4 +625,23 @@ pub fn bray_capa_text(b: [u8], path: str) -> str {
     let sigs = scan_signatures(b)
     let items = infer_capabilities(info, sigs.view_of())
     emit_capa_text(info, items.view_of())
+}
+
+pub fn bray_decompile_out(b: [u8], path: str, target_section: str, max_insns: u64, as_json: bool, arch_override: str) -> str {
+    let res = decode_code_insns_arch(b, path, target_section, max_insns, arch_override)
+    if res.3.len() > 0u64 {
+        if as_json {
+            let meta = DecompileMeta { path: path.clone(), arch: res.0.arch.clone(), name: target_section.clone(), blocks: 0u64, loops: 0u64 }
+            return emit_decompile_json(meta, "// error: ${res.3}\n")
+        }
+        return "// bloodray decompile error: ${res.3}\n"
+    }
+    let cfg = build_flow_graph(res.2, res.1.view_of(), b)
+    let code = decompile_structured_text(b, res.0, res.2, res.1.view_of())
+    if as_json {
+        let meta = DecompileMeta { path: path.clone(), arch: res.0.arch.clone(), name: res.2.clone(), blocks: cfg.blocks.len(), loops: cfg.loops.len() }
+        emit_decompile_json(meta, code)
+    } else {
+        code
+    }
 }

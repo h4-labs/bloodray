@@ -27,7 +27,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray cfg <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|dot|mermaid]\n")
     write_stdout("  bloodray xrefs <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64]\n")
     write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|mermaid] [--demangle]\n")
-    write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
+    write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text] [--structured]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray capa <file> [--format json|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
@@ -79,6 +79,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let min_len: u64 = 4u64
     let raw_mode = false
     let do_demangle = false
+    let do_structured = false
 
     let i: u64 = 1u64
     while (i < args.len()) {
@@ -168,6 +169,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         } else if a == "--demangle" {
             do_demangle = true
             i += 1u64
+        } else if a == "--structured" {
+            do_structured = true
+            i += 1u64
         } else if a.starts_with("-") {
             std.sys.Stdio.eprintln("bloodray: unknown option '$a'")
             return 2u8
@@ -223,7 +227,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             return 2u8
         }
         let sec_arg = if raw_mode { "raw" } else { section }
-        let out = bray_ir_out(data.view_of(), file_path, sec_arg, max_insns, fmt == "json")
+        let out = if do_structured || cmd == "decompile" {
+            bray_decompile_out(data.view_of(), file_path, sec_arg, max_insns, fmt == "json", arch_override)
+        } else {
+            bray_ir_out(data.view_of(), file_path, sec_arg, max_insns, fmt == "json")
+        }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8
