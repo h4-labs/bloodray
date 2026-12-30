@@ -22,34 +22,34 @@ flowchart LR
 |---|---|
 | **Formats** | ELF32/ELF64 (LE/BE, `PT_NOTE`/`SHT_NOTE` build-id/ABI/Go BuildID/FDO/CORE), PE32/PE32+ (Rich Header, CodeView RSDS PDB, `imphash_sha256`, Authenticode `WIN_CERTIFICATE`), Mach-O 64 & Fat/Universal (`LC_CODE_SIGNATURE` SuperBlob & entitlements), WebAssembly v1 (`name`/`producers` custom sections) |
 | **Architectures** | `x86-64` (incl. VEX2/VEX3 AVX/AVX2/BMI1/BMI2), `AArch64` (BTI/PAC, AdvSIMD/FP), `RISC-V RV64IM+C` (16-bit compressed), `WASM` bytecode |
-| **Analysis** | Recursive/multi-root CFG, Cooper-Harvey-Kennedy dominators, natural loops, McCabe CC, RIP-rel xrefs + string previews, Tarjan SCC call graph, typed Micro-IR + C-like pseudocode, structural BinDiff (imports/sections/mitigations/3-gram Jaccard), stripped Go `pclntab` symbol recovery (Go 1.2–1.20+) |
+| **Analysis** | Recursive/multi-root CFG, Cooper-Harvey-Kennedy dominators, natural loops, McCabe CC, RIP-rel xrefs + string previews, Tarjan SCC call graph, typed Micro-IR + C-like pseudocode, structural BinDiff (imports/sections/mitigations/3-gram Jaccard), stripped Go `pclntab` symbol recovery (Go 1.2–1.20+), stripped DWARF `.eh_frame` CIE/FDE function boundary recovery (`341/341` matched `readelf` on `/usr/bin/ls`) |
 | **Security** | 18-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY018`), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, multi-rule YARA-subset engine (hex wildcards, `wide`/`nocase`, boolean conditions), Itanium C++ / Rust legacy (`_ZN`) & v0 (`_R`) demangling |
 | **Delivery** | Native CLI, 12-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte), offline GitHub Pages Studio |
 
-## Measured Local Performance (Linux x86-64, 974 KB self-ELF / 667 KB WASM)
+## Measured Local Performance (Linux x86-64, 992 KB self-ELF / 678 KB WASM)
 
 Measured via `python3 scripts/bench.py ./bloodray ./web/bloodray.wasm` (median of 5 runs):
 
 | Operation | Median Latency |
 |---|---|
-| `inspect` (974 KB ELF64) | 3.80 ms |
-| `inspect` (667 KB `bloodray.wasm`) | 2.58 ms |
-| `strings` (ASCII + UTF-16LE) | 2.10 ms |
-| `disasm` (1,024 x86-64 insns) | 4.75 ms |
-| `cfg` (1,024 insns, dominators + loops) | 4.63 ms |
-| `xrefs` (1,024 insns + string previews) | 4.44 ms |
-| `callgraph` (1,024 insns + Tarjan SCC) | 4.38 ms |
-| `ir` (512 insns -> pseudocode) | 4.45 ms |
-| `sigs` (XOR-masked scan) | 5.84 ms |
-| `audit` (18-rule SARIF 2.1.0) | 7.63 ms |
-| `diff` (974 KB ELF64 vs 667 KB WASM) | 10.27 ms |
+| `inspect` (992 KB ELF64) | 4.59 ms |
+| `inspect` (678 KB `bloodray.wasm`) | 2.70 ms |
+| `strings` (ASCII + UTF-16LE) | 2.47 ms |
+| `disasm` (1,024 x86-64 insns) | 5.08 ms |
+| `cfg` (1,024 insns, dominators + loops) | 5.56 ms |
+| `xrefs` (1,024 insns + string previews) | 5.14 ms |
+| `callgraph` (1,024 insns + Tarjan SCC) | 5.09 ms |
+| `ir` (512 insns -> pseudocode) | 5.19 ms |
+| `sigs` (XOR-masked scan) | 6.34 ms |
+| `audit` (18-rule SARIF 2.1.0) | 8.60 ms |
+| `diff` (992 KB ELF64 vs 678 KB WASM) | 11.80 ms |
 
 ## Verification Gates
 
 Every pull request runs:
 - `blood check` (`caps: []` / `deps: []` / `test_caps: []` enforced by compiler)
 - `blood lint --json` (`0` errors, `0` warnings)
-- `blood test` + `blood test --seeds 200` (38 unit tests; 14 `std.Tape` properties = 2,800 adversarial cases)
+- `blood test` + `blood test --seeds 200` (40 unit tests; 15 `std.Tape` properties = 3,000 adversarial cases)
 - `tests/run_leak_controls.sh` (10 negative controls rejected with `service_wiring`)
 - `scripts/oracle_x86_64.py` (differential check vs GNU `objdump -d -M intel` on both default and `-mavx2 -mfma -mbmi -mbmi2` GCC builds)
 - `scripts/oracle_cross_arch.py` (`clang-21` AArch64 + RISC-V RV64GC decode coverage + GNU cross-`objdump` boundary check in CI)
@@ -78,7 +78,7 @@ Every pull request runs:
 ### GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v1.5.0
+- uses: h4-labs/bloodray@v1.6.0
   with:
     target: dist/app
     baseline: prev/app
