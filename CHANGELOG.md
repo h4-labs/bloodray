@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.7.0
+- Added **`core/dossier.blood` (`caps: []`, `deps: []`)** and CLI **`bloodray dossier <file> [--format html|json]`**: emits a single self-contained, zero-script, zero-CDN offline HTML binary intelligence dossier (strict `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`, full HTML-entity escaping on every binary-derived string, inline 64-bin SVG entropy sparkline, mitigation scorecard, SARIF audit findings, ATT&CK `capa`, signatures, symbols, and dual-ISA sandbox-recovered strings).
+- Expanded unit and seeded property tests (`71/71` tests, `23/23 × 200` seeds = `4,600` adversarial cases), including XSS-escape verification and fuzzing.
+
 ## 3.6.0
 - Added **18th zero-import WASM32 export `bray_emulate_arch`** (`wasm/lib.blood`) exposing dual-ISA (`x86_64` SSE2 + `aarch64`) sandboxed micro-emulation directly in the browser and Node.
 - Added 1-click **`ARM64 XOR`** demo button alongside **`x64 XOR`** in Browser Studio (`web/index.html`) — runs live AArch64 XOR payload recovery (`"arm64-ok!"`) offline with `0` host imports.

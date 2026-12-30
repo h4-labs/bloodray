@@ -1594,6 +1594,28 @@ test "property: aarch64 sandbox emulator survives arbitrary bytes" (seed: u64, m
     assert rep.steps <= 64u64
 }
 
+test "dossier HTML escapes untrusted filenames and symbols with zero scripts" {
+    assert html_escape("<script>alert('x')</script>") == "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"
+    let info = empty_binary_info("<img src=x onerror=alert(1)>.elf", 512u64, "abcd", "elf64", "")
+    info.sections.push(Section {
+        name: ".text<b>", sec_type: "SHT_PROGBITS", flags: 6u64, perms: "r-x",
+        vaddr: 0x1000u64, offset: 0x100u64, size: 16u64, entsize: 0u64, entropy_milli: 4500u64
+    })
+    info.entropy_bins.push(4500u64)
+    let html = build_dossier_html(info, [], [], [], [])
+    assert !html.contains("<script") && !html.contains("<img src=x") && !html.contains(".text<b>")
+    assert html.contains("&lt;img src=x onerror=alert(1)&gt;.elf")
+    assert html.contains("default-src 'none'")
+    assert html.contains("<svg ")
+}
+
+test "property: dossier html_escape removes raw angle brackets and quotes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(96u64)
+    let s = std.text.from_utf8_lossy(raw.view_of())
+    let esc = html_escape(s)
+    assert !esc.contains("<") && !esc.contains(">") && !esc.contains("\"")
+}
+
 test "property: x86_64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
     let raw = random.bytes(96u64)
     let insns = disasm_x86_64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)
