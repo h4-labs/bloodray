@@ -1036,3 +1036,24 @@ test "elf .gnu_debuglink extracts debug filename and crc32" {
     extract_elf_notes(raw.view_of(), mut info)
     assert info.pdb_path == "app.debug (crc32=0xdeadbeef)"
 }
+
+test "resolve_symbol_range resolves by name, demangled name, and hex VA" {
+    let info = empty_binary_info("demo.elf", 0x1000u64, "", "elf64", "")
+    info.segments.push(Segment {
+        seg_type: "PT_LOAD", flags: 5u32, perms: "r-x",
+        offset: 0x100u64, vaddr: 0x400100u64, filesz: 0x800u64, memsz: 0x800u64, align: 0x1000u64
+    })
+    info.symbols.push(Symbol {
+        name: "_RNvCs123_4core3foo", vaddr: 0x400200u64, size: 64u64,
+        bind: "EH_FRAME", sym_type: "FUNC", section: ".eh_frame",
+        is_import: false, is_export: false, is_dynamic: false
+    })
+    let r1 = resolve_symbol_range(info, "_RNvCs123_4core3foo", 0x1000u64) ?? { assert false; return }
+    assert r1.0 == 0x400200u64 && r1.1 == 0x200u64 && r1.2 == 64u64
+    let r2 = resolve_symbol_range(info, "core::foo", 0x1000u64) ?? { assert false; return }
+    assert r2.0 == 0x400200u64 && r2.2 == 64u64
+    let r3 = resolve_symbol_range(info, "0x400200", 0x1000u64) ?? { assert false; return }
+    assert r3.0 == 0x400200u64 && r3.1 == 0x200u64
+    let r4 = resolve_symbol_range(info, "0x400300", 0x1000u64) ?? { assert false; return }
+    assert r4.0 == 0x400300u64 && r4.1 == 0x300u64
+}

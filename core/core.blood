@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "1.9.0"
+pub const VERSION: str = "2.0.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -258,6 +258,126 @@ pub fn bray_callgraph_out_opt(b: [u8], path: str, target_section: str, max_insns
     }
     if fmt == "mermaid" { return emit_callgraph_mermaid(cg) }
     emit_callgraph_json(path, res.0.sha256, cg)
+}
+
+priv fn sym_vaddr_to_file_off(info: BinaryInfo, va: u64, buf_len: u64) -> Option<u64> {
+    if info.format == "elf64" || info.format == "elf32" {
+        return elf_vaddr_to_offset(info, va)
+    }
+    for sec in info.sections {
+        if sec.size > 0u64 && sec.offset < buf_len {
+            let base = if info.format.starts_with("pe") { std.u64.wrapping_add(info.image_base, sec.vaddr) } else { sec.vaddr }
+            if va >= base && (va - base) < sec.size {
+                let off = sec.offset + (va - base)
+                if off < buf_len { return .Some(off) }
+            }
+        }
+    }
+    .None
+}
+
+pub fn resolve_symbol_range(info: BinaryInfo, query: str, buf_len: u64) -> Option<(u64, u64, u64, str)> {
+    let q = query.trim()
+    if q.len() == 0u64 { return .None }
+    let qa_opt: Option<u64> = if q.starts_with("0x") || q.starts_with("0X") { parse_hex_or_dec(q) } else { .None }
+    for sym in info.symbols {
+        if sym.vaddr == 0u64 { continue }
+        let matched = sym.name == q
+            || (should_demangle_sym(sym.name) && demangle_symbol(sym.name) == q)
+            || match qa_opt { .Some(qa) => sym.vaddr == qa, .None => false }
+        if matched {
+            match sym_vaddr_to_file_off(info, sym.vaddr, buf_len) {
+                .Some(off) => {
+                    let avail = buf_len - off
+                    let raw_sz = if sym.size > 0u64 { sym.size } else { 4096u64 }
+                    let capped = if raw_sz > 65536u64 { 65536u64 } else { raw_sz }
+                    let sz = if capped < avail { capped } else { avail }
+                    return .Some((sym.vaddr, off, sz, sym.name.clone()))
+                }
+                .None => {}
+            }
+        }
+    }
+    match qa_opt {
+        .Some(qa) => match sym_vaddr_to_file_off(info, qa, buf_len) {
+            .Some(off) => {
+                let avail = buf_len - off
+                let sz = if avail < 2048u64 { avail } else { 2048u64 }
+                .Some((qa, off, sz, "func_${hex_u64(qa)}"))
+            }
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+pub fn bray_func_disasm(b: [u8], path: str, func_q: str, max_insns: u64, as_json: bool) -> str {
+    let info = inspect_bytes(b, path)
+    if info.parse_error.len() > 0u64 {
+        return if as_json { emit_disasm_json(path, info.arch, func_q, 0u64, [], info.parse_error) } else { emit_disasm_text(path, info.arch, func_q, [], info.parse_error) }
+    }
+    let lim = if max_insns == 0u64 { 512u64 } else if max_insns > 16384u64 { 16384u64 } else { max_insns }
+    match resolve_symbol_range(info, func_q, b.len()) {
+        .Some(r) => {
+            let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
+            if as_json {
+                emit_disasm_json(path, info.arch, r.3, r.0, insns.view_of(), "")
+            } else {
+                emit_disasm_text(path, info.arch, r.3, insns.view_of(), "")
+            }
+        }
+        .None => {
+            let msg = "function '$func_q' not found"
+            if as_json { emit_disasm_json(path, info.arch, func_q, 0u64, [], msg) } else { emit_disasm_text(path, info.arch, func_q, [], msg) }
+        }
+    }
+}
+
+pub fn bray_func_decompile(b: [u8], path: str, func_q: str, max_insns: u64, as_json: bool) -> str {
+    let info = inspect_bytes(b, path)
+    if info.parse_error.len() > 0u64 {
+        return if as_json {
+            emit_decompile_json(DecompileMeta { path: path.clone(), arch: info.arch.clone(), name: func_q.clone(), blocks: 0u64, loops: 0u64 }, "// error: ${info.parse_error}\n")
+        } else {
+            "// bloodray decompile error: ${info.parse_error}\n"
+        }
+    }
+    let lim = if max_insns == 0u64 { 512u64 } else if max_insns > 16384u64 { 16384u64 } else { max_insns }
+    match resolve_symbol_range(info, func_q, b.len()) {
+        .Some(r) => {
+            let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
+            let cfg = build_flow_graph(r.3, insns.view_of(), b)
+            let code = decompile_structured_text(b, info, r.3, insns.view_of())
+            if as_json {
+                emit_decompile_json(DecompileMeta { path: path.clone(), arch: info.arch.clone(), name: r.3.clone(), blocks: cfg.blocks.len(), loops: cfg.loops.len() }, code)
+            } else {
+                code
+            }
+        }
+        .None => {
+            let msg = "function '$func_q' not found"
+            if as_json {
+                emit_decompile_json(DecompileMeta { path: path.clone(), arch: info.arch.clone(), name: func_q.clone(), blocks: 0u64, loops: 0u64 }, "// error: $msg\n")
+            } else {
+                "// bloodray decompile error: $msg\n"
+            }
+        }
+    }
+}
+
+pub fn bray_func_flow_graph(b: [u8], path: str, func_q: str, max_insns: u64, fmt: str) -> str {
+    let info = inspect_bytes(b, path)
+    let lim = if max_insns == 0u64 { 512u64 } else if max_insns > 16384u64 { 16384u64 } else { max_insns }
+    match resolve_symbol_range(info, func_q, b.len()) {
+        .Some(r) => {
+            let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
+            let cfg = build_flow_graph(r.3, insns.view_of(), b)
+            if fmt == "dot" { return emit_cfg_dot(cfg) }
+            if fmt == "mermaid" { return emit_cfg_mermaid(cfg) }
+            emit_cfg_json(path, info.arch, cfg)
+        }
+        .None => "bloodray cfg error: function '$func_q' not found\n"
+    }
 }
 
 pub fn bray_inspect_json(b: [u8], path: str) -> str {

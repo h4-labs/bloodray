@@ -21,13 +21,14 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("bloodray ${VERSION} — Zero-authority binary analysis & disassembly in pure Blood\n\n")
     write_stdout("Usage:\n")
     write_stdout("  bloodray inspect <file> [--format json|text] [--demangle]\n")
-    write_stdout("  bloodray disasm <file> [--section NAME] [--addr HEX] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
+    write_stdout("  bloodray disasm <file> [--section NAME | --func NAME|0xVA] [--addr HEX] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray strings <file> [--min-len N] [--count N] [--format json|text]\n")
     write_stdout("  bloodray sigs <file> [--format json|text]\n")
-    write_stdout("  bloodray cfg <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|dot|mermaid]\n")
+    write_stdout("  bloodray cfg <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|dot|mermaid]\n")
     write_stdout("  bloodray xrefs <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64]\n")
     write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|mermaid] [--demangle]\n")
-    write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text] [--structured]\n")
+    write_stdout("  bloodray ir <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text] [--structured]\n")
+    write_stdout("  bloodray decompile <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray capa <file> [--format json|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
@@ -74,6 +75,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let arch_override = ""
     let fmt = "json"
     let section = ""
+    let func_name = ""
     let addr_opt: Option<u64> = .None
     let max_insns: u64 = 256u64
     let min_len: u64 = 4u64
@@ -97,6 +99,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
                 return 2u8
             }
             section = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--func" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("bloodray: --func requires a symbol name or 0xVA")
+                return 2u8
+            }
+            func_name = args[i + 1u64].clone()
             i += 2u64
         } else if a == "--addr" || a == "-a" {
             if i + 1u64 >= args.len() {
@@ -198,7 +207,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             return 2u8
         }
         let sec_arg = if raw_mode { "raw" } else { section }
-        let out = bray_cfg_out_arch(data.view_of(), file_path, sec_arg, max_insns, fmt, arch_override)
+        let out = if func_name.len() > 0u64 {
+            bray_func_flow_graph(data.view_of(), file_path, func_name, max_insns, fmt)
+        } else {
+            bray_cfg_out_arch(data.view_of(), file_path, sec_arg, max_insns, fmt, arch_override)
+        }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8
@@ -227,7 +240,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             return 2u8
         }
         let sec_arg = if raw_mode { "raw" } else { section }
-        let out = if do_structured || cmd == "decompile" {
+        let out = if func_name.len() > 0u64 {
+            bray_func_decompile(data.view_of(), file_path, func_name, max_insns, fmt == "json")
+        } else if do_structured || cmd == "decompile" {
             bray_decompile_out(data.view_of(), file_path, sec_arg, max_insns, fmt == "json", arch_override)
         } else {
             bray_ir_out(data.view_of(), file_path, sec_arg, max_insns, fmt == "json")
@@ -372,7 +387,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     }
     if cmd == "disasm" {
         let sec_arg = if raw_mode { "raw" } else { section }
-        let out = bray_disasm_section_arch(data.view_of(), file_path, sec_arg, addr_opt, max_insns, as_json, arch_override)
+        let out = if func_name.len() > 0u64 {
+            bray_func_disasm(data.view_of(), file_path, func_name, max_insns, as_json)
+        } else {
+            bray_disasm_section_arch(data.view_of(), file_path, sec_arg, addr_opt, max_insns, as_json, arch_override)
+        }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8
