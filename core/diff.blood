@@ -1,0 +1,254 @@
+// Structural binary diff (BinDiff) engine (caps: []).
+// Compares two binaries across SHA-256 identity, size/entropy deltas, section
+// tables, imports/exports, mitigation posture, symbol sizes, and mnemonic
+// 3-gram Jaccard similarity (address-shift resilient, HashDoS-safe SecureMap).
+
+pub struct SectionDelta {
+    pub name: str
+    pub status: str
+    pub size_a: u64
+    pub size_b: u64
+    pub ent_a: u64
+    pub ent_b: u64
+}
+
+pub struct BinDiffReport {
+    pub sha_a: str
+    pub sha_b: str
+    pub identical: bool
+    pub format_a: str
+    pub format_b: str
+    pub size_a: u64
+    pub size_b: u64
+    pub ent_a: u64
+    pub ent_b: u64
+    pub score_a: u64
+    pub score_b: u64
+    pub grade_a: str
+    pub grade_b: str
+    pub code_sim_permille: u64
+    pub added_imports: Vec<str>
+    pub removed_imports: Vec<str>
+    pub added_exports: Vec<str>
+    pub removed_exports: Vec<str>
+    pub section_deltas: Vec<SectionDelta>
+    pub added_funcs: Vec<str>
+    pub removed_funcs: Vec<str>
+    pub mitigation_changes: Vec<str>
+}
+
+priv fn diff_str_sets(a: [str], b: [str], key: std.crypto.SipKey) -> (Vec<str>, Vec<str>) {
+    let set_a: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let set_b: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    for x in a { if !set_a.contains_str(x) { set_a.insert(x.clone(), true) } }
+    for y in b { if !set_b.contains_str(y) { set_b.insert(y.clone(), true) } }
+    let added: Vec<str> = []
+    let removed: Vec<str> = []
+    for y in b {
+        if !set_a.contains_str(y) { push_unique_capped(mut added, y, 256u64) }
+    }
+    for x in a {
+        if !set_b.contains_str(x) { push_unique_capped(mut removed, x, 256u64) }
+    }
+    (added, removed)
+}
+
+priv fn fill_ngrams(ins: [Insn], mut dst: std.SecureMap<str, bool>) {
+    let k: u64 = 3u64
+    if ins.len() < k {
+        for x in ins {
+            if !dst.contains_str(x.mnemonic) { dst.insert(x.mnemonic.clone(), true) }
+        }
+        return
+    }
+    let lim = if ins.len() > 2048u64 { 2048u64 } else { ins.len() }
+    for i in 0..(lim - k + 1u64) {
+        let gram = "${ins[i].mnemonic}|${ins[i + 1u64].mnemonic}|${ins[i + 2u64].mnemonic}"
+        if !dst.contains_str(gram) { dst.insert(gram, true) }
+    }
+}
+
+priv fn mnemonic_ngram_jaccard(ia: [Insn], ib: [Insn], key: std.crypto.SipKey) -> u64 {
+    if ia.len() == 0u64 && ib.len() == 0u64 { return 1000u64 }
+    if ia.len() == 0u64 || ib.len() == 0u64 { return 0u64 }
+    let sa: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let sb: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    fill_ngrams(ia, mut sa)
+    fill_ngrams(ib, mut sb)
+    let ka = sa.keys()
+    let kb = sb.keys()
+    let inter: u64 = 0u64
+    for g in ka {
+        if sb.contains_str(g) { inter += 1u64 }
+    }
+    let uni = ka.len() + kb.len() - inter
+    if uni == 0u64 { 1000u64 } else { (inter * 1000u64) / uni }
+}
+
+priv fn collect_func_names(info: BinaryInfo) -> Vec<str> {
+    let out: Vec<str> = []
+    for sym in info.symbols {
+        if !sym.is_import && (sym.sym_type == "FUNC" || sym.is_export) {
+            push_unique_capped(mut out, sym.name, 512u64)
+        }
+    }
+    out
+}
+
+pub fn diff_binaries(a: [u8], b: [u8], name_a: str, name_b: str) -> BinDiffReport {
+    let info_a = inspect_bytes(a, name_a)
+    let info_b = inspect_bytes(b, name_b)
+    let key = derive_sip_key_bytes("bloodray.diff", a)
+
+    let imp_d = diff_str_sets(info_a.imports.view_of(), info_b.imports.view_of(), key)
+    let exp_d = diff_str_sets(info_a.exports.view_of(), info_b.exports.view_of(), key)
+    let fn_a = collect_func_names(info_a)
+    let fn_b = collect_func_names(info_b)
+    let fn_d = diff_str_sets(fn_a.view_of(), fn_b.view_of(), key)
+
+    // Section deltas
+    let sec_a: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let sec_b: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    for i in 0..info_a.sections.len() {
+        let nm = info_a.sections[i].name
+        if nm.len() > 0u64 && !sec_a.contains_str(nm) { sec_a.insert(nm.clone(), i) }
+    }
+    for i in 0..info_b.sections.len() {
+        let nm = info_b.sections[i].name
+        if nm.len() > 0u64 && !sec_b.contains_str(nm) { sec_b.insert(nm.clone(), i) }
+    }
+    let deltas: Vec<SectionDelta> = []
+    for sa in info_a.sections {
+        if sa.name.len() == 0u64 || deltas.len() >= 128u64 { continue }
+        match sec_b.get_cloned_str(sa.name) {
+            .Some(bi) => {
+                let sb = info_b.sections[bi]
+                if sa.size != sb.size || sa.entropy_milli != sb.entropy_milli {
+                    deltas.push(SectionDelta { name: sa.name.clone(), status: "modified", size_a: sa.size, size_b: sb.size, ent_a: sa.entropy_milli, ent_b: sb.entropy_milli })
+                }
+            }
+            .None => deltas.push(SectionDelta { name: sa.name.clone(), status: "removed", size_a: sa.size, size_b: 0u64, ent_a: sa.entropy_milli, ent_b: 0u64 })
+        }
+    }
+    for sb in info_b.sections {
+        if sb.name.len() == 0u64 || deltas.len() >= 128u64 { continue }
+        if !sec_a.contains_str(sb.name) {
+            deltas.push(SectionDelta { name: sb.name.clone(), status: "added", size_a: 0u64, size_b: sb.size, ent_a: 0u64, ent_b: sb.entropy_milli })
+        }
+    }
+
+    // Code mnemonic 3-gram Jaccard similarity
+    let identical = info_a.sha256 == info_b.sha256
+    let sim: u64 = if identical {
+        1000u64
+    } else {
+        let ca = decode_code_insns(a, name_a, "", 2048u64)
+        let cb = decode_code_insns(b, name_b, "", 2048u64)
+        mnemonic_ngram_jaccard(ca.1.view_of(), cb.1.view_of(), key)
+    }
+
+    // Mitigation deltas
+    let mchg: Vec<str> = []
+    let ma = info_a.mitigations
+    let mb = info_b.mitigations
+    if ma.pie != mb.pie { mchg.push("pie: ${ma.pie} -> ${mb.pie}") }
+    if ma.nx != mb.nx { mchg.push("nx: ${ma.nx} -> ${mb.nx}") }
+    if ma.relro != mb.relro { mchg.push("relro: ${ma.relro} -> ${mb.relro}") }
+    if ma.canary != mb.canary { mchg.push("canary: ${ma.canary} -> ${mb.canary}") }
+    if ma.fortify != mb.fortify { mchg.push("fortify: ${ma.fortify} -> ${mb.fortify}") }
+    if ma.rwx_segments != mb.rwx_segments { mchg.push("rwx_segments: ${ma.rwx_segments} -> ${mb.rwx_segments}") }
+    if ma.unsafe_rpath != mb.unsafe_rpath { mchg.push("unsafe_rpath: ${ma.unsafe_rpath} -> ${mb.unsafe_rpath}") }
+    if ma.score != mb.score { mchg.push("score: ${ma.score} (${ma.grade}) -> ${mb.score} (${mb.grade})") }
+
+    BinDiffReport {
+        sha_a: info_a.sha256
+        sha_b: info_b.sha256
+        identical: identical
+        format_a: info_a.format
+        format_b: info_b.format
+        size_a: info_a.size_bytes
+        size_b: info_b.size_bytes
+        ent_a: info_a.entropy_milli
+        ent_b: info_b.entropy_milli
+        score_a: ma.score
+        score_b: mb.score
+        grade_a: ma.grade
+        grade_b: mb.grade
+        code_sim_permille: sim
+        added_imports: imp_d.0
+        removed_imports: imp_d.1
+        added_exports: exp_d.0
+        removed_exports: exp_d.1
+        section_deltas: deltas
+        added_funcs: fn_d.0
+        removed_funcs: fn_d.1
+        mitigation_changes: mchg
+    }
+}
+
+pub fn emit_diff_json(d: BinDiffReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-diff/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_bool(mut out, "identical", d.identical)
+    push_kv_str(mut out, "sha256_a", d.sha_a, true)
+    push_kv_str(mut out, "sha256_b", d.sha_b, true)
+    push_kv_str(mut out, "format_a", d.format_a, true)
+    push_kv_str(mut out, "format_b", d.format_b, true)
+    push_kv_u64(mut out, "size_a", d.size_a, true)
+    push_kv_u64(mut out, "size_b", d.size_b, true)
+    push_kv_str(mut out, "entropy_a", format_entropy_milli(d.ent_a), true)
+    push_kv_str(mut out, "entropy_b", format_entropy_milli(d.ent_b), true)
+    push_kv_u64(mut out, "score_a", d.score_a, true)
+    push_kv_u64(mut out, "score_b", d.score_b, true)
+    push_kv_str(mut out, "grade_a", d.grade_a, true)
+    push_kv_str(mut out, "grade_b", d.grade_b, true)
+    push_kv_u64(mut out, "code_similarity_permille", d.code_sim_permille, true)
+    push_kv_key(mut out, "mitigation_changes", true)
+    push_str_array(mut out, d.mitigation_changes.view_of())
+    push_kv_key(mut out, "added_imports", true)
+    push_str_array(mut out, d.added_imports.view_of())
+    push_kv_key(mut out, "removed_imports", true)
+    push_str_array(mut out, d.removed_imports.view_of())
+    push_kv_key(mut out, "added_exports", true)
+    push_str_array(mut out, d.added_exports.view_of())
+    push_kv_key(mut out, "removed_exports", true)
+    push_str_array(mut out, d.removed_exports.view_of())
+    push_kv_key(mut out, "added_funcs", true)
+    push_str_array(mut out, d.added_funcs.view_of())
+    push_kv_key(mut out, "removed_funcs", true)
+    push_str_array(mut out, d.removed_funcs.view_of())
+    push_kv_key(mut out, "section_deltas", true)
+    out.push_byte(91u8)
+    for i in 0..d.section_deltas.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let sd = d.section_deltas[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", sd.name, false)
+        push_kv_str(mut out, "status", sd.status, true)
+        push_kv_u64(mut out, "size_a", sd.size_a, true)
+        push_kv_u64(mut out, "size_b", sd.size_b, true)
+        push_kv_str(mut out, "entropy_a", format_entropy_milli(sd.ent_a), true)
+        push_kv_str(mut out, "entropy_b", format_entropy_milli(sd.ent_b), true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_diff_text(d: BinDiffReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodray $VERSION bindiff\n")
+    out.push_str("  identical: ${d.identical}  code_similarity: ${d.code_sim_permille}/1000\n")
+    out.push_str("  size: ${d.size_a} -> ${d.size_b}  entropy: ${format_entropy_milli(d.ent_a)} -> ${format_entropy_milli(d.ent_b)}\n")
+    out.push_str("  mitigations: ${d.grade_a} (${d.score_a}) -> ${d.grade_b} (${d.score_b})\n")
+    for mc in d.mitigation_changes { out.push_str("  ~ $mc\n") }
+    for ai in d.added_imports { out.push_str("  + import $ai\n") }
+    for ri in d.removed_imports { out.push_str("  - import $ri\n") }
+    for sd in d.section_deltas {
+        out.push_str("  [${sd.status}] section ${sd.name}: ${sd.size_a} -> ${sd.size_b} bytes\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
