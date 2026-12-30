@@ -51,6 +51,9 @@ node scripts/test_wasm_node.mjs ./bloodray
 ./bloodray disasm ./bloodray.wasm --count 32
 ./bloodray strings ./binary --min-len 6
 ./bloodray sigs ./binary
+./bloodray cfg ./binary --count 512 --format mermaid
+./bloodray xrefs ./binary --count 1024
+./bloodray callgraph ./binary --count 2048 --format mermaid
 ./bloodray mitigations ./binary
 ./bloodray hash ./binary
 ```

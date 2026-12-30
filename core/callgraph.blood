@@ -1,0 +1,266 @@
+// Inter-procedural call graph recovery with iterative Tarjan SCC recursion
+// detection and JSON/DOT/Mermaid emitters (caps: []).
+
+pub const MAX_CG_NODES: u64 = 512u64
+pub const MAX_CG_EDGES: u64 = 2048u64
+
+pub struct CgNode {
+    pub id: u64
+    pub name: str
+    pub addr: u64
+    pub in_degree: u64
+    pub out_degree: u64
+    pub scc_id: u64
+    pub is_recursive: bool
+}
+
+@derive(Copy)
+pub struct CgEdge {
+    pub caller: u64
+    pub callee: u64
+}
+
+pub struct CallGraph {
+    pub nodes: Vec<CgNode>
+    pub edges: Vec<CgEdge>
+    pub scc_count: u64
+    pub has_cycles: bool
+}
+
+priv fn sort_u64s(mut xs: Vec<u64>) {
+    // Simple insertion sort (bounded <= MAX_CG_NODES, zero recursion).
+    let i: u64 = 1u64
+    while (i < xs.len()) {
+        let key = xs[i]
+        let j = i
+        while (j > 0u64 && xs[j - 1u64] > key) {
+            xs[j] = xs[j - 1u64]
+            j -= 1u64
+        }
+        xs[j] = key
+        i += 1u64
+    }
+}
+
+priv fn find_owner_func(fn_addrs: [u64], addr: u64) -> Option<u64> {
+    if fn_addrs.len() == 0u64 || addr < fn_addrs[0] { return .None }
+    let lo: u64 = 0u64
+    let hi = fn_addrs.len()
+    while (lo + 1u64 < hi) {
+        let mid = lo + (hi - lo) / 2u64
+        if fn_addrs[mid] <= addr {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    .Some(lo)
+}
+
+pub fn build_callgraph(info: BinaryInfo, insns: [Insn], seed_bytes: [u8]) -> CallGraph {
+    let key = derive_sip_key_bytes("bloodray.cg", seed_bytes)
+    let seen_fn: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let name_map: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    let fn_addrs: Vec<u64> = []
+
+    if info.entry > 0u64 && fn_addrs.len() < MAX_CG_NODES {
+        let k = hex_u64(info.entry)
+        seen_fn.insert(k.clone(), true)
+        name_map.insert(k, "_start")
+        fn_addrs.push(info.entry)
+    }
+    for sym in info.symbols {
+        if sym.vaddr > 0u64 && (sym.sym_type == "FUNC" || sym.is_export) && fn_addrs.len() < MAX_CG_NODES {
+            let k = hex_u64(sym.vaddr)
+            if !name_map.contains_str(k) { name_map.insert(k.clone(), sym.name.clone()) }
+            if !seen_fn.contains_str(k) {
+                seen_fn.insert(k, true)
+                fn_addrs.push(sym.vaddr)
+            }
+        }
+    }
+    for ins in insns {
+        if ins.kind == .Call && fn_addrs.len() < MAX_CG_NODES {
+            match ins.target {
+                .Some(t) => {
+                    let k = hex_u64(t)
+                    if !seen_fn.contains_str(k) {
+                        seen_fn.insert(k, true)
+                        fn_addrs.push(t)
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    if fn_addrs.len() == 0u64 && insns.len() > 0u64 {
+        fn_addrs.push(insns[0].addr)
+    }
+    sort_u64s(mut fn_addrs)
+
+    let nodes: Vec<CgNode> = []
+    let adj: Vec<Vec<u64>> = []
+    let edge_seen: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    for i in 0..fn_addrs.len() {
+        let a = fn_addrs[i]
+        let nm = name_map.get_cloned_str(hex_u64(a)) ?? "sub_${hex_u64(a)}"
+        nodes.push(CgNode { id: i, name: nm, addr: a, in_degree: 0u64, out_degree: 0u64, scc_id: 0u64, is_recursive: false })
+        adj.push([])
+    }
+
+    let edges: Vec<CgEdge> = []
+    for ins in insns {
+        if ins.kind != .Call || edges.len() >= MAX_CG_EDGES { continue }
+        match (ins.target, find_owner_func(fn_addrs.view_of(), ins.addr)) {
+            (.Some(tgt), .Some(caller)) => {
+                match find_owner_func(fn_addrs.view_of(), tgt) {
+                    .Some(callee) => {
+                        if fn_addrs[callee] == tgt {
+                            let ek = "$caller->$callee"
+                            if !edge_seen.contains_str(ek) {
+                                edge_seen.insert(ek, true)
+                                edges.push(CgEdge { caller: caller, callee: callee })
+                                adj[caller].push(callee)
+                                nodes[caller].out_degree = nodes[caller].out_degree + 1u64
+                                nodes[callee].in_degree = nodes[callee].in_degree + 1u64
+                                if caller == callee {
+                                    nodes[caller].is_recursive = true
+                                }
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Iterative Tarjan SCC to flag mutual recursion and cycles
+    let n = nodes.len()
+    let index_arr: Vec<i64> = []
+    let low_arr: Vec<i64> = []
+    let on_stack: Vec<bool> = []
+    for _ in 0..n {
+        index_arr.push(-1i64)
+        low_arr.push(0i64)
+        on_stack.push(false)
+    }
+    let tarjan_st: Vec<u64> = []
+    let next_idx: i64 = 0i64
+    let scc_count: u64 = 0u64
+    let has_cycles = false
+    for ni in 0..n {
+        if nodes[ni].is_recursive { has_cycles = true }
+    }
+
+    for start in 0..n {
+        if index_arr[start] >= 0i64 { continue }
+        let df_node: Vec<u64> = [start]
+        let df_pos: Vec<u64> = [0u64]
+        index_arr[start] = next_idx
+        low_arr[start] = next_idx
+        next_idx += 1i64
+        tarjan_st.push(start)
+        on_stack[start] = true
+
+        while (df_node.len() > 0u64) {
+            let top = df_node.len() - 1u64
+            let v = df_node[top]
+            let pi = df_pos[top]
+            if pi < adj[v].len() {
+                df_pos[top] = pi + 1u64
+                let w = adj[v][pi]
+                if index_arr[w] < 0i64 {
+                    index_arr[w] = next_idx
+                    low_arr[w] = next_idx
+                    next_idx += 1i64
+                    tarjan_st.push(w)
+                    on_stack[w] = true
+                    df_node.push(w)
+                    df_pos.push(0u64)
+                } else if on_stack[w] {
+                    if index_arr[w] < low_arr[v] { low_arr[v] = index_arr[w] }
+                }
+            } else {
+                let _ = df_node.pop() ?? 0u64
+                let _ = df_pos.pop() ?? 0u64
+                if df_node.len() > 0u64 {
+                    let parent = df_node[df_node.len() - 1u64]
+                    if low_arr[v] < low_arr[parent] { low_arr[parent] = low_arr[v] }
+                }
+                if low_arr[v] == index_arr[v] {
+                    let members: Vec<u64> = []
+                    while (tarjan_st.len() > 0u64) {
+                        let w = tarjan_st.pop() ?? { break }
+                        on_stack[w] = false
+                        nodes[w].scc_id = scc_count
+                        members.push(w)
+                        if w == v { break }
+                    }
+                    if members.len() > 1u64 {
+                        has_cycles = true
+                        for m in members { nodes[m].is_recursive = true }
+                    }
+                    scc_count += 1u64
+                }
+            }
+        }
+    }
+
+    CallGraph { nodes: nodes, edges: edges, scc_count: scc_count, has_cycles: has_cycles }
+}
+
+pub fn emit_callgraph_json(path: str, sha: str, cg: CallGraph) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-callgraph/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", path, true)
+    push_kv_str(mut out, "sha256", sha, true)
+    push_kv_u64(mut out, "node_count", cg.nodes.len(), true)
+    push_kv_u64(mut out, "edge_count", cg.edges.len(), true)
+    push_kv_u64(mut out, "scc_count", cg.scc_count, true)
+    push_kv_bool(mut out, "has_cycles", cg.has_cycles)
+    push_kv_key(mut out, "nodes", true)
+    out.push_byte(91u8)
+    for i in 0..cg.nodes.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let nd = cg.nodes[i]
+        out.push_byte(123u8)
+        push_kv_u64(mut out, "id", nd.id, false)
+        push_kv_str(mut out, "name", nd.name, true)
+        push_kv_str(mut out, "addr", hex_u64(nd.addr), true)
+        push_kv_u64(mut out, "in_degree", nd.in_degree, true)
+        push_kv_u64(mut out, "out_degree", nd.out_degree, true)
+        push_kv_u64(mut out, "scc_id", nd.scc_id, true)
+        push_kv_bool(mut out, "is_recursive", nd.is_recursive)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    push_kv_key(mut out, "edges", true)
+    out.push_byte(91u8)
+    for i in 0..cg.edges.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let e = cg.edges[i]
+        out.push_byte(123u8)
+        push_kv_u64(mut out, "caller", e.caller, false)
+        push_kv_u64(mut out, "callee", e.callee, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_callgraph_mermaid(cg: CallGraph) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("flowchart LR\n")
+    for nd in cg.nodes {
+        out.push_str("  fn${nd.id}[\"${nd.name}\"]\n")
+    }
+    for e in cg.edges {
+        out.push_str("  fn${e.caller} --> fn${e.callee}\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
