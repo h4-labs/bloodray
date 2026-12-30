@@ -1542,6 +1542,33 @@ test "IR lifter recovers 4-slot ABI call args and Mach-O ADRP+ADD strings" {
     assert saw_call
 }
 
+test "IR lifter recovers 6-slot ABI register and lea stack args and clears stale hints" {
+    let info = empty_binary_info("args.elf", 4096u64, "ir34", "elf64", "")
+    info.arch = "x86_64"
+    info.symbols.push(Symbol {
+        name: "my_fn@plt", vaddr: 0x400900u64, size: 16u64,
+        bind: "PLT", sym_type: "FUNC", section: ".plt.sec",
+        is_import: false, is_export: false, is_dynamic: true
+    })
+    let insns: Vec<Insn> = [
+        Insn { addr: 0x400100u64, bytes_len: 3u64, raw_hex: "", mnemonic: "mov", operands: "rdi, rax", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x400103u64, bytes_len: 4u64, raw_hex: "", mnemonic: "lea", operands: "rsi, [rsp+0x8]", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x400107u64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "edx, 0x10", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x40010cu64, bytes_len: 3u64, raw_hex: "", mnemonic: "mov", operands: "rcx, rbx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x40010fu64, bytes_len: 6u64, raw_hex: "", mnemonic: "mov", operands: "r8d, 0x2", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x400115u64, bytes_len: 6u64, raw_hex: "", mnemonic: "mov", operands: "r9d, 0x3", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        // Overwrite rdi with an untracked memory load -> must clear stale "rax" hint
+        Insn { addr: 0x40011bu64, bytes_len: 3u64, raw_hex: "", mnemonic: "mov", operands: "rdi, qword ptr [r12]", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x40011eu64, bytes_len: 5u64, raw_hex: "", mnemonic: "call", operands: "0x400900", kind: .Call, target: .Some(0x400900u64), rip_target: .None, comment: "", valid: true },
+    ]
+    let stmts = lift_to_ir([], info, insns.view_of())
+    let ok = false
+    for st in stmts {
+        if st.pseudo == "my_fn@plt(rdi, &[rsp+0x8], 0x10, rbx, 0x2, 0x3);" { ok = true }
+    }
+    assert ok
+}
+
 test "property: x86_64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
     let raw = random.bytes(96u64)
     let insns = disasm_x86_64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)
