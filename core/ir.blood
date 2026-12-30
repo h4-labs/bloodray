@@ -337,20 +337,43 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             has_cmp = false
             continue
         }
+        if ins.kind == .IndirectJump {
+            match ins.rip_target {
+                .Some(rt) => {
+                    match sym_map.get_cloned_str(hex_u64(rt)) {
+                        .Some(sn) => {
+                            let args = ir_format_args(abi, arg_hints.view_of())
+                            out.push(IrStmt { addr: ins.addr, op: "call", dst: sn.clone(), src: args.clone(), pseudo: "$sn($args); /* tail */", note: "tail_call" })
+                            ir_clear_args(mut arg_hints)
+                            has_cmp = false
+                            continue
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+            out.push(IrStmt { addr: ins.addr, op: "asm", dst: mn.clone(), src: ins.operands.clone(), pseudo: "/* $mn ${ins.operands} */", note: note })
+            ir_clear_args(mut arg_hints)
+            has_cmp = false
+            continue
+        }
         if ins.kind == .Jump {
             match ins.target {
                 .Some(t) => {
                     let is_external = insns.len() > 0u64 && (t < min_va || t > max_va)
                     if is_external {
-                        match sym_map.get_cloned_str(hex_u64(t)) {
-                            .Some(sn) => {
-                                let args = ir_format_args(abi, arg_hints.view_of())
-                                out.push(IrStmt { addr: ins.addr, op: "call", dst: sn.clone(), src: args.clone(), pseudo: "$sn($args); /* tail */", note: "tail_call" })
-                                ir_clear_args(mut arg_hints)
-                                has_cmp = false
-                                continue
-                            }
-                            .None => {}
+                        let ext_opt = sym_map.get_cloned_str(hex_u64(t))
+                        let tail_name = match ext_opt {
+                            .Some(sn) => sn
+                            .None => if t < min_va { "sub_${hex_u64(t)}" } else { "" }
+                        }
+                        if tail_name.len() > 0u64 {
+                            let args = ir_format_args(abi, arg_hints.view_of())
+                            out.push(IrStmt { addr: ins.addr, op: "call", dst: tail_name.clone(), src: args.clone(), pseudo: "$tail_name($args); /* tail */", note: "tail_call" })
+                            ir_clear_args(mut arg_hints)
+                            has_cmp = false
+                            continue
                         }
                     }
                     let tgt_s = hex_u64(t)
