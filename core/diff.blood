@@ -12,6 +12,15 @@ pub struct SectionDelta {
     pub ent_b: u64
 }
 
+pub struct FuncDiff {
+    pub name: str
+    pub addr_a: u64
+    pub addr_b: u64
+    pub size_a: u64
+    pub size_b: u64
+    pub sim_permille: u64
+}
+
 pub struct BinDiffReport {
     pub sha_a: str
     pub sha_b: str
@@ -34,6 +43,8 @@ pub struct BinDiffReport {
     pub section_deltas: Vec<SectionDelta>
     pub added_funcs: Vec<str>
     pub removed_funcs: Vec<str>
+    pub unchanged_funcs: u64
+    pub changed_funcs: Vec<FuncDiff>
     pub mitigation_changes: Vec<str>
 }
 
@@ -95,6 +106,64 @@ priv fn collect_func_names(info: BinaryInfo) -> Vec<str> {
     out
 }
 
+priv fn diff_common_funcs(
+    a: [u8],
+    b: [u8],
+    info_a: BinaryInfo,
+    info_b: BinaryInfo,
+    key: std.crypto.SipKey
+) -> (u64, Vec<FuncDiff>) {
+    let map_b: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    for i in 0..info_b.symbols.len() {
+        let sb = info_b.symbols[i]
+        if !sb.is_import && sb.bind != "PLT" && sb.sym_type == "FUNC" && sb.vaddr > 0u64 && sb.name.len() > 0u64 {
+            if !map_b.contains_str(sb.name) { map_b.insert(sb.name.clone(), i) }
+        }
+    }
+    let unchanged: u64 = 0u64
+    let changed: Vec<FuncDiff> = []
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let compared: u64 = 0u64
+    for sa in info_a.symbols {
+        if compared >= 64u64 { break }
+        if sa.is_import || sa.bind == "PLT" || sa.sym_type != "FUNC" || sa.vaddr == 0u64 || sa.name.len() == 0u64 {
+            continue
+        }
+        if seen.contains_str(sa.name) { continue }
+        match map_b.get_cloned_str(sa.name) {
+            .Some(bi) => {
+                seen.insert(sa.name.clone(), true)
+                let sb = info_b.symbols[bi]
+                let ra = resolve_symbol_range(info_a, sa.name, a.len())
+                let rb = resolve_symbol_range(info_b, sb.name, b.len())
+                match (ra, rb) {
+                    (.Some(r0), .Some(r1)) => {
+                        let ia = disasm_by_arch(a, info_a.arch, r0.0, r0.1, r0.2, 256u64)
+                        let ib = disasm_by_arch(b, info_b.arch, r1.0, r1.1, r1.2, 256u64)
+                        let sim = mnemonic_ngram_jaccard(ia.view_of(), ib.view_of(), key)
+                        compared += 1u64
+                        if sim == 1000u64 && sa.size == sb.size {
+                            unchanged += 1u64
+                        } else {
+                            changed.push(FuncDiff {
+                                name: sa.name.clone()
+                                addr_a: sa.vaddr
+                                addr_b: sb.vaddr
+                                size_a: sa.size
+                                size_b: sb.size
+                                sim_permille: sim
+                            })
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    (unchanged, changed)
+}
+
 pub fn diff_binaries(a: [u8], b: [u8], name_a: str, name_b: str) -> BinDiffReport {
     let info_a = inspect_bytes(a, name_a)
     let info_b = inspect_bytes(b, name_b)
@@ -146,6 +215,12 @@ pub fn diff_binaries(a: [u8], b: [u8], name_a: str, name_b: str) -> BinDiffRepor
         let cb = decode_code_insns(b, name_b, "", 2048u64)
         mnemonic_ngram_jaccard(ca.1.view_of(), cb.1.view_of(), key)
     }
+    let fn_diff: (u64, Vec<FuncDiff>) = if identical || info_a.format == "wasm32" || info_b.format == "wasm32" {
+        let empty_fd: Vec<FuncDiff> = []
+        (0u64, empty_fd)
+    } else {
+        diff_common_funcs(a, b, info_a, info_b, key)
+    }
 
     // Mitigation deltas
     let mchg: Vec<str> = []
@@ -182,6 +257,8 @@ pub fn diff_binaries(a: [u8], b: [u8], name_a: str, name_b: str) -> BinDiffRepor
         section_deltas: deltas
         added_funcs: fn_d.0
         removed_funcs: fn_d.1
+        unchanged_funcs: fn_diff.0
+        changed_funcs: fn_diff.1
         mitigation_changes: mchg
     }
 }
@@ -219,6 +296,22 @@ pub fn emit_diff_json(d: BinDiffReport) -> str {
     push_str_array(mut out, d.added_funcs.view_of())
     push_kv_key(mut out, "removed_funcs", true)
     push_str_array(mut out, d.removed_funcs.view_of())
+    push_kv_u64(mut out, "unchanged_funcs", d.unchanged_funcs, true)
+    push_kv_key(mut out, "changed_funcs", true)
+    out.push_byte(91u8)
+    for i in 0..d.changed_funcs.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let fd = d.changed_funcs[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", fd.name, false)
+        push_kv_str(mut out, "addr_a", hex_u64(fd.addr_a), true)
+        push_kv_str(mut out, "addr_b", hex_u64(fd.addr_b), true)
+        push_kv_u64(mut out, "size_a", fd.size_a, true)
+        push_kv_u64(mut out, "size_b", fd.size_b, true)
+        push_kv_u64(mut out, "similarity_permille", fd.sim_permille, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
     push_kv_key(mut out, "section_deltas", true)
     out.push_byte(91u8)
     for i in 0..d.section_deltas.len() {
@@ -249,6 +342,12 @@ pub fn emit_diff_text(d: BinDiffReport) -> str {
     for ri in d.removed_imports { out.push_str("  - import $ri\n") }
     for sd in d.section_deltas {
         out.push_str("  [${sd.status}] section ${sd.name}: ${sd.size_a} -> ${sd.size_b} bytes\n")
+    }
+    if d.changed_funcs.len() > 0u64 || d.unchanged_funcs > 0u64 {
+        out.push_str("  functions matched: unchanged=${d.unchanged_funcs} changed=${d.changed_funcs.len()}\n")
+        for fd in d.changed_funcs {
+            out.push_str("  ~ func ${fd.name}: sim=${fd.sim_permille}/1000 (${fd.size_a} -> ${fd.size_b} B)\n")
+        }
     }
     std.text.from_utf8_lossy(out.view_of())
 }
