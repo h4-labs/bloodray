@@ -2,9 +2,10 @@
 """Triple-ISA real-compiler taint differential oracle (x86-64, AArch64, RV64IM+C).
 
 Compiles safe/unsafe C functions (system/getenv/printf/fgets/read, branch joins,
-and 1-hop inter-procedural wrappers) with gcc (x86-64) and clang+ld.lld
+and 1-hop parametric inter-procedural wrappers: ret_source, sink_params,
+out_params, and pass_through_params) with gcc (x86-64) and clang+ld.lld
 (AArch64, RISC-V RV64IM+C) across -O0/-O1 and verifies bloodray's zero-authority
-taint engine achieves 72/72 exact detection with zero false positives.
+taint engine achieves 96/96 exact detection with zero false positives.
 """
 
 import json
@@ -44,10 +45,17 @@ int interproc_ret(void) { char *p = get_cmd(); return system(p); }
 int interproc_sink(void) { char *p = getenv("BRAY_TEST"); return run_cmd(p); }
 int interproc_sink_safe(void) { return run_cmd("echo ok"); }
 int interproc_chain(void) { return run_cmd(get_cmd()); }
+__attribute__((noinline)) int read_input(int fd, char *buf, int n) { return read(fd, buf, (size_t)n); }
+__attribute__((noinline)) const char *pick_cmd(const char *s) { return s ? s : "echo ok"; }
+int interproc_out(int fd) { char buf[64]; read_input(fd, buf, 64); return system(buf); }
+int interproc_pass(void) { char *p = getenv("BRAY_TEST"); return system(pick_cmd(p)); }
+int interproc_pass_safe(void) { return system(pick_cmd("echo ok")); }
+int interproc_full(int fd) { char buf[64]; read_input(fd, buf, 64); return run_cmd(pick_cmd(buf)); }
 int entry_fn(void) {
     return safe_cmd() + unsafe_env() + unsafe_fmt("x") + safe_fmt("y")
         + unsafe_fgets(0) + unsafe_read(0) + branch_taint(1) + branch_safe(1)
-        + interproc_ret() + interproc_sink() + interproc_sink_safe() + interproc_chain();
+        + interproc_ret() + interproc_sink() + interproc_sink_safe() + interproc_chain()
+        + interproc_out(0) + interproc_pass() + interproc_pass_safe() + interproc_full(0);
 }
 """
 
@@ -128,6 +136,10 @@ def main():
                 check_case(bray, elf, "x86_64", opt, "interproc_sink", "TAINT001", "ret:getenv")
                 check_case(bray, elf, "x86_64", opt, "interproc_sink_safe", None, None)
                 check_case(bray, elf, "x86_64", opt, "interproc_chain", "TAINT001", "ret:get_cmd->ret:getenv")
+                check_case(bray, elf, "x86_64", opt, "interproc_out", "TAINT001", "out:read_input->out:read")
+                check_case(bray, elf, "x86_64", opt, "interproc_pass", "TAINT001", "ret:getenv")
+                check_case(bray, elf, "x86_64", opt, "interproc_pass_safe", None, None)
+                check_case(bray, elf, "x86_64", opt, "interproc_full", "TAINT001", "out:read_input->out:read")
 
         if clang and lld:
             for opt in ["-O0", "-O1"]:
@@ -162,6 +174,10 @@ def main():
                     check_case(bray, ex, arch, opt, "interproc_sink", "TAINT001", "ret:getenv")
                     check_case(bray, ex, arch, opt, "interproc_sink_safe", None, None)
                     check_case(bray, ex, arch, opt, "interproc_chain", "TAINT001", "ret:get_cmd->ret:getenv")
+                    check_case(bray, ex, arch, opt, "interproc_out", "TAINT001", "out:read_input->out:read")
+                    check_case(bray, ex, arch, opt, "interproc_pass", "TAINT001", "ret:getenv")
+                    check_case(bray, ex, arch, opt, "interproc_pass_safe", None, None)
+                    check_case(bray, ex, arch, opt, "interproc_full", "TAINT001", "out:read_input->out:read")
 
 
 if __name__ == "__main__":
