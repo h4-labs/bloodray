@@ -704,6 +704,45 @@
         }
       }
     }
+
+    function callDossierDiff(bytesA, fnameA, bytesB, fnameB, asJson) {
+      const w = wasm;
+      const fa = enc.encode(fnameA);
+      const fb = enc.encode(fnameB);
+      const pA = w.blood_alloc(Math.max(1, bytesA.length), 16) >>> 0;
+      const fA = w.blood_alloc(Math.max(1, fa.length), 16) >>> 0;
+      const pB = w.blood_alloc(Math.max(1, bytesB.length), 16) >>> 0;
+      const fB = w.blood_alloc(Math.max(1, fb.length), 16) >>> 0;
+      let cap = 262144;
+      let oP = w.blood_alloc(cap, 16) >>> 0;
+      let trapped = false;
+      try {
+        new Uint8Array(w.memory.buffer, pA, bytesA.length).set(bytesA);
+        new Uint8Array(w.memory.buffer, fA, fa.length).set(fa);
+        new Uint8Array(w.memory.buffer, pB, bytesB.length).set(bytesB);
+        new Uint8Array(w.memory.buffer, fB, fb.length).set(fb);
+        let n = w.bray_dossier_diff(pA, bytesA.length, fA, fa.length, pB, bytesB.length, fB, fb.length, asJson ? 1 : 0, oP, cap);
+        if (n < 0) {
+          w.blood_free(oP, cap);
+          cap = -n + 128;
+          oP = w.blood_alloc(cap, 16) >>> 0;
+          n = w.bray_dossier_diff(pA, bytesA.length, fA, fa.length, pB, bytesB.length, fB, fb.length, asJson ? 1 : 0, oP, cap);
+        }
+        if (n < 0) throw new Error(`bray_dossier_diff returned ${n}`);
+        return dec.decode(new Uint8Array(w.memory.buffer, oP, n));
+      } catch (e) {
+        trapped = true;
+        throw e;
+      } finally {
+        if (!trapped) {
+          w.blood_free(pA, Math.max(1, bytesA.length));
+          w.blood_free(fA, Math.max(1, fa.length));
+          w.blood_free(pB, Math.max(1, bytesB.length));
+          w.blood_free(fB, Math.max(1, fb.length));
+          w.blood_free(oP, cap);
+        }
+      }
+    }
     let rawEmuArch = "";
     function ensureEmulate() {
       const sec = (cache.inspect && cache.inspect.format === "unknown") ? "raw" : getSec();
@@ -1442,8 +1481,15 @@
 
       if (binB) {
         const diff = callDiff(binA, binB);
+        const dlDiffHtml = el("button", { class: "btn", style: "margin-bottom:8px", text: "Download Diff HTML Dossier", onclick: () => {
+          const html = callDossierDiff(binB, nameB || "baseline", binA, nameA || "target", false);
+          const blob = new Blob([html], { type: "text/html" });
+          const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "target"}.diff.dossier.html` });
+          a.click();
+        }});
         root.appendChild(el("div", { class: "card" }, [
           el("h3", { text: `Structural BinDiff: ${nameA} vs ${nameB}` }),
+          dlDiffHtml,
           el("div", { class: "mit-grid", style: "margin-bottom:8px" }, [
             el("span", { class: `badge ${diff.identical ? "ok" : "warn"}`, text: `Identical: ${diff.identical}` }),
             el("span", { class: "badge info", text: `Code Similarity: ${diff.code_similarity_permille}/1000` }),
@@ -1524,7 +1570,7 @@
         el("span", { class: "badge info", text: `Steps: ${emu.steps}` }),
         el("span", { class: `badge ${emu.stop_reason === "ret" ? "ok" : "warn"}`, text: `Stop: ${emu.stop_reason}` }),
         el("span", { class: `badge ${(emu.recovered_strings || []).length ? "ok" : ""}`, text: `Recovered Strings: ${(emu.recovered_strings || []).length}` }),
-        el("span", { class: "muted", text: "Pure-Blood caps: [] dual-ISA sandbox (x86-64 SSE2 + AArch64, 64 KB stack + 16 KB RW + 64 KB RO, 0 syscalls)" }),
+        el("span", { class: "muted", text: "Pure-Blood caps: [] triple-ISA sandbox (x86-64 SSE2 + AArch64 + RISC-V RV64IM+C, 64 KB stack + 16 KB RW + 64 KB RO, 0 syscalls)" }),
       ]));
       const rec = emu.recovered_strings || [];
       root.appendChild(el("div", { class: "card", style: "margin-bottom:12px" }, [

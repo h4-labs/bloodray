@@ -321,7 +321,48 @@ if (dosJson.schema !== "bloodray-dossier/v1" || dosJson.format !== "elf64") {
   throw new Error(`unexpected bray_dossier JSON output: ${JSON.stringify(dosJson)}`);
 }
 
-console.log("PASS [wasm-node 2]: all 19 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch/dossier)");
+function callDossierDiff(bytesA, fnameA, bytesB, fnameB, asJson) {
+  const fa = enc.encode(fnameA);
+  const fb = enc.encode(fnameB);
+  const pA = w.blood_alloc(Math.max(1, bytesA.length), 16) >>> 0;
+  const fA = w.blood_alloc(Math.max(1, fa.length), 16) >>> 0;
+  const pB = w.blood_alloc(Math.max(1, bytesB.length), 16) >>> 0;
+  const fB = w.blood_alloc(Math.max(1, fb.length), 16) >>> 0;
+  let outCap = 262144;
+  let outP = w.blood_alloc(outCap, 16) >>> 0;
+  try {
+    new Uint8Array(w.memory.buffer, pA, bytesA.length).set(bytesA);
+    new Uint8Array(w.memory.buffer, fA, fa.length).set(fa);
+    new Uint8Array(w.memory.buffer, pB, bytesB.length).set(bytesB);
+    new Uint8Array(w.memory.buffer, fB, fb.length).set(fb);
+    let n = w.bray_dossier_diff(pA, bytesA.length, fA, fa.length, pB, bytesB.length, fB, fb.length, asJson ? 1 : 0, outP, outCap);
+    if (n < 0) {
+      w.blood_free(outP, outCap);
+      outCap = -n + 128;
+      outP = w.blood_alloc(outCap, 16) >>> 0;
+      n = w.bray_dossier_diff(pA, bytesA.length, fA, fa.length, pB, bytesB.length, fB, fb.length, asJson ? 1 : 0, outP, outCap);
+    }
+    if (n < 0) throw new Error(`bray_dossier_diff failed with ${n}`);
+    return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
+  } finally {
+    w.blood_free(pA, Math.max(1, bytesA.length));
+    w.blood_free(fA, Math.max(1, fa.length));
+    w.blood_free(pB, Math.max(1, bytesB.length));
+    w.blood_free(fB, Math.max(1, fb.length));
+    w.blood_free(outP, outCap);
+  }
+}
+
+const ddosHtml = callDossierDiff(miniElf, "<base>.elf", raw, "<tgt>.wasm", false);
+if (ddosHtml.toLowerCase().includes("<script") || !ddosHtml.includes("&lt;base&gt;.elf") || !ddosHtml.includes("&lt;tgt&gt;.wasm") || !ddosHtml.includes("default-src 'none'")) {
+  throw new Error(`unexpected bray_dossier_diff HTML output: ${ddosHtml.slice(0, 200)}`);
+}
+const ddosJson = JSON.parse(callDossierDiff(miniElf, "base.elf", raw, "tgt.wasm", true));
+if (ddosJson.schema !== "bloodray-dossier-diff/v1" || ddosJson.identical !== false) {
+  throw new Error(`unexpected bray_dossier_diff JSON output: ${JSON.stringify(ddosJson)}`);
+}
+
+console.log("PASS [wasm-node 2]: all 20 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch/dossier/dossier_diff)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);

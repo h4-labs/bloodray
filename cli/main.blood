@@ -30,7 +30,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray ir <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text] [--structured]\n")
     write_stdout("  bloodray decompile <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
-    write_stdout("  bloodray dossier <file> [--format html|json]\n")
+    write_stdout("  bloodray dossier <file> [--baseline <base>] [--format html|json]\n")
     write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw --arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
     write_stdout("  bloodray scan <file> (--pattern \"4d 5a ?? ??\" | --rules <rules.yara>) [--count N]\n")
@@ -73,6 +73,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let file_b = ""
     let pattern = ""
     let rules_path = ""
+    let baseline_path = ""
     let arch_override = ""
     let fmt = "json"
     let section = ""
@@ -160,6 +161,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
                 return 2u8
             }
             rules_path = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--baseline" || a == "-b" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("bloodray: --baseline requires a path to a baseline binary")
+                return 2u8
+            }
+            baseline_path = args[i + 1u64].clone()
             i += 2u64
         } else if a == "--arch" {
             if i + 1u64 >= args.len() {
@@ -286,7 +294,18 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             std.sys.Stdio.eprintln("bloodray: dossier format must be html|json")
             return 2u8
         }
-        let out = bray_dossier_out(data.view_of(), file_path, fmt == "json")
+        let out = if baseline_path.len() > 0u64 {
+            let base_data = match read_file_bytes(baseline_path) {
+                .Some(bv) => bv
+                .None => {
+                    std.sys.Stdio.eprintln("bloodray: cannot read baseline '$baseline_path'")
+                    return 1u8
+                }
+            }
+            bray_dossier_diff_out(base_data.view_of(), baseline_path, data.view_of(), file_path, fmt == "json")
+        } else {
+            bray_dossier_out(data.view_of(), file_path, fmt == "json")
+        }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8

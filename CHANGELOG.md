@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.0.0
+- Added **Differential Patch & Security HTML Dossier** (`core/dossier.blood`: `build_dossier_diff_html`, `bray_dossier_diff_out`): zero-script, zero-CDN, strict CSP (`default-src 'none'; style-src 'unsafe-inline'`), full `html_escape` XSS protection, side-by-side 64-bin SVG entropy sparklines, mitigation delta, code similarity permille, section/import deltas, changed functions, and added/removed SARIF findings + MITRE ATT&CK capabilities.
+- Enabled triple-ISA (`x86_64`, `aarch64`, `riscv64`) sandboxed string recovery inside `bray_dossier_out` (fixing missing `riscv`/`riscv64` branch).
+- Added CLI `bloodray dossier <file> --baseline <base> [--format html|json]`, MCP `bray_dossier` optional `baseline` param, **20th zero-import WASM32 export `bray_dossier_diff`**, and **`Download Diff HTML Dossier`** button inside Browser Studio's `SARIF & Diff` tab.
+- Added **`scripts/oracle_emulate_cross.py`** (`clang` + `ld.lld` triple-ISA emulation differential oracle across real `x86_64`, `aarch64`, and `riscv64` ELF64 XOR loops) and wired it into `.github/workflows/ci.yml`.
+- Expanded unit tests (`74/74` tests, `24/24 × 200` seeds = `4,800` adversarial cases) and verified all **20 zero-import WASM32 exports**.
+
 ## 3.9.0
 - Added **`core/emulate_rv64.blood` (`caps: []`, `deps: []`)**: zero-authority **sandboxed RISC-V RV64IM+C micro-emulator** supporting `zero`/`ra`/`sp`/`gp`/`tp`/`t0`–`t6`/`s0`–`s11`/`a0`–`a7` (`x0`–`x31` aliases, `zero` immutable), 64 KB virtual stack, 16 KB writable mirror, 64 KB read-only `.rodata` window, interprocedural `jal`/`jalr`/`c.jalr`/`ret` calls, `beq`/`bne`/`blt`/`bge`/`bltu`/`bgeu`/`c.beqz`/`c.bnez`, `auipc`/`lui`/`c.lui`, RV64I+M ALU (incl. 32-bit `*w` sign-extension and trap-free spec divide-by-zero semantics), compressed `c.li`/`c.mv`/`c.addi`/`c.addiw`/`c.addi4spn`/`c.addi16sp`/`c.lw`/`c.ld`/`c.sw`/`c.sd`/`c.lwsp`/`c.ldsp`/`c.swsp`/`c.sdsp`, and sign/zero-extending loads/stores.
 - Upgraded dispatch (`run_emu_dispatch`, `bray_emulate_sec_arch`, `bray_emulate_func`), `emu_reg_names_for`, CLI (`bloodray emulate --raw --arch riscv64`), MCP `bray_emulate`, and `scripts/test_wasm_node.mjs` to **triple-ISA (`x86-64 SSE2` + `AArch64` + `RISC-V RV64IM+C`)** emulation.
