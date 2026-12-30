@@ -1,0 +1,184 @@
+// Byte-pattern signature scanner for cryptographic constants, encoding tables,
+// packers, and compiler/runtime markers (caps: []).
+
+pub const MAX_SIG_MATCHES: u64 = 128u64
+
+pub struct SigMatch {
+    pub name: str
+    pub category: str
+    pub offset: u64
+    pub confidence: str
+    pub detail: str
+}
+
+priv fn find_pattern_masked(b: [u8], masked_pat: [u8], key: u8, max_scan: u64) -> Option<u64> {
+    if masked_pat.len() == 0u64 { return .None }
+    let lim = if max_scan < b.len() { max_scan } else { b.len() }
+    if masked_pat.len() > lim { return .None }
+    let last = lim - masked_pat.len()
+    let first = masked_pat[0] ^ key
+    let i: u64 = 0u64
+    while (i <= last) {
+        if b[i] == first {
+            let matched = for k in 1..masked_pat.len() {
+                if b[i + k] != (masked_pat[k] ^ key) {
+                    break false
+                }
+            } else {
+                true
+            }
+            if matched { return .Some(i) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv struct SigSpec {
+    pub name: str
+    pub category: str
+    pub confidence: str
+    pub detail: str
+}
+
+priv fn record_sig(b: [u8], scan_lim: u64, masked_pat: [u8], spec: SigSpec, mut matches: Vec<SigMatch>) {
+    if matches.len() >= MAX_SIG_MATCHES { return }
+    match find_pattern_masked(b, masked_pat, 0x5au8, scan_lim) {
+        .Some(off) => matches.push(SigMatch {
+            name: spec.name.clone()
+            category: spec.category.clone()
+            offset: off
+            confidence: spec.confidence.clone()
+            detail: spec.detail.clone()
+        })
+        .None => {}
+    }
+}
+
+pub fn scan_signatures(b: [u8]) -> Vec<SigMatch> {
+    let matches: Vec<SigMatch> = []
+    // Cap scan window at 16 MiB so worst-case untrusted inputs stay fast.
+    // All signature constants are stored XOR-masked with 0x5a so scanning
+    // bloodray itself never produces self-matching false positives.
+    let scan_lim = if b.len() > 16777216u64 { 16777216u64 } else { b.len() }
+
+    // AES forward S-box (first 16 bytes ^ 0x5a)
+    let aes_sbox: [u8; 16] = [
+        0x39u8, 0x26u8, 0x2du8, 0x21u8, 0xa8u8, 0x31u8, 0x35u8, 0x9fu8,
+        0x6au8, 0x5bu8, 0x3du8, 0x71u8, 0xa4u8, 0x8du8, 0xf1u8, 0x2cu8,
+    ]
+    record_sig(b, scan_lim, aes_sbox, SigSpec { name: "AES S-Box", category: "crypto", confidence: "high", detail: "Rijndael forward substitution box" }, mut matches)
+
+    // AES inverse S-box (first 16 bytes ^ 0x5a)
+    let aes_inv_sbox: [u8; 16] = [
+        0x08u8, 0x53u8, 0x30u8, 0x8fu8, 0x6au8, 0x6cu8, 0xffu8, 0x62u8,
+        0xe5u8, 0x1au8, 0xf9u8, 0xc4u8, 0xdbu8, 0xa9u8, 0x8du8, 0xa1u8,
+    ]
+    record_sig(b, scan_lim, aes_inv_sbox, SigSpec { name: "AES Inverse S-Box", category: "crypto", confidence: "high", detail: "Rijndael inverse substitution box" }, mut matches)
+
+    // SHA-256 K[0..3] LE ^ 0x5a
+    let sha256_k_le: [u8; 16] = [
+        0xc2u8, 0x75u8, 0xd0u8, 0x18u8, 0xcbu8, 0x1eu8, 0x6du8, 0x2bu8,
+        0x95u8, 0xa1u8, 0x9au8, 0xefu8, 0xffu8, 0x81u8, 0xefu8, 0xb3u8,
+    ]
+    record_sig(b, scan_lim, sha256_k_le, SigSpec { name: "SHA-256 K Table (LE)", category: "crypto", confidence: "high", detail: "FIPS 180-4 SHA-256 round constants" }, mut matches)
+
+    // SHA-256 K[0..3] BE ^ 0x5a
+    let sha256_k_be: [u8; 16] = [
+        0x18u8, 0xd0u8, 0x75u8, 0xc2u8, 0x2bu8, 0x6du8, 0x1eu8, 0xcbu8,
+        0xefu8, 0x9au8, 0xa1u8, 0x95u8, 0xb3u8, 0xefu8, 0x81u8, 0xffu8,
+    ]
+    record_sig(b, scan_lim, sha256_k_be, SigSpec { name: "SHA-256 K Table (BE)", category: "crypto", confidence: "high", detail: "FIPS 180-4 SHA-256 round constants (big-endian)" }, mut matches)
+
+    // SHA-512 K[0..1] LE ^ 0x5a
+    let sha512_k_le: [u8; 16] = [
+        0x78u8, 0xf4u8, 0x72u8, 0x8du8, 0xc2u8, 0x75u8, 0xd0u8, 0x18u8,
+        0x77u8, 0x3fu8, 0xb5u8, 0x79u8, 0xcbu8, 0x1eu8, 0x6du8, 0x2bu8,
+    ]
+    record_sig(b, scan_lim, sha512_k_le, SigSpec { name: "SHA-512 K Table (LE)", category: "crypto", confidence: "high", detail: "FIPS 180-4 SHA-512 round constants" }, mut matches)
+
+    // SHA-1/MD5 IV LE ^ 0x5a
+    let sha1_iv_le: [u8; 16] = [
+        0x5bu8, 0x79u8, 0x1fu8, 0x3du8, 0xd3u8, 0xf1u8, 0x97u8, 0xb5u8,
+        0xa4u8, 0x86u8, 0xe0u8, 0xc2u8, 0x2cu8, 0x0eu8, 0x68u8, 0x4au8,
+    ]
+    record_sig(b, scan_lim, sha1_iv_le, SigSpec { name: "SHA-1/MD5 IV (LE)", category: "crypto", confidence: "medium", detail: "Standard Merkle-Damgard initial chaining state" }, mut matches)
+
+    // ChaCha20/Salsa20 "expand 32-byte k" ^ 0x5a
+    let chacha: [u8; 16] = [
+        0x3fu8, 0x22u8, 0x2au8, 0x3bu8, 0x34u8, 0x3eu8, 0x7au8, 0x69u8,
+        0x68u8, 0x77u8, 0x38u8, 0x23u8, 0x2eu8, 0x3fu8, 0x7au8, 0x31u8,
+    ]
+    record_sig(b, scan_lim, chacha, SigSpec { name: "ChaCha20/Salsa20 Sigma", category: "crypto", confidence: "high", detail: "RFC 8439 stream-cipher 16-byte sigma" }, mut matches)
+
+    // SipHash "somepseudorandom" ^ 0x5a
+    let sip: [u8; 16] = [
+        0x29u8, 0x35u8, 0x37u8, 0x3fu8, 0x2au8, 0x29u8, 0x3fu8, 0x2fu8,
+        0x3eu8, 0x35u8, 0x28u8, 0x3bu8, 0x34u8, 0x3eu8, 0x35u8, 0x37u8,
+    ]
+    record_sig(b, scan_lim, sip, SigSpec { name: "SipHash Constant", category: "crypto", confidence: "high", detail: "SipHash initialization literal" }, mut matches)
+
+    // CRC-32 IEEE table entries ^ 0x5a
+    let crc32_le: [u8; 12] = [
+        0xccu8, 0x6au8, 0x5du8, 0x2du8, 0x76u8, 0x3bu8, 0x54u8, 0xb4u8,
+        0xe0u8, 0x0bu8, 0x53u8, 0xc3u8,
+    ]
+    record_sig(b, scan_lim, crc32_le, SigSpec { name: "CRC-32 IEEE Table (LE)", category: "encoding", confidence: "high", detail: "Standard polynomial 0xedb88320 lookup table" }, mut matches)
+
+    // Base64 alphabet prefix (A-Za-f) ^ 0x5a
+    let b64_std: [u8; 32] = [
+        0x1bu8, 0x18u8, 0x19u8, 0x1eu8, 0x1fu8, 0x1cu8, 0x1du8, 0x12u8,
+        0x13u8, 0x10u8, 0x11u8, 0x16u8, 0x17u8, 0x14u8, 0x15u8, 0x0au8,
+        0x0bu8, 0x08u8, 0x09u8, 0x0eu8, 0x0fu8, 0x0cu8, 0x0du8, 0x02u8,
+        0x03u8, 0x00u8, 0x3bu8, 0x38u8, 0x39u8, 0x3eu8, 0x3fu8, 0x3cu8,
+    ]
+    record_sig(b, scan_lim, b64_std, SigSpec { name: "Base64 Alphabet", category: "encoding", confidence: "high", detail: "RFC 4648 A-Za-z0-9+/ alphabet table" }, mut matches)
+
+    // UPX! ^ 0x5a, UPX0 ^ 0x5a, PyInstaller MEI ^ 0x5a
+    let upx_bang: [u8; 4] = [0x0fu8, 0x0au8, 0x02u8, 0x7bu8]
+    record_sig(b, scan_lim, upx_bang, SigSpec { name: "UPX Packer", category: "packer", confidence: "high", detail: "UPX compressed header magic" }, mut matches)
+    let upx0: [u8; 5] = [0x0fu8, 0x0au8, 0x02u8, 0x6au8, 0x5au8]
+    record_sig(b, scan_lim, upx0, SigSpec { name: "UPX0 Section", category: "packer", confidence: "medium", detail: "UPX unpacked stub section" }, mut matches)
+    let pyi: [u8; 8] = [0x17u8, 0x1fu8, 0x13u8, 0x56u8, 0x51u8, 0x50u8, 0x51u8, 0x54u8]
+    record_sig(b, scan_lim, pyi, SigSpec { name: "PyInstaller Archive", category: "packer", confidence: "high", detail: "PyInstaller MEI cookie marker" }, mut matches)
+
+    // Go BuildInfo ^ 0x5a, .blood_loc ^ 0x5a, /rustc/ ^ 0x5a, AWS-LC ^ 0x5a, OpenSSL  ^ 0x5a
+    let go_info: [u8; 12] = [0xa5u8, 0x7au8, 0x1du8, 0x35u8, 0x7au8, 0x38u8, 0x2fu8, 0x33u8, 0x36u8, 0x3eu8, 0x33u8, 0x34u8]
+    record_sig(b, scan_lim, go_info, SigSpec { name: "Go BuildInfo", category: "compiler", confidence: "high", detail: "Go runtime buildinfo header" }, mut matches)
+    let blood_loc: [u8; 10] = [0x74u8, 0x38u8, 0x36u8, 0x35u8, 0x35u8, 0x3eu8, 0x05u8, 0x36u8, 0x35u8, 0x39u8]
+    record_sig(b, scan_lim, blood_loc, SigSpec { name: "Blood Compiler", category: "compiler", confidence: "high", detail: "Blood source location section" }, mut matches)
+    let rustc_sig: [u8; 7] = [0x75u8, 0x28u8, 0x2fu8, 0x29u8, 0x2eu8, 0x39u8, 0x75u8]
+    record_sig(b, scan_lim, rustc_sig, SigSpec { name: "Rust Compiler", category: "compiler", confidence: "medium", detail: "Rust toolchain source path" }, mut matches)
+    let awslc_sig: [u8; 6] = [0x1bu8, 0x0du8, 0x09u8, 0x77u8, 0x16u8, 0x19u8]
+    record_sig(b, scan_lim, awslc_sig, SigSpec { name: "AWS-LC", category: "crypto", confidence: "medium", detail: "Amazon libcrypto marker" }, mut matches)
+    let openssl_sig: [u8; 8] = [0x15u8, 0x2au8, 0x3fu8, 0x34u8, 0x09u8, 0x09u8, 0x16u8, 0x7au8]
+    record_sig(b, scan_lim, openssl_sig, SigSpec { name: "OpenSSL", category: "crypto", confidence: "medium", detail: "OpenSSL-family TLS banner" }, mut matches)
+
+    matches
+}
+
+pub fn emit_sigs_json(path: str, sha: str, matches: [SigMatch]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-signatures/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", path, true)
+    push_kv_str(mut out, "sha256", sha, true)
+    push_kv_u64(mut out, "count", matches.len(), true)
+    push_kv_key(mut out, "matches", true)
+    out.push_byte(91u8)
+    for i in 0..matches.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let m = matches[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", m.name, false)
+        push_kv_str(mut out, "category", m.category, true)
+        push_kv_str(mut out, "offset", hex_u64(m.offset), true)
+        push_kv_str(mut out, "confidence", m.confidence, true)
+        push_kv_str(mut out, "detail", m.detail, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}

@@ -106,6 +106,17 @@ if (parsedDis.instructions.length !== 5 || parsedDis.instructions[0].mnemonic !=
 }
 console.log("PASS [wasm-node 2]: raw x86-64 disassembly inside 0-import WASM (5 insns)");
 
+// Self-inspect and self-disassemble bloodray.wasm INSIDE bloodray.wasm!
+const selfWasm = JSON.parse(callInspect(raw, "bloodray.wasm"));
+if (selfWasm.format !== "wasm32" || selfWasm.imports.length !== 0 || selfWasm.mitigations.grade !== "A") {
+  throw new Error("unexpected self WASM inspect: " + JSON.stringify(selfWasm.mitigations));
+}
+const selfDis = JSON.parse(callDisasm(raw, "bloodray.wasm", "code", 16));
+if (!selfDis.instructions || selfDis.instructions.length === 0) {
+  throw new Error("self WASM disassembly returned 0 instructions");
+}
+console.log(`PASS [wasm-node 3]: self-inspect + self-disasm bloodray.wasm (imports=0, exports=${selfWasm.exports.length}, insns=${selfDis.instructions.length})`);
+
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);
   const wasmInsJson = callInspect(cliBytes, cliPath);

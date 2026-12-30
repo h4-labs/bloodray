@@ -171,3 +171,169 @@ test "property: elf parser survives arbitrary truncated and malformed input" (se
     let json = bray_inspect_json(buf.view_of(), "fuzz.bin")
     assert json.starts_with("{") && json.ends_with("}")
 }
+
+test "synthetic pe32+ parse and mitigations" {
+    let b = std.bytes.Bytes.new()
+    // DOS header (0x40 bytes) with e_lfanew = 0x40
+    b.push_byte(0x4du8); b.push_byte(0x5au8)
+    while (b.len() < 0x3cu64) { b.push_byte(0u8) }
+    b.push_u32_le(0x40u32)
+    // PE signature
+    b.push_byte(0x50u8); b.push_byte(0x45u8); b.push_byte(0u8); b.push_byte(0u8)
+    // COFF header (20 bytes)
+    b.push_u16_le(0x8664u16) // AMD64
+    b.push_u16_le(1u16)      // 1 section
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u32_le(0u32)
+    b.push_u16_le(0xf0u16)   // OptionalHeader size = 240
+    b.push_u16_le(0x0022u16) // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+    // Optional header PE32+ (240 bytes)
+    b.push_u16_le(0x20bu16)  // magic PE32+
+    while (b.len() < 0x58u64 + 16u64) { b.push_byte(0u8) }
+    b.push_u32_le(0x1000u32) // AddressOfEntryPoint
+    while (b.len() < 0x58u64 + 24u64) { b.push_byte(0u8) }
+    b.push_u64_le(0x140000000u64) // ImageBase
+    while (b.len() < 0x58u64 + 60u64) { b.push_byte(0u8) }
+    b.push_u32_le(0x200u32)  // SizeOfHeaders
+    while (b.len() < 0x58u64 + 70u64) { b.push_byte(0u8) }
+    b.push_u16_le(0x4160u16) // HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT | GUARD_CF
+    while (b.len() < 0x58u64 + 108u64) { b.push_byte(0u8) }
+    b.push_u32_le(16u32)     // NumberOfRvaAndSizes
+    while (b.len() < 0x58u64 + 0xf0u64) { b.push_byte(0u8) }
+    // Section header 0: .text (RX)
+    b.push_str(".text")
+    b.push_byte(0u8); b.push_byte(0u8); b.push_byte(0u8)
+    b.push_u32_le(0x10u32)   // VirtualSize
+    b.push_u32_le(0x1000u32) // VirtualAddress
+    b.push_u32_le(0x10u32)   // SizeOfRawData
+    b.push_u32_le(0x200u32)  // PointerToRawData
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u32_le(0u32)
+    b.push_u32_le(0x60000020u32) // CNT_CODE | MEM_EXECUTE | MEM_READ
+    while (b.len() < 0x200u64) { b.push_byte(0u8) }
+    // Code: nop; ret
+    b.push_byte(0x90u8); b.push_byte(0xc3u8)
+    while (b.len() < 0x210u64) { b.push_byte(0x90u8) }
+
+    let vec: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { vec.push(v[i]) }
+    let info = inspect_bytes(vec.view_of(), "sample.exe")
+    assert info.format == "pe32+"
+    assert info.arch == "x86_64"
+    assert info.mitigations.pie
+    assert info.mitigations.nx
+    assert info.mitigations.cet_ibt
+    assert info.sections.len() == 1u64
+    assert info.sections[0].name == ".text"
+    assert info.parse_error.len() == 0u64
+}
+
+test "synthetic macho64 parse and mitigations" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0xfeedfacfu32) // MH_MAGIC_64 (LE bytes cf fa ed fe)
+    b.push_u32_le(0x0100000cu32) // CPU_TYPE_ARM64
+    b.push_u32_le(0u32)          // cpusubtype
+    b.push_u32_le(2u32)          // MH_EXECUTE
+    b.push_u32_le(1u32)          // ncmds = 1 (LC_CODE_SIGNATURE)
+    b.push_u32_le(16u32)         // sizeofcmds
+    b.push_u32_le(0x01200000u32) // MH_PIE | MH_NO_HEAP_EXECUTION
+    b.push_u32_le(0u32)          // reserved
+    // LC_CODE_SIGNATURE (0x1d, size 16)
+    b.push_u32_le(0x1du32); b.push_u32_le(16u32); b.push_u32_le(0u32); b.push_u32_le(0u32)
+
+    let vec: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { vec.push(v[i]) }
+    let info = inspect_bytes(vec.view_of(), "sample.macho")
+    assert info.format == "macho64"
+    assert info.arch == "aarch64"
+    assert info.file_type == "MH_EXECUTE"
+    assert info.mitigations.pie
+    assert info.mitigations.nx
+    assert info.mitigations.relro == "full"
+    assert info.parse_error.len() == 0u64
+}
+
+test "wasm parser and bytecode disassembler" {
+    // Minimal valid WASM v1 module exporting "add" (local.get 0; local.get 1; i32.add; end)
+    let w: [u8; 41] = [
+        0x00u8, 0x61u8, 0x73u8, 0x6du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        // Type section (1): 1 func (i32, i32) -> i32
+        0x01u8, 0x07u8, 0x01u8, 0x60u8, 0x02u8, 0x7fu8, 0x7fu8, 0x01u8, 0x7fu8,
+        // Function section (3): 1 fn of type 0
+        0x03u8, 0x02u8, 0x01u8, 0x00u8,
+        // Export section (7): "add" -> func 0
+        0x07u8, 0x07u8, 0x01u8, 0x03u8, 0x61u8, 0x64u8, 0x64u8, 0x00u8, 0x00u8,
+        // Code section (10): 1 body, 0 locals, local.get 0; local.get 1; i32.add; end
+        0x0au8, 0x09u8, 0x01u8, 0x07u8, 0x00u8, 0x20u8, 0x00u8, 0x20u8, 0x01u8, 0x6au8, 0x0bu8,
+    ]
+    let info = inspect_bytes(w, "add.wasm")
+    assert info.format == "wasm32"
+    assert info.imports.len() == 0u64
+    assert info.exports.len() == 1u64 && info.exports[0] == "add"
+    assert info.mitigations.grade == "A"
+
+    let dis = bray_disasm_section(w, "add.wasm", "code", .None, 32u64, true)
+    assert dis.contains("local.get") && dis.contains("i32.add") && dis.contains("end")
+}
+
+test "strings extraction (ascii + utf16le) and signature scan" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("https://example.invalid/api")
+    b.push_byte(0u8)
+    // UTF-16LE "HKEY_LOCAL"
+    let u = "HKEY_LOCAL"
+    for i in 0..u.len() { b.push_byte(u.byte(i)); b.push_byte(0u8) }
+    // Plant ChaCha20 sigma + UPX!
+    b.push_str("expand 32-byte k")
+    b.push_str("UPX!")
+
+    let vec: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { vec.push(v[i]) }
+    let strs = extract_strings(vec.view_of(), 4u64, 64u64)
+    let saw_url = false
+    let saw_reg = false
+    for s in strs {
+        if s.category == "url" { saw_url = true }
+        if s.encoding == "utf16le" && s.category == "registry" { saw_reg = true }
+    }
+    assert saw_url && saw_reg
+
+    let sigs = scan_signatures(vec.view_of())
+    let saw_chacha = false
+    let saw_upx = false
+    for m in sigs {
+        if m.name == "ChaCha20/Salsa20 Sigma" { saw_chacha = true }
+        if m.name == "UPX Packer" { saw_upx = true }
+    }
+    assert saw_chacha && saw_upx
+}
+
+test "property: pe, macho, and wasm parsers survive arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(160u64)
+    let kind = random.pick(3u64)
+    let buf: Vec<u8> = []
+    if kind == 0u64 {
+        buf.push(0x4du8); buf.push(0x5au8)
+    } else if kind == 1u64 {
+        buf.push(0xcfu8); buf.push(0xfau8); buf.push(0xedu8); buf.push(0xfeu8)
+    } else {
+        buf.push(0x00u8); buf.push(0x61u8); buf.push(0x73u8); buf.push(0x6du8)
+    }
+    for i in 0..raw.len() { buf.push(raw[i]) }
+    let j = bray_inspect_json(buf.view_of(), "fuzz.bin")
+    assert j.starts_with("{") && j.ends_with("}")
+}
+
+test "property: wasm bytecode decoder always advances >= 1" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(64u64)
+    if raw.len() == 0u64 { raw.push(0x01u8) }
+    let pos: u64 = 0u64
+    let end = raw.len()
+    while (pos < end) {
+        let ins = decode_wasm_insn(raw.view_of(), pos, end, pos)
+        assert ins.bytes_len >= 1u64
+        pos += ins.bytes_len
+    }
+    assert pos == end
+}

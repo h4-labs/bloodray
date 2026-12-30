@@ -22,6 +22,8 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("Usage:\n")
     write_stdout("  bloodray inspect <file> [--format json|text]\n")
     write_stdout("  bloodray disasm <file> [--section NAME] [--addr HEX] [--count N] [--raw] [--format json|text]\n")
+    write_stdout("  bloodray strings <file> [--min-len N] [--count N] [--format json|text]\n")
+    write_stdout("  bloodray sigs <file> [--format json|text]\n")
     write_stdout("  bloodray mitigations <file> [--format json|text]\n")
     write_stdout("  bloodray hash <file> [--format json|text]\n")
     write_stdout("  bloodray version\n")
@@ -49,6 +51,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let section = ""
     let addr_opt: Option<u64> = .None
     let max_insns: u64 = 256u64
+    let min_len: u64 = 4u64
     let raw_mode = false
 
     let i: u64 = 1u64
@@ -90,6 +93,19 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
                 .Some(v) => max_insns = v
                 .None => {
                     std.sys.Stdio.eprintln("bloodray: invalid count '${args[i + 1u64]}'")
+                    return 2u8
+                }
+            }
+            i += 2u64
+        } else if a == "--min-len" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("bloodray: --min-len requires a positive integer")
+                return 2u8
+            }
+            match parse_hex_or_dec(args[i + 1u64].clone()) {
+                .Some(v) => min_len = v
+                .None => {
+                    std.sys.Stdio.eprintln("bloodray: invalid min-len '${args[i + 1u64]}'")
                     return 2u8
                 }
             }
@@ -147,6 +163,38 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             emit_hash_json(file_path, data.len(), sha, ent)
         } else {
             "$sha  $file_path  (entropy ${format_entropy_milli(ent)}, integrity hash)"
+        }
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "strings" {
+        let items = extract_strings(data.view_of(), min_len, max_insns)
+        let sha = sha256_hex(data.view_of())
+        let out = if as_json {
+            emit_strings_json(file_path, sha, items.view_of())
+        } else {
+            let sb = std.bytes.Bytes.new()
+            for it in items {
+                sb.push_str("${hex_u64_w(it.offset, 6u64)} [${it.encoding}/${it.category}] ${it.value}\n")
+            }
+            std.text.from_utf8_lossy(sb.view_of())
+        }
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "sigs" {
+        let matches = scan_signatures(data.view_of())
+        let sha = sha256_hex(data.view_of())
+        let out = if as_json {
+            emit_sigs_json(file_path, sha, matches.view_of())
+        } else {
+            let sb = std.bytes.Bytes.new()
+            for m in matches {
+                sb.push_str("${hex_u64_w(m.offset, 6u64)} [${m.category}/${m.confidence}] ${m.name} — ${m.detail}\n")
+            }
+            std.text.from_utf8_lossy(sb.view_of())
         }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }

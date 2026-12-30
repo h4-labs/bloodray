@@ -39,3 +39,15 @@ pub fn bray_audit(input: [u8], filename: [u8], mut out_buf: [u8]) -> i32 {
 pub fn bray_diff(a: [u8], b: [u8], mut out_buf: [u8]) -> i32 {
     write_result(bray_diff_placeholder(a, b), mut out_buf)
 }
+
+@export("bray_strings")
+pub fn bray_strings(input: [u8], filename: [u8], min_len: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    write_result(bray_strings_json(input, fname, min_len.to_u64(), 512u64), mut out_buf)
+}
+
+@export("bray_sigs")
+pub fn bray_sigs(input: [u8], filename: [u8], mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    write_result(bray_sigs_json(input, fname), mut out_buf)
+}
