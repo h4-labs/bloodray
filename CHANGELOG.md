@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.1
+- Fixed `makeSyntheticElfArch` in Browser Studio (`web/index.html`) where 4 program headers (`0x40..0x120`) overlapped demo code written at `0x100`, corrupting `PT_GNU_PROPERTY`'s `filesz`/`memsz`/`align`; moved demo code and `e_entry` to `0x140`/`0x400140` so `ARM64 + BTI` now reports `IBT/BTI: ON` and `SHSTK/PAC: ON`.
+
 ## 1.2.0
 - Browser Studio Pro (`web/index.html`): zero-CDN, zero-`innerHTML`, zero-upload interactive workbench upgrades:
   - Added Sugiyama-style layered topological layout (DFS back-edge cycle breaking, longest-path ranking, 2-pass barycenter ordering, curved loop back-edges, arrowheads) with a `Layered / Grid` toggle for CFG and layered DAG + arrowheads for Call Graph.
