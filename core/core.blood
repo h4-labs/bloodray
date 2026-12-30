@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -29,10 +29,31 @@ pub fn inspect_bytes(b: [u8], path: str) -> BinaryInfo {
     if fmt == "elf64" || fmt == "elf32" || fmt == "elf" {
         return parse_elf(b, path, sha)
     }
-    let info = empty_binary_info(path, b.len(), sha, fmt, "format '$fmt' parser scheduled for v0.2.0")
+    if fmt == "pe" {
+        return parse_pe(b, path, sha)
+    }
+    if fmt == "macho" {
+        return parse_macho(b, path, sha)
+    }
+    if fmt == "wasm" {
+        return parse_wasm(b, path, sha)
+    }
+    let info = empty_binary_info(path, b.len(), sha, fmt, "unrecognized binary format '$fmt'")
     info.entropy_milli = entropy_milli(b, 0u64, b.len())
     info.entropy_bins = entropy_bins(b, 0u64, b.len(), 64u64)
     info
+}
+
+pub fn bray_strings_json(b: [u8], path: str, min_len: u64, max_count: u64) -> str {
+    let sha = sha256_hex(b)
+    let items = extract_strings(b, min_len, max_count)
+    emit_strings_json(path, sha, items.view_of())
+}
+
+pub fn bray_sigs_json(b: [u8], path: str) -> str {
+    let sha = sha256_hex(b)
+    let matches = scan_signatures(b)
+    emit_sigs_json(path, sha, matches.view_of())
 }
 
 pub fn bray_inspect_json(b: [u8], path: str) -> str {
@@ -159,6 +180,87 @@ pub fn bray_disasm_section(
         }
     }
 
+    // WebAssembly bytecode disassembly
+    if fmt == "wasm" {
+        let info = inspect_bytes(b, path)
+        if info.parse_error.len() > 0u64 {
+            return if as_json {
+                emit_disasm_json(path, "wasm32", "code", 0u64, [], info.parse_error)
+            } else {
+                emit_disasm_text(path, "wasm32", "code", [], info.parse_error)
+            }
+        }
+        let code_off: u64 = 0u64
+        let code_sz: u64 = 0u64
+        for sec in info.sections {
+            if sec.name == "code" {
+                code_off = sec.offset
+                code_sz = sec.size
+                break
+            }
+        }
+        if code_sz == 0u64 {
+            let msg = "no WASM code section found"
+            return if as_json {
+                emit_disasm_json(path, "wasm32", "code", 0u64, [], msg)
+            } else {
+                emit_disasm_text(path, "wasm32", "code", [], msg)
+            }
+        }
+        let insns = disasm_wasm_code(b, code_off, code_sz, lim)
+        return if as_json {
+            emit_disasm_json(path, "wasm32", "code", code_off, insns.view_of(), "")
+        } else {
+            emit_disasm_text(path, "wasm32", "code", insns.view_of(), "")
+        }
+    }
+
+    // PE32/PE32+ or Mach-O 64 x86_64 disassembly
+    if fmt == "pe" || fmt == "macho" {
+        let info = inspect_bytes(b, path)
+        if info.parse_error.len() > 0u64 {
+            return if as_json {
+                emit_disasm_json(path, info.arch, "", 0u64, [], info.parse_error)
+            } else {
+                emit_disasm_text(path, info.arch, "", [], info.parse_error)
+            }
+        }
+        if info.arch != "x86_64" {
+            let msg = "arch '${info.arch}' disassembler scheduled for v0.4.0"
+            return if as_json {
+                emit_disasm_json(path, info.arch, "", 0u64, [], msg)
+            } else {
+                emit_disasm_text(path, info.arch, "", [], msg)
+            }
+        }
+        let want = if target_section.len() > 0u64 {
+            target_section
+        } else if fmt == "pe" {
+            ".text"
+        } else {
+            "__TEXT.__text"
+        }
+        for sec in info.sections {
+            if sec.name == want && sec.size > 0u64 && sec.offset < b.len() {
+                let avail = b.len() - sec.offset
+                let sz = if sec.size < avail { sec.size } else { avail }
+                let va = if fmt == "pe" { std.u64.wrapping_add(info.image_base, sec.vaddr) } else { sec.vaddr }
+                let insns = disasm_x86_64(b, va, sec.offset, sz, lim)
+                return if as_json {
+                    emit_disasm_json(path, info.arch, sec.name, va, insns.view_of(), "")
+                } else {
+                    emit_disasm_text(path, info.arch, sec.name, insns.view_of(), "")
+                }
+            }
+        }
+        let msg = "section '$want' not found"
+        return if as_json {
+            emit_disasm_json(path, info.arch, want, 0u64, [], msg)
+        } else {
+            emit_disasm_text(path, info.arch, want, [], msg)
+        }
+    }
+
     // Raw x86-64 flat buffer fallback (useful for shellcode/snippet disassembly & oracle checks)
     if target_section == "raw" || fmt == "unknown" {
         let va = explicit_addr ?? 0u64
@@ -169,7 +271,7 @@ pub fn bray_disasm_section(
             emit_disasm_text(path, "x86_64", "raw", insns.view_of(), "")
         }
     }
-    let msg = "disassembler for format '$fmt' scheduled for v0.2.0"
+    let msg = "disassembler for format '$fmt' not supported"
     if as_json {
         emit_disasm_json(path, "unknown", "", 0u64, [], msg)
     } else {

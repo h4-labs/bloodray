@@ -1,0 +1,573 @@
+// Pure-Blood WebAssembly v1 binary parser and bytecode disassembler (caps: []).
+// Bounds-checked LEB128 decoding, full section table, 0-import authority audit,
+// and instruction-level WASM bytecode disassembly (including 0xFC bulk-memory ops).
+
+priv fn wasm_sec_name(id: u8) -> str {
+    match id {
+        0u8 => "custom"
+        1u8 => "type"
+        2u8 => "import"
+        3u8 => "function"
+        4u8 => "table"
+        5u8 => "memory"
+        6u8 => "global"
+        7u8 => "export"
+        8u8 => "start"
+        9u8 => "element"
+        10u8 => "code"
+        11u8 => "data"
+        12u8 => "data_count"
+        _ => "section($id)"
+    }
+}
+
+priv fn rd_wasm_name(b: [u8], pos: u64, end: u64) -> Option<(str, u64)> {
+    let lp = rd_uleb128(b, pos)?
+    let nlen = lp.0
+    let p = lp.1
+    if p > end || nlen > end - p { return .None }
+    let s = std.text.from_utf8_lossy(b[p..p + nlen])
+    .Some((s, p + nlen))
+}
+
+priv fn skip_limits(b: [u8], pos: u64, end: u64) -> Option<(u64, Option<u64>, u64)> {
+    if pos >= end { return .None }
+    let flag = b[pos]
+    let p = pos + 1u64
+    let mn = rd_uleb128(b, p)?
+    p = mn.1
+    if (flag & 1u8) != 0u8 {
+        let mx = rd_uleb128(b, p)?
+        .Some((mn.0, .Some(mx.0), mx.1))
+    } else {
+        .Some((mn.0, .None, p))
+    }
+}
+
+priv fn wasm_valtype_name(vt: u8) -> str {
+    match vt {
+        0x7fu8 => "i32"
+        0x7eu8 => "i64"
+        0x7du8 => "f32"
+        0x7cu8 => "f64"
+        0x7bu8 => "v128"
+        0x70u8 => "funcref"
+        0x6fu8 => "externref"
+        0x40u8 => "empty"
+        _ => "vt(${hex_u64(vt.to_u64())})"
+    }
+}
+
+priv fn wasm_mk(b: [u8], start: u64, end_pos: u64, addr: u64, mnem: str, ops: str, kind: InsnKind, valid: bool) -> Insn {
+    let ilen = if end_pos > start { end_pos - start } else { 1u64 }
+    Insn {
+        addr: addr
+        bytes_len: ilen
+        raw_hex: hex_slice(b, start, if ilen > 16u64 { 16u64 } else { ilen })
+        mnemonic: mnem.clone()
+        operands: ops.clone()
+        kind: kind
+        target: .None
+        rip_target: .None
+        comment: ""
+        valid: valid
+    }
+}
+
+priv fn wasm_op_mnemonic(op: u8) -> str {
+    match op {
+        0x00u8 => "unreachable"
+        0x01u8 => "nop"
+        0x05u8 => "else"
+        0x0bu8 => "end"
+        0x0fu8 => "return"
+        0x1au8 => "drop"
+        0x1bu8 => "select"
+        0x45u8 => "i32.eqz"
+        0x46u8 => "i32.eq"
+        0x47u8 => "i32.ne"
+        0x48u8 => "i32.lt_s"
+        0x49u8 => "i32.lt_u"
+        0x4au8 => "i32.gt_s"
+        0x4bu8 => "i32.gt_u"
+        0x4cu8 => "i32.le_s"
+        0x4du8 => "i32.le_u"
+        0x4eu8 => "i32.ge_s"
+        0x4fu8 => "i32.ge_u"
+        0x50u8 => "i64.eqz"
+        0x51u8 => "i64.eq"
+        0x52u8 => "i64.ne"
+        0x53u8 => "i64.lt_s"
+        0x54u8 => "i64.lt_u"
+        0x55u8 => "i64.gt_s"
+        0x56u8 => "i64.gt_u"
+        0x57u8 => "i64.le_s"
+        0x58u8 => "i64.le_u"
+        0x59u8 => "i64.ge_s"
+        0x5au8 => "i64.ge_u"
+        0x67u8 => "i32.clz"
+        0x68u8 => "i32.ctz"
+        0x69u8 => "i32.popcnt"
+        0x6au8 => "i32.add"
+        0x6bu8 => "i32.sub"
+        0x6cu8 => "i32.mul"
+        0x6du8 => "i32.div_s"
+        0x6eu8 => "i32.div_u"
+        0x6fu8 => "i32.rem_s"
+        0x70u8 => "i32.rem_u"
+        0x71u8 => "i32.and"
+        0x72u8 => "i32.or"
+        0x73u8 => "i32.xor"
+        0x74u8 => "i32.shl"
+        0x75u8 => "i32.shr_s"
+        0x76u8 => "i32.shr_u"
+        0x77u8 => "i32.rotl"
+        0x78u8 => "i32.rotr"
+        0x79u8 => "i64.clz"
+        0x7au8 => "i64.ctz"
+        0x7bu8 => "i64.popcnt"
+        0x7cu8 => "i64.add"
+        0x7du8 => "i64.sub"
+        0x7eu8 => "i64.mul"
+        0x7fu8 => "i64.div_s"
+        0x80u8 => "i64.div_u"
+        0x81u8 => "i64.rem_s"
+        0x82u8 => "i64.rem_u"
+        0x83u8 => "i64.and"
+        0x84u8 => "i64.or"
+        0x85u8 => "i64.xor"
+        0x86u8 => "i64.shl"
+        0x87u8 => "i64.shr_s"
+        0x88u8 => "i64.shr_u"
+        0x89u8 => "i64.rotl"
+        0x8au8 => "i64.rotr"
+        0xa7u8 => "i32.wrap_i64"
+        0xacu8 => "i64.extend_i32_s"
+        0xadu8 => "i64.extend_i32_u"
+        0xc0u8 => "i32.extend8_s"
+        0xc1u8 => "i32.extend16_s"
+        0xc2u8 => "i64.extend8_s"
+        0xc3u8 => "i64.extend16_s"
+        0xc4u8 => "i64.extend32_s"
+        _ => ""
+    }
+}
+
+priv fn wasm_mem_mnemonic(op: u8) -> str {
+    match op {
+        0x28u8 => "i32.load"
+        0x29u8 => "i64.load"
+        0x2au8 => "f32.load"
+        0x2bu8 => "f64.load"
+        0x2cu8 => "i32.load8_s"
+        0x2du8 => "i32.load8_u"
+        0x2eu8 => "i32.load16_s"
+        0x2fu8 => "i32.load16_u"
+        0x30u8 => "i64.load8_s"
+        0x31u8 => "i64.load8_u"
+        0x32u8 => "i64.load16_s"
+        0x33u8 => "i64.load16_u"
+        0x34u8 => "i64.load32_s"
+        0x35u8 => "i64.load32_u"
+        0x36u8 => "i32.store"
+        0x37u8 => "i64.store"
+        0x38u8 => "f32.store"
+        0x39u8 => "f64.store"
+        0x3au8 => "i32.store8"
+        0x3bu8 => "i32.store16"
+        0x3cu8 => "i64.store8"
+        0x3du8 => "i64.store16"
+        0x3eu8 => "i64.store32"
+        _ => ""
+    }
+}
+
+pub fn decode_wasm_insn(b: [u8], pos: u64, end: u64, addr: u64) -> Insn {
+    if pos >= end || pos >= b.len() {
+        return wasm_mk(b, pos, pos, addr, "unreachable", "", .Invalid, false)
+    }
+    let op = b[pos]
+    let p = pos + 1u64
+
+    // Block/loop/if with blocktype
+    if op == 0x02u8 || op == 0x03u8 || op == 0x04u8 {
+        if p >= end { return wasm_mk(b, pos, p, addr, "invalid", "", .Invalid, false) }
+        let mn = if op == 0x02u8 { "block" } else if op == 0x03u8 { "loop" } else { "if" }
+        let bt = b[p]
+        let next = p + 1u64
+        let ops = if bt == 0x40u8 { "" } else { wasm_valtype_name(bt) }
+        return wasm_mk(b, pos, next, addr, mn, ops, if op == 0x04u8 { .CondJump } else { .Normal }, true)
+    }
+    // br, br_if, call, local/global get/set/tee
+    if op == 0x0cu8 || op == 0x0du8 || op == 0x10u8 || (op >= 0x20u8 && op <= 0x24u8) {
+        match rd_uleb128(b, p) {
+            .Some(v) => {
+                if v.1 > end { return wasm_mk(b, pos, p, addr, "invalid", "", .Invalid, false) }
+                let mn = match op {
+                    0x0cu8 => "br"
+                    0x0du8 => "br_if"
+                    0x10u8 => "call"
+                    0x20u8 => "local.get"
+                    0x21u8 => "local.set"
+                    0x22u8 => "local.tee"
+                    0x23u8 => "global.get"
+                    _ => "global.set"
+                }
+                let kind: InsnKind = if op == 0x0cu8 { .Jump }
+                    else if op == 0x0du8 { .CondJump }
+                    else if op == 0x10u8 { .Call }
+                    else { .Normal }
+                return wasm_mk(b, pos, v.1, addr, mn, "${v.0}", kind, true)
+            }
+            .None => return wasm_mk(b, pos, p, addr, "invalid", "", .Invalid, false)
+        }
+    }
+    // br_table
+    if op == 0x0eu8 {
+        match rd_uleb128(b, p) {
+            .Some(cnt_r) => {
+                let cnt = cnt_r.0
+                let cur = cnt_r.1
+                let ok = cnt <= 4096u64
+                if ok {
+                    for _ in 0..(cnt + 1u64) {
+                        match rd_uleb128(b, cur) {
+                            .Some(t) => {
+                                if t.1 > end { ok = false; break }
+                                cur = t.1
+                            }
+                            .None => { ok = false; break }
+                        }
+                    }
+                }
+                if ok {
+                    return wasm_mk(b, pos, cur, addr, "br_table", "targets=$cnt", .IndirectJump, true)
+                }
+                return wasm_mk(b, pos, p, addr, "invalid", "", .Invalid, false)
+            }
+            .None => return wasm_mk(b, pos, p, addr, "invalid", "", .Invalid, false)
+        }
+    }
+    // call_indirect
+    if op == 0x11u8 {
+        match rd_uleb128(b, p) {
+            .Some(ty) => match rd_uleb128(b, ty.1) {
+                .Some(tbl) => {
+                    if tbl.1 <= end {
+                        return wasm_mk(b, pos, tbl.1, addr, "call_indirect", "type=${ty.0}, table=${tbl.0}", .IndirectCall, true)
+                    }
+                }
+                .None => {}
+            }
+            .None => {}
+        }
+        return wasm_mk(b, pos, p, addr, "invalid", "", .Invalid, false)
+    }
+    // Memory load/store
+    let mem_mn = wasm_mem_mnemonic(op)
+    if mem_mn.len() > 0u64 {
+        match rd_uleb128(b, p) {
+            .Some(al) => match rd_uleb128(b, al.1) {
+                .Some(of) => {
+                    if of.1 <= end {
+                        return wasm_mk(b, pos, of.1, addr, mem_mn, "align=${al.0} offset=${of.0}", .Normal, true)
+                    }
+                }
+                .None => {}
+            }
+            .None => {}
+        }
+        return wasm_mk(b, pos, p, addr, "invalid", "", .Invalid, false)
+    }
+    // memory.size / memory.grow
+    if op == 0x3fu8 || op == 0x40u8 {
+        if p < end {
+            let mn = if op == 0x3fu8 { "memory.size" } else { "memory.grow" }
+            return wasm_mk(b, pos, p + 1u64, addr, mn, "${b[p]}", .Normal, true)
+        }
+        return wasm_mk(b, pos, p, addr, "invalid", "", .Invalid, false)
+    }
+    // i32.const / i64.const
+    if op == 0x41u8 || op == 0x42u8 {
+        match rd_sleb128(b, p) {
+            .Some(v) => {
+                if v.1 <= end {
+                    let mn = if op == 0x41u8 { "i32.const" } else { "i64.const" }
+                    return wasm_mk(b, pos, v.1, addr, mn, "${v.0}", .Normal, true)
+                }
+            }
+            .None => {}
+        }
+        return wasm_mk(b, pos, p, addr, "invalid", "", .Invalid, false)
+    }
+    // f32.const / f64.const
+    if op == 0x43u8 && range_ok(end, p, 4u64) {
+        return wasm_mk(b, pos, p + 4u64, addr, "f32.const", hex_slice(b, p, 4u64), .Normal, true)
+    }
+    if op == 0x44u8 && range_ok(end, p, 8u64) {
+        return wasm_mk(b, pos, p + 8u64, addr, "f64.const", hex_slice(b, p, 8u64), .Normal, true)
+    }
+    // 0xFC bulk memory / trunc_sat prefix
+    if op == 0xfcu8 {
+        match rd_uleb128(b, p) {
+            .Some(sub) => {
+                let cur = sub.1
+                let mn = if sub.0 == 10u64 { "memory.copy" }
+                    else if sub.0 == 11u64 { "memory.fill" }
+                    else if sub.0 == 8u64 { "memory.init" }
+                    else if sub.0 == 9u64 { "data.drop" }
+                    else { "fc.${sub.0}" }
+                if sub.0 == 10u64 && range_ok(end, cur, 2u64) {
+                    cur += 2u64
+                } else if sub.0 == 11u64 && range_ok(end, cur, 1u64) {
+                    cur += 1u64
+                } else if sub.0 == 8u64 {
+                    match rd_uleb128(b, cur) {
+                        .Some(d) => if d.1 < end { cur = d.1 + 1u64 }
+                        .None => {}
+                    }
+                } else if sub.0 == 9u64 {
+                    match rd_uleb128(b, cur) {
+                        .Some(d) => if d.1 <= end { cur = d.1 }
+                        .None => {}
+                    }
+                }
+                if cur <= end {
+                    return wasm_mk(b, pos, cur, addr, mn, "", .Normal, true)
+                }
+            }
+            .None => {}
+        }
+        return wasm_mk(b, pos, p, addr, "invalid", "", .Invalid, false)
+    }
+    // Simple 1-byte ops
+    let sm = wasm_op_mnemonic(op)
+    if sm.len() > 0u64 {
+        let k: InsnKind = if op == 0x00u8 { .Trap }
+            else if op == 0x01u8 { .Nop }
+            else if op == 0x0fu8 || op == 0x0bu8 { .Ret }
+            else { .Normal }
+        return wasm_mk(b, pos, p, addr, sm, "", k, true)
+    }
+    wasm_mk(b, pos, p, addr, "op_0x${hex_u64_w(op.to_u64(), 2u64)}", "", .Invalid, false)
+}
+
+pub fn disasm_wasm_code(b: [u8], code_off: u64, code_sz: u64, max_insns: u64) -> Vec<Insn> {
+    let out: Vec<Insn> = []
+    if !range_ok(b.len(), code_off, code_sz) || code_sz == 0u64 { return out }
+    let end = code_off + code_sz
+    let lim = if max_insns == 0u64 { 256u64 } else { max_insns }
+    let cnt_r = rd_uleb128(b, code_off) ?? { return out }
+    let fn_count = cnt_r.0
+    let p = cnt_r.1
+    let fn_lim = if fn_count < 64u64 { fn_count } else { 64u64 }
+    for _ in 0..fn_lim {
+        if out.len() >= lim || p >= end { break }
+        let bsz_r = rd_uleb128(b, p) ?? { break }
+        let body_start = bsz_r.1
+        if body_start > end || bsz_r.0 > end - body_start { break }
+        let body_end = body_start + bsz_r.0
+        // Skip local declaration vector
+        let lcnt_r = rd_uleb128(b, body_start) ?? { break }
+        let cur = lcnt_r.1
+        let ok = lcnt_r.0 <= 1024u64
+        if ok {
+            for _ in 0..lcnt_r.0 {
+                match rd_uleb128(b, cur) {
+                    .Some(lc) => {
+                        if lc.1 >= body_end { ok = false; break }
+                        cur = lc.1 + 1u64
+                    }
+                    .None => { ok = false; break }
+                }
+            }
+        }
+        if ok {
+            while (cur < body_end && out.len() < lim) {
+                let ins = decode_wasm_insn(b, cur, body_end, cur)
+                let step = if ins.bytes_len == 0u64 { 1u64 } else { ins.bytes_len }
+                out.push(ins)
+                cur += step
+            }
+        }
+        p = body_end
+    }
+    out
+}
+
+pub fn parse_wasm(b: [u8], path: str, sha: str) -> BinaryInfo {
+    if b.len() < 8u64 {
+        return empty_binary_info(path, b.len(), sha, "wasm32", "truncated WASM header")
+    }
+    let ver = rd_u32_le(b, 4u64) ?? 0u32
+    if ver != 1u32 {
+        return empty_binary_info(path, b.len(), sha, "wasm32", "unsupported WASM version $ver")
+    }
+    let info = empty_binary_info(path, b.len(), sha, "wasm32", "")
+    info.bits = 32u64
+    info.endian = "little"
+    info.arch = "wasm32"
+    info.file_type = "WASM_MODULE"
+    info.entropy_milli = entropy_milli(b, 0u64, b.len())
+    info.entropy_bins = entropy_bins(b, 0u64, b.len(), 64u64)
+
+    let pos: u64 = 8u64
+    let mem_max_note = ""
+    let has_start = false
+    let sec_count: u64 = 0u64
+    while (pos < b.len() && sec_count < MAX_SECTIONS) {
+        let sid = b[pos]
+        pos += 1u64
+        let sz_r = rd_uleb128(b, pos) ?? {
+            info.warnings.push("truncated WASM section size")
+            break
+        }
+        let ssz = sz_r.0
+        let soff = sz_r.1
+        if soff > b.len() || ssz > b.len() - soff {
+            info.warnings.push("WASM section '${wasm_sec_name(sid)}' exceeds file bounds")
+            break
+        }
+        let send = soff + ssz
+        let sname = wasm_sec_name(sid)
+        let ent = entropy_milli(b, soff, if ssz > 2097152u64 { 2097152u64 } else { ssz })
+
+        if sid == 0u8 {
+            match rd_wasm_name(b, soff, send) {
+                .Some(nr) => sname = "custom:${nr.0}"
+                .None => {}
+            }
+        } else if sid == 2u8 {
+            // Import section
+            match rd_uleb128(b, soff) {
+                .Some(cnt_r) => {
+                    let cur = cnt_r.1
+                    let lim = if cnt_r.0 < MAX_ENTRIES { cnt_r.0 } else { MAX_ENTRIES }
+                    for _ in 0..lim {
+                        let mr = rd_wasm_name(b, cur, send) ?? { break }
+                        let fr = rd_wasm_name(b, mr.1, send) ?? { break }
+                        if fr.1 >= send { break }
+                        let kind_b = b[fr.1]
+                        cur = fr.1 + 1u64
+                        let full = "${mr.0}.${fr.0}"
+                        push_unique_capped(mut info.imports, full, MAX_ENTRIES)
+                        if info.symbols.len() < MAX_SYMBOLS {
+                            info.symbols.push(Symbol {
+                                name: full
+                                vaddr: 0u64, size: 0u64, bind: "IMPORT",
+                                sym_type: match kind_b { 0u8 => "FUNC", 1u8 => "TABLE", 2u8 => "MEM", _ => "GLOBAL" },
+                                section: "import", is_import: true, is_export: false, is_dynamic: true
+                            })
+                        }
+                        if kind_b == 0u8 {
+                            let ty = rd_uleb128(b, cur) ?? { break }
+                            cur = ty.1
+                        } else if kind_b == 1u8 {
+                            if cur >= send { break }
+                            cur += 1u64
+                            let lm = skip_limits(b, cur, send) ?? { break }
+                            cur = lm.2
+                        } else if kind_b == 2u8 {
+                            let lm = skip_limits(b, cur, send) ?? { break }
+                            cur = lm.2
+                        } else if kind_b == 3u8 {
+                            if cur + 2u64 > send { break }
+                            cur += 2u64
+                        } else {
+                            break
+                        }
+                    }
+                }
+                .None => {}
+            }
+        } else if sid == 5u8 {
+            // Memory section
+            match rd_uleb128(b, soff) {
+                .Some(cnt_r) => {
+                    if cnt_r.0 > 0u64 {
+                        match skip_limits(b, cnt_r.1, send) {
+                            .Some(lm) => {
+                                mem_max_note = match lm.1 {
+                                    .Some(mx) => "memory min=${lm.0} max=$mx pages"
+                                    .None => "memory min=${lm.0} pages (unbounded max)"
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+        } else if sid == 7u8 {
+            // Export section
+            match rd_uleb128(b, soff) {
+                .Some(cnt_r) => {
+                    let cur = cnt_r.1
+                    let lim = if cnt_r.0 < MAX_ENTRIES { cnt_r.0 } else { MAX_ENTRIES }
+                    for _ in 0..lim {
+                        let nr = rd_wasm_name(b, cur, send) ?? { break }
+                        if nr.1 >= send { break }
+                        let kind_b = b[nr.1]
+                        let idx_r = rd_uleb128(b, nr.1 + 1u64) ?? { break }
+                        cur = idx_r.1
+                        push_unique_capped(mut info.exports, nr.0, MAX_ENTRIES)
+                        if info.symbols.len() < MAX_SYMBOLS {
+                            info.symbols.push(Symbol {
+                                name: nr.0
+                                vaddr: idx_r.0, size: 0u64, bind: "EXPORT",
+                                sym_type: match kind_b { 0u8 => "FUNC", 1u8 => "TABLE", 2u8 => "MEM", _ => "GLOBAL" },
+                                section: "export", is_import: false, is_export: true, is_dynamic: true
+                            })
+                        }
+                    }
+                }
+                .None => {}
+            }
+        } else if sid == 8u8 {
+            match rd_uleb128(b, soff) {
+                .Some(sr) => {
+                    has_start = true
+                    info.entry = sr.0
+                }
+                .None => {}
+            }
+        }
+
+        info.sections.push(Section {
+            name: sname
+            sec_type: "WASM_SEC_$sid"
+            flags: if sid == 10u8 { 4u64 } else { 0u64 }
+            perms: if sid == 10u8 { "r-x" } else { "r--" }
+            vaddr: soff
+            offset: soff
+            size: ssz
+            entsize: 0u64
+            entropy_milli: ent
+        })
+        pos = send
+        sec_count += 1u64
+    }
+
+    // Security posture for WASM module
+    info.mitigations.pie = true
+    info.mitigations.nx = true
+    info.mitigations.relro = "full"
+    info.mitigations.bind_now = true
+    info.mitigations.canary = true
+    info.mitigations.fortify = true
+    info.mitigations.stripped = true
+    info.mitigations.score = if info.imports.len() == 0u64 { 100u64 } else { 85u64 }
+    info.mitigations.grade = if info.imports.len() == 0u64 { "A" } else { "B" }
+    if info.imports.len() == 0u64 {
+        info.mitigations.notes.push("zero host imports (freestanding sandbox)")
+    } else {
+        info.mitigations.notes.push("${info.imports.len()} host imports declared")
+    }
+    if mem_max_note.len() > 0u64 {
+        info.mitigations.notes.push(mem_max_note)
+    }
+    if has_start {
+        info.warnings.push("module defines start function index ${info.entry}")
+    }
+    info
+}

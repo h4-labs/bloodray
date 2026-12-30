@@ -1,0 +1,158 @@
+// Bounded ASCII and UTF-16LE string extraction and classification (caps: []).
+
+pub const MAX_STRINGS: u64 = 1024u64
+pub const MAX_STR_LEN: u64 = 256u64
+
+pub struct ExtractedString {
+    pub offset: u64
+    pub encoding: str
+    pub category: str
+    pub value: str
+}
+
+priv fn is_printable_ascii(c: u8) -> bool {
+    c >= 0x20u8 && c <= 0x7eu8
+}
+
+priv fn is_alpha_lower_or_digit(c: u8) -> bool {
+    (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8)
+}
+
+priv fn looks_like_ipv4(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 4u64 { return false }
+    for p in parts {
+        if p.len() == 0u64 || p.len() > 3u64 { return false }
+        let v: u64 = 0u64
+        for i in 0..p.len() {
+            let c = p.byte(i)
+            if c < 48u8 || c > 57u8 { return false }
+            v = v * 10u64 + (c - 48u8).to_u64()
+        }
+        if v > 255u64 { return false }
+    }
+    true
+}
+
+pub fn classify_string(s: str) -> str {
+    if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("ws://") || s.starts_with("wss://") || s.starts_with("ftp://") {
+        return "url"
+    }
+    if s.starts_with("HKEY_") || s.starts_with("HKLM\\") || s.starts_with("HKCU\\") || s.contains("\\CurrentVersion\\") {
+        return "registry"
+    }
+    if s.starts_with("/etc/") || s.starts_with("/proc/") || s.starts_with("/sys/") || s.starts_with("/usr/")
+        || s.starts_with("/lib") || s.starts_with("/bin/") || s.starts_with("/tmp/") || s.starts_with("/var/")
+        || s.starts_with("C:\\") || s.starts_with("c:\\") {
+        return "path"
+    }
+    if s.contains("AES") || s.contains("SHA-256") || s.contains("SHA256") || s.contains("ChaCha20")
+        || s.contains("BEGIN PUBLIC KEY") || s.contains("BEGIN PRIVATE KEY") || s.contains("BEGIN CERTIFICATE")
+        || s.contains("RSA") || s.contains("ED25519") || s.contains("PBKDF2") || s.contains("HKDF") {
+        return "crypto"
+    }
+    if s.contains("@") && s.contains(".") && !s.contains(" ") && s.len() >= 6u64 {
+        let idx = s.find("@") ?? 0u64
+        if idx > 0u64 && idx + 3u64 < s.len() {
+            let prev = s.byte(idx - 1u64)
+            let next = s.byte(idx + 1u64)
+            if (is_alpha_lower_or_digit(prev) || (prev >= 65u8 && prev <= 90u8))
+                && (is_alpha_lower_or_digit(next) || (next >= 65u8 && next <= 90u8)) {
+                return "email"
+            }
+        }
+    }
+    if looks_like_ipv4(s) {
+        return "ip"
+    }
+    if s.starts_with("/bin/sh") || s.contains("powershell") || s.contains("cmd.exe")
+        || s.contains("curl ") || s.contains("wget ") || s.contains("chmod ") {
+        return "cmd"
+    }
+    "plain"
+}
+
+pub fn extract_strings(b: [u8], min_len: u64, max_count: u64) -> Vec<ExtractedString> {
+    let min_l = if min_len < 3u64 { 4u64 } else { min_len }
+    let cap = if max_count == 0u64 || max_count > MAX_STRINGS { MAX_STRINGS } else { max_count }
+    let out: Vec<ExtractedString> = []
+    let n = b.len()
+
+    // 1. Scan ASCII printable runs
+    let i: u64 = 0u64
+    while (i < n && out.len() < cap) {
+        if is_printable_ascii(b[i]) {
+            let start = i
+            let buf = std.bytes.Bytes.new()
+            while (i < n && is_printable_ascii(b[i]) && buf.len() < MAX_STR_LEN) {
+                buf.push_byte(b[i])
+                i += 1u64
+            }
+            if buf.len() >= min_l {
+                let s = std.text.from_utf8_lossy(buf.view_of())
+                out.push(ExtractedString {
+                    offset: start
+                    encoding: "ascii"
+                    category: classify_string(s)
+                    value: s
+                })
+            }
+            while (i < n && is_printable_ascii(b[i])) { i += 1u64 }
+        } else {
+            i += 1u64
+        }
+    }
+
+    // 2. Scan UTF-16LE printable runs (Windows PE strings)
+    // Guard against bleeding the final byte + NUL terminator of a preceding ASCII string.
+    let j: u64 = 0u64
+    while (j + 1u64 < n && out.len() < cap) {
+        let prev_ok = j == 0u64 || !is_printable_ascii(b[j - 1u64])
+        if prev_ok && is_printable_ascii(b[j]) && b[j + 1u64] == 0u8 {
+            let start = j
+            let buf = std.bytes.Bytes.new()
+            while (j + 1u64 < n && is_printable_ascii(b[j]) && b[j + 1u64] == 0u8 && buf.len() < MAX_STR_LEN) {
+                buf.push_byte(b[j])
+                j += 2u64
+            }
+            if buf.len() >= min_l {
+                let s = std.text.from_utf8_lossy(buf.view_of())
+                out.push(ExtractedString {
+                    offset: start
+                    encoding: "utf16le"
+                    category: classify_string(s)
+                    value: s
+                })
+            }
+            while (j + 1u64 < n && is_printable_ascii(b[j]) && b[j + 1u64] == 0u8) { j += 2u64 }
+        } else {
+            j += 1u64
+        }
+    }
+    out
+}
+
+pub fn emit_strings_json(path: str, sha: str, items: [ExtractedString]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-strings/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", path, true)
+    push_kv_str(mut out, "sha256", sha, true)
+    push_kv_u64(mut out, "count", items.len(), true)
+    push_kv_key(mut out, "strings", true)
+    out.push_byte(91u8)
+    for i in 0..items.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let it = items[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "offset", hex_u64(it.offset), false)
+        push_kv_str(mut out, "encoding", it.encoding, true)
+        push_kv_str(mut out, "category", it.category, true)
+        push_kv_str(mut out, "value", it.value, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}

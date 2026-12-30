@@ -1,0 +1,292 @@
+// Bounds-checked Mach-O 64 (LE/BE) and Fat/Universal binary parser (caps: []).
+// Extracts segments, sections, entropy, dylibs, rpaths, LC_MAIN entry, symbols,
+// code signature presence, encryption flags, and security mitigations.
+
+priv fn macho_cpu_name(cputype: u32) -> str {
+    match cputype {
+        0x01000007u32 => "x86_64"
+        0x0100000cu32 => "aarch64"
+        0x00000007u32 => "x86"
+        0x0000000cu32 => "arm"
+        _ => "cpu($cputype)"
+    }
+}
+
+priv fn macho_filetype_name(ft: u32) -> str {
+    match ft {
+        1u32 => "MH_OBJECT"
+        2u32 => "MH_EXECUTE"
+        6u32 => "MH_DYLIB"
+        7u32 => "MH_DYLINKER"
+        8u32 => "MH_BUNDLE"
+        _ => "MH_$ft"
+    }
+}
+
+priv fn macho_perm_str(prot: u32) -> str {
+    let r = if (prot & 1u32) != 0u32 { "r" } else { "-" }
+    let w = if (prot & 2u32) != 0u32 { "w" } else { "-" }
+    let x = if (prot & 4u32) != 0u32 { "x" } else { "-" }
+    "$r$w$x"
+}
+
+priv fn is_unsafe_macho_rpath(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    s == "." || s == "./" || s.starts_with("/tmp") || s.contains("@executable_path/..") || s.contains("@loader_path/..")
+}
+
+priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_len: u64, le: bool) -> BinaryInfo {
+    if !range_ok(b.len(), base_off, 32u64) || slice_len < 32u64 {
+        return empty_binary_info(path, b.len(), sha, "macho64", "truncated Mach-O 64 header")
+    }
+    let s_end = base_off + slice_len
+    let cputype = rd_u32(b, base_off + 4u64, le) ?? 0u32
+    let filetype = rd_u32(b, base_off + 12u64, le) ?? 0u32
+    let ncmds = (rd_u32(b, base_off + 16u64, le) ?? 0u32).to_u64()
+    let flags = rd_u32(b, base_off + 24u64, le) ?? 0u32
+
+    let info = empty_binary_info(path, b.len(), sha, "macho64", "")
+    info.bits = 64u64
+    info.endian = if le { "little" } else { "big" }
+    info.arch = macho_cpu_name(cputype)
+    info.file_type = macho_filetype_name(filetype)
+    info.entropy_milli = entropy_milli(b, base_off, slice_len)
+    info.entropy_bins = entropy_bins(b, base_off, slice_len, 64u64)
+
+    let has_pie = (flags & 0x00200000u32) != 0u32
+    let allow_stack_exec = (flags & 0x00020000u32) != 0u32
+    let no_heap_exec = (flags & 0x01000000u32) != 0u32
+    let has_rwx = allow_stack_exec
+    let is_signed = false
+    let has_canary = false
+    let text_vmaddr: u64 = 0u64
+    let entry_off: u64 = 0u64
+    let has_entry = false
+
+    let symoff: u64 = 0u64
+    let nsyms: u64 = 0u64
+    let stroff: u64 = 0u64
+    let strsize: u64 = 0u64
+
+    let cmd_lim = if ncmds < MAX_SECTIONS { ncmds } else { MAX_SECTIONS }
+    let pos = base_off + 32u64
+    for _ in 0..cmd_lim {
+        if !range_ok(s_end, pos, 8u64) { break }
+        let cmd = rd_u32(b, pos, le) ?? 0u32
+        let cmdsize = (rd_u32(b, pos + 4u64, le) ?? 0u32).to_u64()
+        if cmdsize < 8u64 || !range_ok(s_end, pos, cmdsize) { break }
+
+        if cmd == 0x19u32 && cmdsize >= 72u64 {
+            // LC_SEGMENT_64
+            let segname = rd_cstr(b, pos + 8u64, 16u64)
+            let vmaddr = rd_u64(b, pos + 24u64, le) ?? 0u64
+            let vmsize = rd_u64(b, pos + 32u64, le) ?? 0u64
+            let fileoff = rd_u64(b, pos + 40u64, le) ?? 0u64
+            let filesize = rd_u64(b, pos + 48u64, le) ?? 0u64
+            let initprot = rd_u32(b, pos + 60u64, le) ?? 0u32
+            let nsects = (rd_u32(b, pos + 64u64, le) ?? 0u32).to_u64()
+            if segname == "__TEXT" {
+                text_vmaddr = vmaddr
+                info.image_base = vmaddr
+            }
+            if (initprot & 6u32) == 6u32 {
+                has_rwx = true
+                info.warnings.push("Mach-O RWX segment: $segname")
+            }
+            if info.segments.len() < MAX_SEGMENTS {
+                info.segments.push(Segment {
+                    seg_type: segname.clone()
+                    flags: initprot
+                    perms: macho_perm_str(initprot)
+                    offset: base_off + fileoff
+                    vaddr: vmaddr
+                    filesz: filesize
+                    memsz: vmsize
+                    align: 0u64
+                })
+            }
+            let sect_lim = if nsects < 128u64 { nsects } else { 128u64 }
+            for si in 0..sect_lim {
+                let so = pos + 72u64 + si * 80u64
+                if so + 80u64 > pos + cmdsize { break }
+                let sectname = rd_cstr(b, so, 16u64)
+                let s_addr = rd_u64(b, so + 32u64, le) ?? 0u64
+                let s_size = rd_u64(b, so + 40u64, le) ?? 0u64
+                let s_off = (rd_u32(b, so + 48u64, le) ?? 0u32).to_u64()
+                let f_off = base_off + s_off
+                let ent = if s_size > 0u64 && range_ok(s_end, f_off, s_size) {
+                    let capped = if s_size > 2097152u64 { 2097152u64 } else { s_size }
+                    entropy_milli(b, f_off, capped)
+                } else {
+                    0u64
+                }
+                if info.sections.len() < MAX_SECTIONS {
+                    info.sections.push(Section {
+                        name: "$segname.$sectname"
+                        sec_type: "MACHO_SEC"
+                        flags: initprot.to_u64()
+                        perms: macho_perm_str(initprot)
+                        vaddr: s_addr
+                        offset: f_off
+                        size: s_size
+                        entsize: 0u64
+                        entropy_milli: ent
+                    })
+                }
+            }
+        } else if (cmd == 0x0cu32 || cmd == 0x0du32 || cmd == 0x80000018u32 || cmd == 0x8000001fu32) && cmdsize >= 24u64 {
+            // LC_LOAD_DYLIB / LC_ID_DYLIB / LC_LOAD_WEAK_DYLIB / LC_REEXPORT_DYLIB
+            let name_off = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()
+            if name_off < cmdsize {
+                let dlib = rd_cstr(b, pos + name_off, cmdsize - name_off)
+                if cmd == 0x0du32 {
+                    info.soname = dlib
+                } else {
+                    push_unique_capped(mut info.needed, dlib, MAX_ENTRIES)
+                }
+            }
+        } else if cmd == 0x8000001cu32 && cmdsize >= 12u64 {
+            // LC_RPATH
+            let roff = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()
+            if roff < cmdsize {
+                let rp = rd_cstr(b, pos + roff, cmdsize - roff)
+                push_unique_capped(mut info.rpaths, rp.clone(), MAX_ENTRIES)
+                if is_unsafe_macho_rpath(rp) {
+                    info.mitigations.unsafe_rpath = true
+                    info.warnings.push("unsafe Mach-O LC_RPATH: $rp")
+                }
+            }
+        } else if cmd == 0x80000028u32 && cmdsize >= 24u64 {
+            // LC_MAIN
+            entry_off = rd_u64(b, pos + 8u64, le) ?? 0u64
+            has_entry = true
+        } else if cmd == 0x02u32 && cmdsize >= 24u64 {
+            // LC_SYMTAB
+            symoff = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()
+            nsyms = (rd_u32(b, pos + 12u64, le) ?? 0u32).to_u64()
+            stroff = (rd_u32(b, pos + 16u64, le) ?? 0u32).to_u64()
+            strsize = (rd_u32(b, pos + 20u64, le) ?? 0u32).to_u64()
+        } else if cmd == 0x1du32 {
+            is_signed = true
+        } else if cmd == 0x2cu32 && cmdsize >= 20u64 {
+            // LC_ENCRYPTION_INFO_64
+            let cryptid = rd_u32(b, pos + 16u64, le) ?? 0u32
+            if cryptid != 0u32 {
+                info.warnings.push("Mach-O encrypted payload detected (cryptid=$cryptid)")
+            }
+        }
+        pos += cmdsize
+    }
+
+    if has_entry {
+        info.entry = std.u64.wrapping_add(text_vmaddr, entry_off)
+    }
+
+    // Parse nlist_64 symbols
+    if nsyms > 0u64 && strsize > 0u64 {
+        let sym_base = base_off + symoff
+        let str_base = base_off + stroff
+        if range_ok(s_end, str_base, strsize) {
+            let sip_key = derive_sip_key_bytes("bloodray.macho.syms", b)
+            let seen_imp: std.SecureMap<str, bool> = std.SecureMap.with_key(sip_key)
+            let seen_exp: std.SecureMap<str, bool> = std.SecureMap.with_key(sip_key)
+            let slim = if nsyms < MAX_SYMBOLS { nsyms } else { MAX_SYMBOLS }
+            for i in 0..slim {
+                let no = sym_base + i * 16u64
+                if !range_ok(s_end, no, 16u64) { break }
+                let strx = (rd_u32(b, no, le) ?? 0u32).to_u64()
+                let n_type = b[no + 4u64]
+                let n_value = rd_u64(b, no + 8u64, le) ?? 0u64
+                if strx == 0u64 || strx >= strsize { continue }
+                let nm = rd_cstr(b, str_base + strx, strsize - strx)
+                if nm.len() == 0u64 { continue }
+                if nm == "___stack_chk_fail" || nm == "___stack_chk_guard" {
+                    has_canary = true
+                }
+                let is_ext = (n_type & 0x01u8) != 0u8
+                let is_und = (n_type & 0x0eu8) == 0u8
+                let is_imp = is_ext && is_und
+                let is_exp = is_ext && !is_und
+                if is_imp && !seen_imp.contains_str(nm) {
+                    seen_imp.insert(nm.clone(), true)
+                    if info.imports.len() < MAX_ENTRIES { info.imports.push(nm.clone()) }
+                } else if is_exp && !seen_exp.contains_str(nm) {
+                    seen_exp.insert(nm.clone(), true)
+                    if info.exports.len() < MAX_ENTRIES { info.exports.push(nm.clone()) }
+                }
+                if info.symbols.len() < MAX_SYMBOLS {
+                    info.symbols.push(Symbol {
+                        name: nm, vaddr: n_value, size: 0u64,
+                        bind: if is_ext { "GLOBAL" } else { "LOCAL" },
+                        sym_type: if is_und { "UND" } else { "DEF" },
+                        section: if is_und { "UND" } else { "DEF" },
+                        is_import: is_imp, is_export: is_exp, is_dynamic: is_ext
+                    })
+                }
+            }
+        }
+    }
+
+    info.mitigations.pie = has_pie
+    info.mitigations.nx = !allow_stack_exec && (no_heap_exec || info.arch == "aarch64")
+    info.mitigations.relro = if is_signed { "full" } else { "partial" }
+    info.mitigations.bind_now = is_signed
+    info.mitigations.canary = has_canary
+    info.mitigations.fortify = is_signed
+    info.mitigations.rwx_segments = has_rwx
+    info.mitigations.stripped = nsyms == 0u64
+    if is_signed {
+        info.mitigations.notes.push("LC_CODE_SIGNATURE present (signature not verified offline)")
+    } else {
+        info.warnings.push("Mach-O missing LC_CODE_SIGNATURE")
+    }
+    compute_mitigation_score(mut info.mitigations, filetype == 2u32 || filetype == 6u32)
+    info
+}
+
+pub fn parse_macho(b: [u8], path: str, sha: str) -> BinaryInfo {
+    if b.len() < 8u64 {
+        return empty_binary_info(path, b.len(), sha, "macho", "truncated Mach-O header")
+    }
+    let m_be = rd_u32_be(b, 0u64) ?? 0u32
+    if m_be == 0xcffaedfeu32 {
+        return parse_macho64_slice(b, path, sha, 0u64, b.len(), true)
+    }
+    if m_be == 0xfeedfacfu32 {
+        return parse_macho64_slice(b, path, sha, 0u64, b.len(), false)
+    }
+    if m_be == 0xcafebabeu32 {
+        // Fat / Universal binary header (big-endian)
+        let nfat = (rd_u32_be(b, 4u64) ?? 0u32).to_u64()
+        if nfat == 0u64 || nfat > 32u64 {
+            return empty_binary_info(path, b.len(), sha, "macho-fat", "invalid Fat binary slice count")
+        }
+        let best_off: u64 = 0u64
+        let best_sz: u64 = 0u64
+        let found = false
+        for i in 0..nfat {
+            let ao = 8u64 + i * 20u64
+            if !range_ok(b.len(), ao, 20u64) { break }
+            let off = (rd_u32_be(b, ao + 8u64) ?? 0u32).to_u64()
+            let sz = (rd_u32_be(b, ao + 12u64) ?? 0u32).to_u64()
+            if range_ok(b.len(), off, sz) && sz >= 32u64 {
+                let sm = rd_u32_be(b, off) ?? 0u32
+                if sm == 0xcffaedfeu32 || sm == 0xfeedfacfu32 {
+                    best_off = off
+                    best_sz = sz
+                    found = true
+                    break
+                }
+            }
+        }
+        if found {
+            let sm = rd_u32_be(b, best_off) ?? 0u32
+            let info = parse_macho64_slice(b, path, sha, best_off, best_sz, sm == 0xcffaedfeu32)
+            info.format = "macho64-fat"
+            info.warnings.push("Fat/Universal binary ($nfat slices); inspected first 64-bit slice")
+            return info
+        }
+        return empty_binary_info(path, b.len(), sha, "macho-fat", "no valid 64-bit slice in Fat binary")
+    }
+    empty_binary_info(path, b.len(), sha, "macho", "unrecognized Mach-O magic")
+}
