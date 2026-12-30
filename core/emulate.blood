@@ -220,7 +220,7 @@ priv fn emu_split_ops3(ops: str) -> (str, str, str) {
     (p1.0, p2.0, p2.1)
 }
 
-priv fn emu_parse_signed_num(raw: str) -> Option<u64> {
+pub fn emu_parse_signed_num(raw: str) -> Option<u64> {
     let s = raw.trim()
     if s.len() == 0u64 { return .None }
     if s.starts_with("-") {
@@ -295,7 +295,7 @@ priv fn emu_parse_mem(op: str, st: EmuState, rip_next: u64) -> MemRef {
     MemRef { ok: true, addr: addr, width: width }
 }
 
-priv fn emu_split_ops(ops: str) -> (str, str) {
+pub fn emu_split_ops(ops: str) -> (str, str) {
     try {
         let idx = ops.find(",")?
         (ops[0..idx].trim().clone(), ops[idx + 1u64..ops.len()].trim().clone())
@@ -424,7 +424,7 @@ priv fn emu_alu_op(mut st: EmuState, mn: str, a: u64, b: u64, width: u64) -> (bo
     }
 }
 
-priv fn emu_harvest_region(buf: [u8], dirty: [bool], base: u64, source: str, mut out: Vec<RecoveredStr>) {
+pub fn emu_harvest_region(buf: [u8], dirty: [bool], base: u64, source: str, mut out: Vec<RecoveredStr>) {
     let i: u64 = 0u64
     let n = buf.len()
     while (i < n && out.len() < 64u64) {
@@ -757,7 +757,10 @@ pub fn emulate_x86_64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_init
     }
 }
 
-priv fn emu_reg_names() -> Vec<str> {
+priv fn emu_reg_names_for(arch: str) -> Vec<str> {
+    if arch == "aarch64" {
+        return ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x19", "x20", "lr", "sp"]
+    }
     ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
 }
 
@@ -773,7 +776,7 @@ pub fn emit_emulate_json(r: EmuReport) -> str {
     push_kv_str(mut out, "stop_reason", r.stop_reason, true)
     push_kv_key(mut out, "registers", true)
     out.push_byte(123u8)
-    let rns = emu_reg_names()
+    let rns = emu_reg_names_for(r.arch)
     for i in 0..rns.len() {
         let v = if i < r.regs.len() { r.regs[i] } else { 0u64 }
         push_kv_str(mut out, rns[i], hex_u64(v), i > 0u64)
@@ -804,11 +807,12 @@ pub fn emit_emulate_text(r: EmuReport) -> str {
     for rs in r.recovered {
         out.push_str("  [${rs.source}] ${hex_u64(rs.addr)}: \"${rs.value}\"\n")
     }
-    let rns = emu_reg_names()
+    let rns = emu_reg_names_for(r.arch)
     out.push_str("registers:\n  ")
     for i in 0..8 {
         if i > 0u64 { out.push_str(" ") }
-        out.push_str("${rns[i]}=${hex_u64(r.regs[i])}")
+        let v = if i < r.regs.len() { r.regs[i] } else { 0u64 }
+        out.push_str("${rns[i]}=${hex_u64(v)}")
     }
     out.push_str("\n")
     std.text.from_utf8_lossy(out.view_of())

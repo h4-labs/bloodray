@@ -31,7 +31,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray decompile <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray capa <file> [--format json|text]\n")
-    write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw] [--format json|text]\n")
+    write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw --arch x86_64|aarch64] [--format json|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
     write_stdout("  bloodray scan <file> (--pattern \"4d 5a ?? ??\" | --rules <rules.yara>) [--count N]\n")
     write_stdout("  bloodray demangle <symbol>\n")
@@ -291,7 +291,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         let out = if func_name.len() > 0u64 {
             bray_emulate_func(data.view_of(), file_path, func_name, steps_arg, fmt == "json")
         } else {
-            bray_emulate_sec(data.view_of(), file_path, sec_arg, steps_arg, fmt == "json")
+            bray_emulate_sec_arch(data.view_of(), file_path, sec_arg, steps_arg, fmt == "json", arch_override)
         }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
