@@ -1,0 +1,201 @@
+// Binary security auditor and OASIS SARIF 2.1.0 emitter (caps: []).
+// Evaluates 18 deterministic hardening, memory-safety, import, entropy,
+// signature, and sandbox-authority rules across ELF, PE, Mach-O, and WASM.
+
+pub struct AuditFinding {
+    pub rule_id: str
+    pub level: str
+    pub title: str
+    pub message: str
+    pub location: str
+}
+
+priv fn is_dangerous_import(sym: str) -> bool {
+    let s = if sym.starts_with("_") && sym.len() > 1u64 { sym[1..sym.len()].clone() } else { sym.clone() }
+    // Strip PE "DLL!" prefix if present
+    let base = try {
+        let idx = s.find("!")?
+        if idx + 1u64 < s.len() { s[idx + 1u64..s.len()].clone() } else { s }
+    } catch {
+        std.NotFound { .. } => s
+    }
+    base == "system" || base == "popen" || base == "execve" || base == "execl" || base == "execvp"
+        || base == "gets" || base == "strcpy" || base == "strcat" || base == "sprintf" || base == "vsprintf"
+        || base == "mktemp" || base == "tmpnam" || base == "dlopen" || base == "WinExec"
+        || base == "ShellExecuteA" || base == "ShellExecuteW" || base == "VirtualAlloc"
+        || base == "VirtualProtect" || base == "CreateRemoteThread" || base == "LoadLibraryA"
+}
+
+priv fn add_finding(mut out: Vec<AuditFinding>, move f: AuditFinding) {
+    out.push(f)
+}
+
+pub fn audit_binary(info: BinaryInfo, sigs: [SigMatch]) -> Vec<AuditFinding> {
+    let findings: Vec<AuditFinding> = []
+    let loc = info.path.clone()
+    let m = info.mitigations
+
+    if m.rwx_segments {
+        add_finding(mut findings, AuditFinding { rule_id: "BRAY001", level: "error", title: "RWX memory segment", message: "Writable and executable segment/section weakens W^X memory protection.", location: loc.clone() })
+    }
+    if info.format != "wasm32" && !m.pie {
+        add_finding(mut findings, AuditFinding { rule_id: "BRAY002", level: "error", title: "Missing PIE/ASLR", message: "Executable lacks PIE or DYNAMIC_BASE randomization support.", location: loc.clone() })
+    }
+    if info.format != "wasm32" && !m.nx {
+        add_finding(mut findings, AuditFinding { rule_id: "BRAY003", level: "error", title: "NX/DEP disabled", message: "Non-executable stack/heap protection is disabled or indeterminate.", location: loc.clone() })
+    }
+    if info.format == "elf64" || info.format == "elf32" {
+        if m.relro == "none" {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY004", level: "warning", title: "Missing RELRO", message: "GOT relocation hardening (PT_GNU_RELRO) is absent.", location: loc.clone() })
+        } else if m.relro == "partial" {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY005", level: "note", title: "Partial RELRO", message: "Binary lacks BIND_NOW; GOT remains writable after startup.", location: loc.clone() })
+        }
+        if !m.canary {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY006", level: "warning", title: "No stack canary observed", message: "No __stack_chk_fail/__stack_chk_guard symbol found in symbol tables.", location: loc.clone() })
+        }
+        if !m.fortify {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY007", level: "note", title: "No FORTIFY_SOURCE symbols", message: "No *_chk bounds-checked libc symbols were observed.", location: loc.clone() })
+        }
+        if !m.cet_ibt && !m.cet_shstk {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY015", level: "note", title: "Hardware CFI metadata absent", message: "No .gnu.property CET (IBT/SHSTK) or AArch64 BTI/PAC feature flags found.", location: loc.clone() })
+        }
+    }
+    if m.unsafe_rpath {
+        add_finding(mut findings, AuditFinding { rule_id: "BRAY008", level: "error", title: "Unsafe RPATH/RUNPATH", message: "Relative or world-writable loader search path enables library hijacking.", location: loc.clone() })
+    }
+    let flagged_imp: u64 = 0u64
+    for imp in info.imports {
+        if is_dangerous_import(imp) && flagged_imp < 16u64 {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY009", level: "warning", title: "Risky native import", message: "Imports '$imp' (memory-safety, dynamic loader, or command execution surface).", location: loc.clone() })
+            flagged_imp += 1u64
+        }
+    }
+    for sec in info.sections {
+        if sec.size >= 512u64 && sec.entropy_milli >= 7200u64 {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY010", level: "warning", title: "High section entropy", message: "Section '${sec.name}' entropy is ${format_entropy_milli(sec.entropy_milli)} bits/byte (possible packing/compression).", location: loc.clone() })
+        }
+    }
+    for sig in sigs {
+        if sig.category == "packer" {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY011", level: "warning", title: "Packer marker detected", message: "${sig.name} matched at ${hex_u64(sig.offset)}.", location: loc.clone() })
+        } else if sig.category == "crypto" {
+            if sig.name.contains("OpenSSL") || sig.name.contains("SHA-1/MD5") {
+                add_finding(mut findings, AuditFinding { rule_id: "BRAY018", level: "note", title: "Legacy/TLS crypto marker", message: "${sig.name} matched at ${hex_u64(sig.offset)} (${sig.detail}).", location: loc.clone() })
+            } else {
+                add_finding(mut findings, AuditFinding { rule_id: "BRAY012", level: "note", title: "Cryptographic constant", message: "${sig.name} matched at ${hex_u64(sig.offset)}.", location: loc.clone() })
+            }
+        }
+    }
+    for w in info.warnings {
+        if w.contains("overlay") || w.contains("cryptid") {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY013", level: "warning", title: "Suspicious payload structure", message: w.clone(), location: loc.clone() })
+        }
+        if w.contains("missing LC_CODE_SIGNATURE") {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY014", level: "note", title: "Unsigned Mach-O", message: w.clone(), location: loc.clone() })
+        }
+    }
+    if info.format == "wasm32" && info.imports.len() > 0u64 {
+        add_finding(mut findings, AuditFinding { rule_id: "BRAY016", level: "warning", title: "Non-freestanding WASM module", message: "WebAssembly module imports ${info.imports.len()} host symbols.", location: loc.clone() })
+    }
+    if info.format != "wasm32" && m.stripped {
+        add_finding(mut findings, AuditFinding { rule_id: "BRAY017", level: "note", title: "Stripped binary", message: "Local symbol table (.symtab) is absent.", location: loc.clone() })
+    }
+    findings
+}
+
+priv fn push_sarif_rule(mut out: std.bytes.Bytes, id: str, name: str, desc: str, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    out.push_byte(123u8)
+    push_kv_str(mut out, "id", id, false)
+    push_kv_key(mut out, "shortDescription", true)
+    out.push_byte(123u8)
+    push_kv_str(mut out, "text", name, false)
+    out.push_byte(125u8)
+    push_kv_key(mut out, "fullDescription", true)
+    out.push_byte(123u8)
+    push_kv_str(mut out, "text", desc, false)
+    out.push_byte(125u8)
+    out.push_byte(125u8)
+}
+
+pub fn emit_sarif_json(info: BinaryInfo, findings: [AuditFinding]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "$$schema", "https://json.schemastore.org/sarif-2.1.0.json", false)
+    push_kv_str(mut out, "version", "2.1.0", true)
+    push_kv_key(mut out, "runs", true)
+    out.push_byte(91u8)
+    out.push_byte(123u8)
+    push_kv_key(mut out, "tool", false)
+    out.push_byte(123u8)
+    push_kv_key(mut out, "driver", false)
+    out.push_byte(123u8)
+    push_kv_str(mut out, "name", "bloodray", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "informationUri", "https://github.com/h4-labs/bloodray", true)
+    push_kv_key(mut out, "rules", true)
+    out.push_byte(91u8)
+    push_sarif_rule(mut out, "BRAY001", "RWX segment", "Writable and executable memory mapping detected.", false)
+    push_sarif_rule(mut out, "BRAY002", "Missing PIE/ASLR", "Executable lacks PIE or DYNAMIC_BASE randomization.", true)
+    push_sarif_rule(mut out, "BRAY003", "NX/DEP disabled", "Non-executable stack/heap protection disabled or absent.", true)
+    push_sarif_rule(mut out, "BRAY004", "Missing RELRO", "PT_GNU_RELRO segment absent.", true)
+    push_sarif_rule(mut out, "BRAY005", "Partial RELRO", "PT_GNU_RELRO present without BIND_NOW.", true)
+    push_sarif_rule(mut out, "BRAY006", "No stack canary", "Stack canary symbol not observed.", true)
+    push_sarif_rule(mut out, "BRAY007", "No FORTIFY_SOURCE", "Bounds-checked *_chk symbols not observed.", true)
+    push_sarif_rule(mut out, "BRAY008", "Unsafe RPATH/RUNPATH", "Library search path enables hijacking.", true)
+    push_sarif_rule(mut out, "BRAY009", "Risky native import", "Imported API carries exec, loader, or memory-safety risk.", true)
+    push_sarif_rule(mut out, "BRAY010", "High section entropy", "Section entropy >= 7.200 bits/byte.", true)
+    push_sarif_rule(mut out, "BRAY011", "Packer marker", "Executable packer signature detected.", true)
+    push_sarif_rule(mut out, "BRAY012", "Cryptographic constant", "Standard cryptographic lookup table or sigma detected.", true)
+    push_sarif_rule(mut out, "BRAY013", "Suspicious payload", "Trailing PE overlay or encrypted Mach-O segment detected.", true)
+    push_sarif_rule(mut out, "BRAY014", "Unsigned Mach-O", "Missing LC_CODE_SIGNATURE load command.", true)
+    push_sarif_rule(mut out, "BRAY015", "Hardware CFI absent", "No CET IBT/SHSTK or ARM64 BTI/PAC note found.", true)
+    push_sarif_rule(mut out, "BRAY016", "Non-freestanding WASM", "WebAssembly module imports host functions.", true)
+    push_sarif_rule(mut out, "BRAY017", "Stripped binary", "Local symbol table absent.", true)
+    push_sarif_rule(mut out, "BRAY018", "Legacy/TLS crypto marker", "OpenSSL or SHA-1/MD5 constant marker detected.", true)
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    out.push_byte(125u8)
+
+    push_kv_key(mut out, "results", true)
+    out.push_byte(91u8)
+    for i in 0..findings.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let f = findings[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "ruleId", f.rule_id, false)
+        push_kv_str(mut out, "level", f.level, true)
+        push_kv_key(mut out, "message", true)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "text", f.message, false)
+        out.push_byte(125u8)
+        push_kv_key(mut out, "locations", true)
+        out.push_byte(91u8)
+        out.push_byte(123u8)
+        push_kv_key(mut out, "physicalLocation", false)
+        out.push_byte(123u8)
+        push_kv_key(mut out, "artifactLocation", false)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "uri", f.location, false)
+        out.push_byte(125u8)
+        out.push_byte(125u8)
+        out.push_byte(125u8)
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "properties", true)
+    out.push_byte(123u8)
+    push_kv_str(mut out, "bloodray:format", info.format, false)
+    push_kv_str(mut out, "bloodray:arch", info.arch, true)
+    push_kv_str(mut out, "bloodray:sha256", info.sha256, true)
+    push_kv_str(mut out, "bloodray:grade", info.mitigations.grade, true)
+    push_kv_u64(mut out, "bloodray:score", info.mitigations.score, true)
+    out.push_byte(125u8)
+
+    out.push_byte(125u8)
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+- Added `core/ir.blood`: typed Micro-IR lifter and readable C-like pseudocode emitter across x86-64, AArch64, and RISC-V RV64IM+C with comparison-to-branch recovery, zero-idiom propagation (`xor reg, reg -> reg = 0`), and `.rodata` string hints.
+- Added `core/audit.blood`: 18-rule binary security auditor (`BRAY001`–`BRAY018`) emitting OASIS SARIF 2.1.0 JSON for GitHub Code Scanning.
+- Added `ir` / `decompile` and `audit` CLI subcommands, promoted WASM `bray_audit` to full SARIF 2.1.0, and added `bray_ir`.
+
 ## 0.4.0
 - Added `core/aarch64.blood`: AArch64 fixed-32-bit decoder (branches, `bti`/`paciasp`/`autiasp`/`pacibsp`/`autibsp`, `svc`/`brk`/`hlt`, `adr`/`adrp` PC-rel targets, `movz`/`movk`/`movn`, ALU/logic/bitfield, `csel`/`csinc`, `madd`/`mul`, `ldp`/`stp`, `ldr`/`str`/literal) verified with unit and 100-seed property tests.
 - Added `core/riscv64.blood`: RISC-V RV64IM + C (16-bit compressed) decoder (`c.nop`, `c.addi`, `c.addi4spn`, `c.addi16sp`, `c.li`, `c.lui`, `c.lw/ld/sw/sd`, `c.j`, `c.beqz/bnez`, `c.jr`/`ret`, `c.jalr`, `c.mv`, `c.add`, plus 32-bit RV64I & M-extension `mul`/`div`/`rem`, `auipc`, `jal`/`jalr`, `ecall`/`ebreak`).
