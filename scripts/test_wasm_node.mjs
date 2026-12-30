@@ -363,7 +363,7 @@ if (ddosJson.schema !== "bloodray-dossier-diff/v1" || ddosJson.identical !== fal
 }
 
 const taintWasm = JSON.parse(callBuf("bray_taint", raw, "bloodray.wasm", "code", 64));
-if (taintWasm.schema !== "bloodray-taint/v1" || !Array.isArray(taintWasm.findings)) {
+if (taintWasm.schema !== "bloodray-taint/v1" || !Array.isArray(taintWasm.findings) || !Array.isArray(taintWasm.summaries)) {
   throw new Error(`unexpected bray_taint output: ${JSON.stringify(taintWasm)}`);
 }
 

@@ -209,7 +209,7 @@ priv fn collect_taint_for_dossier(b: [u8], info: BinaryInfo, path: str) -> Vec<T
     let res = decode_code_insns(b, path, "", 1024u64)
     if res.3.len() > 0u64 || res.1.len() == 0u64 { return [] }
     let stmts = lift_to_ir(b, res.0, res.1.view_of())
-    analyze_taint_ir(res.0.arch, res.2, stmts.view_of(), b)
+    analyze_taint_interproc(b, res.0, res.2, stmts.view_of()).0
 }
 
 pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
