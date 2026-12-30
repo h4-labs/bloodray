@@ -983,6 +983,18 @@
           setTimeout(() => { copyMm.textContent = "Copy Mermaid"; }, 1200);
         },
       });
+      let cfgSvgRef = null;
+      const exportSvg = el("button", {
+        class: "btn",
+        text: "Export SVG",
+        onclick: () => {
+          if (!cfgSvgRef) return;
+          const xml = new XMLSerializer().serializeToString(cfgSvgRef);
+          const blob = new Blob([xml], { type: "image/svg+xml" });
+          const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "bloodray"}-cfg.svg` });
+          a.click();
+        },
+      });
       const hdr = el("div", { style: "display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap" }, [
         el("span", { class: "badge info", text: `Blocks: ${cfg.block_count}` }),
         el("span", { class: "badge info", text: `Edges: ${cfg.edge_count}` }),
@@ -990,6 +1002,7 @@
         el("span", { class: "badge", text: `McCabe CC: ${cfg.cyclomatic_complexity}` }),
         layoutBtn,
         copyMm,
+        exportSvg,
       ]);
       root.appendChild(hdr);
 
@@ -1009,6 +1022,7 @@
       root.appendChild(box);
       const { ns, g } = makeInteractiveSvg(box, 1000, 600, () => ({ zoom: cfgZoom, tx: cfgTx, ty: cfgTy }), (z, tx, ty) => { cfgZoom = z; cfgTx = tx; cfgTy = ty; });
       const svgEl = box.querySelector("svg");
+      cfgSvgRef = svgEl;
       addArrowDefs(svgEl, ns, "arrFwd", "#6e86a8");
       addArrowDefs(svgEl, ns, "arrTrue", "#3fb950");
       addArrowDefs(svgEl, ns, "arrFalse", "#f85149");
@@ -1107,11 +1121,24 @@
 
     function renderCallGraph(root) {
       const cg = ensureCg();
+      let cgSvgRef = null;
+      const exportCgSvg = el("button", {
+        class: "btn",
+        text: "Export SVG",
+        onclick: () => {
+          if (!cgSvgRef) return;
+          const xml = new XMLSerializer().serializeToString(cgSvgRef);
+          const blob = new Blob([xml], { type: "image/svg+xml" });
+          const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "bloodray"}-callgraph.svg` });
+          a.click();
+        },
+      });
       root.appendChild(el("div", { style: "display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap" }, [
         el("span", { class: "badge info", text: `Nodes: ${cg.node_count}` }),
         el("span", { class: "badge info", text: `Edges: ${cg.edge_count}` }),
         el("span", { class: "badge", text: `SCCs: ${cg.scc_count}` }),
         el("span", { class: `badge ${cg.has_cycles ? "warn" : "ok"}`, text: cg.has_cycles ? "Recursion/Cycles: YES" : "Acyclic DAG" }),
+        exportCgSvg,
       ]));
       const nodes = (cg.nodes || []).slice(0, 80);
       const { pos } = computeLayeredLayout(nodes, cg.edges || [], "id", "caller", "callee", 178, 42, 26, 40);
@@ -1119,6 +1146,7 @@
       root.appendChild(box);
       const { ns, g } = makeInteractiveSvg(box, 1000, 400, () => ({ zoom: cgZoom, tx: cgTx, ty: cgTy }), (z, tx, ty) => { cgZoom = z; cgTx = tx; cgTy = ty; });
       const cgSvg = box.querySelector("svg");
+      cgSvgRef = cgSvg;
       addArrowDefs(cgSvg, ns, "cgArr", "#6e86a8");
       addArrowDefs(cgSvg, ns, "cgRec", "#f85149");
       for (const e of (cg.edges || [])) {
@@ -1167,12 +1195,24 @@
       ]));
     }
 
+    function jumpToDisasmAddr(addr) {
+      selectedFunc = "";
+      selectedFuncLabel = "";
+      activeTab = "disasm";
+      renderActive();
+      requestAnimationFrame(() => {
+        const row = document.getElementById("insn-" + addr);
+        if (row) { row.scrollIntoView({ block: "center" }); row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), 1200); }
+      });
+    }
+
     function renderXrefs(root) {
       const xr = ensureXrefs();
       const q = getQ();
       const rows = (xr.xrefs || []).filter((x) => !q || (`${x.from} ${x.to} ${x.kind} ${x.symbol} ${x.preview}`.toLowerCase().includes(q)))
         .map((x) => el("tr", null, [
-          el("td", { text: x.from }), el("td", { text: x.to }),
+          el("td", null, [el("span", { class: "tgt-link", text: x.from, onclick: () => jumpToDisasmAddr(x.from) })]),
+          el("td", null, [el("span", { class: "tgt-link", text: x.to, onclick: () => jumpToDisasmAddr(x.to) })]),
           el("td", { class: `mnem ${x.kind}`, text: x.kind }),
           el("td", { text: x.symbol || "—" }),
           el("td", { class: "cmt", text: x.preview || "" }),

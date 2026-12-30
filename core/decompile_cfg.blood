@@ -316,10 +316,113 @@ priv fn decomp_has_real_code(stmts: [IrStmt], bb_stmts: [u64]) -> bool {
     false
 }
 
+priv fn decomp_is_word(c: u8) -> bool {
+    (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 95u8
+}
+
+priv fn decomp_abi_bit(arch: str, tok: str) -> u8 {
+    if arch == "x86_64" {
+        match tok {
+            "rdi" => 1u8, "edi" => 1u8, "di" => 1u8, "dil" => 1u8,
+            "rsi" => 2u8, "esi" => 2u8, "si" => 2u8, "sil" => 2u8,
+            "rdx" => 4u8, "edx" => 4u8, "dx" => 4u8, "dl" => 4u8,
+            "rcx" => 8u8, "ecx" => 8u8, "cx" => 8u8, "cl" => 8u8,
+            "r8" => 16u8, "r8d" => 16u8, "r8w" => 16u8, "r8b" => 16u8,
+            "r9" => 32u8, "r9d" => 32u8, "r9w" => 32u8, "r9b" => 32u8,
+            _ => 0u8
+        }
+    } else if arch == "aarch64" || arch == "arm64" {
+        match tok {
+            "x0" => 1u8, "w0" => 1u8, "x1" => 2u8, "w1" => 2u8,
+            "x2" => 4u8, "w2" => 4u8, "x3" => 8u8, "w3" => 8u8,
+            "x4" => 16u8, "w4" => 16u8, "x5" => 32u8, "w5" => 32u8,
+            "x6" => 64u8, "w6" => 64u8, "x7" => 128u8, "w7" => 128u8,
+            _ => 0u8
+        }
+    } else if arch == "riscv" || arch == "riscv64" {
+        match tok {
+            "a0" => 1u8, "a1" => 2u8, "a2" => 4u8, "a3" => 8u8,
+            "a4" => 16u8, "a5" => 32u8, "a6" => 64u8, "a7" => 128u8,
+            _ => 0u8
+        }
+    } else {
+        0u8
+    }
+}
+
+priv fn decomp_scan_abi_bits(arch: str, s: str) -> u8 {
+    let mask: u8 = 0u8
+    let i: u64 = 0u64
+    let n = s.len()
+    while (i < n) {
+        if !decomp_is_word(s.byte(i)) { i += 1u64; continue }
+        let start = i
+        while (i < n && decomp_is_word(s.byte(i))) { i += 1u64 }
+        if i - start <= 4u64 {
+            let tok = s[start..i].clone()
+            mask = mask | decomp_abi_bit(arch, tok)
+        }
+    }
+    mask
+}
+
+pub fn infer_abi_params(arch: str, stmts: [IrStmt]) -> str {
+    if arch == "wasm32" || arch == "wasm" { return "" }
+    let defined: u8 = 0u8
+    let live_in: u8 = 0u8
+    let lim = if stmts.len() < 96u64 { stmts.len() } else { 96u64 }
+    for i in 0..lim {
+        let st = stmts[i]
+        if st.op == "call" || st.op == "icall" || st.op == "ret" || st.op == "trap" || st.op == "syscall" {
+            break
+        }
+        if st.op == "assign" || st.op == "addr" {
+            let uses = decomp_scan_abi_bits(arch, st.src)
+            live_in = live_in | (uses & (defined ^ 0xffu8))
+            defined = defined | decomp_abi_bit(arch, st.dst.trim())
+        } else if st.op == "alu" {
+            let uses = decomp_scan_abi_bits(arch, st.src) | decomp_abi_bit(arch, st.dst.trim())
+            live_in = live_in | (uses & (defined ^ 0xffu8))
+            defined = defined | decomp_abi_bit(arch, st.dst.trim())
+        } else if st.op == "pop" {
+            defined = defined | decomp_abi_bit(arch, st.dst.trim())
+        } else if st.op == "push" {
+            let uses = decomp_scan_abi_bits(arch, st.dst)
+            live_in = live_in | (uses & (defined ^ 0xffu8))
+        } else if st.op == "cmp" {
+            let uses = decomp_scan_abi_bits(arch, st.dst) | decomp_scan_abi_bits(arch, st.src)
+            live_in = live_in | (uses & (defined ^ 0xffu8))
+        } else if st.op == "asm" {
+            let uses = decomp_scan_abi_bits(arch, st.src)
+            live_in = live_in | (uses & (defined ^ 0xffu8))
+        }
+    }
+    if live_in == 0u8 { return "" }
+    let names: [str] = if arch == "aarch64" || arch == "arm64" {
+        ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
+    } else if arch == "riscv" || arch == "riscv64" {
+        ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    } else {
+        ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+    }
+    let out = std.bytes.Bytes.new()
+    let first = true
+    for idx in 0..names.len() {
+        let bit = (1u8 << idx.to_u8())
+        if (live_in & bit) != 0u8 {
+            if !first { out.push_str(", ") }
+            out.push_str(names[idx])
+            first = false
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 pub fn decompile_structured_text(b: [u8], info: BinaryInfo, section_name: str, insns: [Insn]) -> str {
     let cfg = build_flow_graph(section_name, insns, b)
     let stmts = lift_to_ir(b, info, insns)
     let sv = stmts.view_of()
+    let abi_params = infer_abi_params(info.arch, sv)
     let nbb = cfg.blocks.len()
     let bb_map: Vec<Vec<u64>> = []
     for _ in 0..nbb { bb_map.push([]) }
@@ -334,7 +437,7 @@ pub fn decompile_structured_text(b: [u8], info: BinaryInfo, section_name: str, i
 
     let out = std.bytes.Bytes.new()
     out.push_str("// bloodray $VERSION structured decompiler — ${info.path} (${info.arch}, $section_name)\n")
-    out.push_str("fn $section_name() {\n")
+    out.push_str("fn $section_name($abi_params) {\n")
     if nbb > 0u64 {
         decomp_emit_seq(mut out, cfg, sv, bb_map.view_of(), mut emitted, 0u64, .None, 1u64, 512u64)
         let skipped_data: u64 = 0u64
