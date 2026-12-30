@@ -79,14 +79,27 @@ pub fn build_callgraph(info: BinaryInfo, insns: [Insn], seed_bytes: [u8]) -> Cal
             }
         }
     }
+    add_got_relocs_to_sym_map(info, mut name_map)
     for ins in insns {
-        if ins.kind == .Call && fn_addrs.len() < MAX_CG_NODES {
+        if fn_addrs.len() >= MAX_CG_NODES { break }
+        if ins.kind == .Call {
             match ins.target {
                 .Some(t) => {
                     let k = hex_u64(t)
                     if !seen_fn.contains_str(k) {
                         seen_fn.insert(k, true)
                         fn_addrs.push(t)
+                    }
+                }
+                .None => {}
+            }
+        } else if ins.kind == .IndirectCall {
+            match ins.rip_target {
+                .Some(rt) => {
+                    let k = hex_u64(rt)
+                    if name_map.contains_str(k) && !seen_fn.contains_str(k) {
+                        seen_fn.insert(k, true)
+                        fn_addrs.push(rt)
                     }
                 }
                 .None => {}
@@ -110,8 +123,18 @@ pub fn build_callgraph(info: BinaryInfo, insns: [Insn], seed_bytes: [u8]) -> Cal
 
     let edges: Vec<CgEdge> = []
     for ins in insns {
-        if ins.kind != .Call || edges.len() >= MAX_CG_EDGES { continue }
-        match (ins.target, find_owner_func(fn_addrs.view_of(), ins.addr)) {
+        if edges.len() >= MAX_CG_EDGES { break }
+        let tgt_opt: Option<u64> = if ins.kind == .Call {
+            ins.target
+        } else if ins.kind == .IndirectCall {
+            match ins.rip_target {
+                .Some(rt) => if name_map.contains_str(hex_u64(rt)) { .Some(rt) } else { .None }
+                .None => .None
+            }
+        } else {
+            .None
+        }
+        match (tgt_opt, find_owner_func(fn_addrs.view_of(), ins.addr)) {
             (.Some(tgt), .Some(caller)) => {
                 match find_owner_func(fn_addrs.view_of(), tgt) {
                     .Some(callee) => {

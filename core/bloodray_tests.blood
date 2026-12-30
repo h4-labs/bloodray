@@ -2342,3 +2342,28 @@ test "property: pe pdata parser survives arbitrary bytes" (seed: u64, mut random
     let _ = pe_parse_pdata_funcs(raw.view_of(), 0x2000u64, raw.len() - off, 0u64, mut info)
     assert info.symbols.len() <= MAX_SYMBOLS
 }
+
+test "callgraph resolves PE32+ IAT and ELF -fno-plt GOT indirect call edges" {
+    let pe = empty_binary_info("app.exe", 0u64, "", "pe32+", "")
+    pe.symbols.push(Symbol { name: "sub_0x140001000", vaddr: 0x140001000u64, size: 32u64, bind: "PDATA", sym_type: "FUNC", section: ".pdata", is_import: false, is_export: false, is_dynamic: false })
+    pe.relocs.push(Reloc { offset: 0x140003000u64, r_type: 9001u32, sym_name: "KERNEL32.dll!WinExec", addend: 0i64, section: ".iat" })
+    let pe_insns: Vec<Insn> = [
+        Insn { addr: 0x140001008u64, bytes_len: 6u64, raw_hex: "", mnemonic: "call", operands: "qword ptr [rip+0x1ff2]", kind: .IndirectCall, target: .None, rip_target: .Some(0x140003000u64), comment: "", valid: true },
+        Insn { addr: 0x14000100eu64, bytes_len: 2u64, raw_hex: "", mnemonic: "call", operands: "rax", kind: .IndirectCall, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x140001010u64, bytes_len: 6u64, raw_hex: "", mnemonic: "call", operands: "qword ptr [rip+0x2ff0]", kind: .IndirectCall, target: .None, rip_target: .Some(0x140004000u64), comment: "", valid: true },
+    ]
+    let cg_pe = build_callgraph(pe, pe_insns.view_of(), [])
+    assert cg_pe.nodes.len() == 2u64 && cg_pe.edges.len() == 1u64
+    assert cg_pe.nodes[0].name == "sub_0x140001000" && cg_pe.nodes[0].out_degree == 1u64
+    assert cg_pe.nodes[1].name == "KERNEL32.dll!WinExec" && cg_pe.nodes[1].in_degree == 1u64
+
+    let elf = empty_binary_info("fno_plt.elf", 0u64, "", "elf64", "")
+    elf.symbols.push(Symbol { name: "main", vaddr: 0x401000u64, size: 32u64, bind: "GLOBAL", sym_type: "FUNC", section: ".text", is_import: false, is_export: true, is_dynamic: false })
+    elf.relocs.push(Reloc { offset: 0x404000u64, r_type: 6u32, sym_name: "system", addend: 0i64, section: ".rela.dyn" })
+    let elf_insns: Vec<Insn> = [
+        Insn { addr: 0x401008u64, bytes_len: 6u64, raw_hex: "", mnemonic: "call", operands: "qword ptr [rip+0x2ff2]", kind: .IndirectCall, target: .None, rip_target: .Some(0x404000u64), comment: "", valid: true },
+    ]
+    let cg_elf = build_callgraph(elf, elf_insns.view_of(), [])
+    assert cg_elf.nodes.len() == 2u64 && cg_elf.edges.len() == 1u64
+    assert cg_elf.nodes[1].name == "system@GOT"
+}
