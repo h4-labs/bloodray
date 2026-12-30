@@ -160,6 +160,8 @@
     <span class="muted">Demos:</span>
     <button class="btn primary" id="demoPie">ELF64 PIE + Loop</button>
     <button class="btn" id="demoWeak">ELF64 Weak (RWX)</button>
+    <button class="btn" id="demoArm64">ARM64 + BTI</button>
+    <button class="btn" id="demoRv64">RISC-V RV64IMC</button>
     <button class="btn" id="demoWasm">WASM Add</button>
     <button class="btn" id="demoSelf">Self-Scan bloodray.wasm</button>
     <div class="sep"></div>
@@ -184,6 +186,7 @@
     <button class="tab" data-tab="strings">Strings &amp; Sigs<kbd>7</kbd></button>
     <button class="tab" data-tab="hex">Hex Dump<kbd>8</kbd></button>
     <button class="tab" data-tab="audit">SARIF &amp; Diff<kbd>9</kbd></button>
+    <button class="tab" data-tab="yara">YARA &amp; Demangle<kbd>0</kbd></button>
   </div>
 
   <div class="container">
@@ -201,6 +204,7 @@
     <div id="view-strings" class="hidden"></div>
     <div id="view-hex" class="hidden"></div>
     <div id="view-audit" class="hidden"></div>
+    <div id="view-yara" class="hidden"></div>
   </div>
 
   <script>
@@ -212,8 +216,38 @@
     let activeTab = "overview";
     let hexOffset = 0;
     let strCatFilter = "all";
+    let cfgLayout = "layered";
     let cfgZoom = 1, cfgTx = 20, cfgTy = 20;
     let cgZoom = 1, cgTx = 20, cgTy = 20;
+    const DEFAULT_YARA_RULES = [
+      "// Multi-rule YARA-subset scan executed offline in pure-Blood WASM",
+      "rule binary_magic {",
+      "  strings:",
+      "    $elf = { 7F 45 4C 46 }",
+      "    $pe = { 4D 5A }",
+      "    $wasm = { 00 61 73 6D }",
+      "  condition:",
+      "    any of them",
+      "}",
+      "rule crypto_or_packer {",
+      "  strings:",
+      '    $chacha = "expand 32-byte k"',
+      '    $upx = "UPX!"',
+      "  condition:",
+      "    any of them",
+      "}",
+      "rule ioc_markers {",
+      "  strings:",
+      '    $http = "https://" nocase',
+      '    $reg = "HKEY_LOCAL" wide',
+      "  condition:",
+      "    any of them",
+      "}",
+    ].join("\n");
+    let yaraRulesText = DEFAULT_YARA_RULES;
+    let demangleInput = "_RNvXs_C4coreNtB4_3FooNtB4_5Trait4call";
+    let lastYaraResult = null;
+    let lastDemangleOut = "";
 
     function el(tag, attrs, children) {
       const n = document.createElement(tag);
@@ -289,6 +323,82 @@
       return buf;
     }
 
+    function makeSyntheticElfArch(eMachine, codeBytes, withBtiNote) {
+      const buf = new Uint8Array(0x200);
+      const dv = new DataView(buf.buffer);
+      buf[0] = 0x7f; buf[1] = 0x45; buf[2] = 0x4c; buf[3] = 0x46;
+      buf[4] = 2; buf[5] = 1; buf[6] = 1; buf[7] = 0;
+      dv.setUint16(16, 3, true); // ET_DYN (PIE)
+      dv.setUint16(18, eMachine, true);
+      dv.setUint32(20, 1, true);
+      dv.setBigUint64(24, 0x400100n, true);
+      dv.setBigUint64(32, 64n, true);
+      dv.setUint16(52, 64, true);
+      dv.setUint16(54, 56, true);
+      dv.setUint16(56, withBtiNote ? 4 : 3, true);
+      dv.setUint16(58, 64, true);
+
+      let p = 64; // PT_LOAD RX
+      dv.setUint32(p, 1, true); dv.setUint32(p + 4, 5, true);
+      dv.setBigUint64(p + 8, 0n, true); dv.setBigUint64(p + 16, 0x400000n, true);
+      dv.setBigUint64(p + 24, 0x400000n, true); dv.setBigUint64(p + 32, 0x200n, true);
+      dv.setBigUint64(p + 40, 0x200n, true); dv.setBigUint64(p + 48, 0x1000n, true);
+
+      p = 120; // PT_GNU_STACK RW (NX)
+      dv.setUint32(p, 0x6474e551, true); dv.setUint32(p + 4, 6, true);
+      dv.setBigUint64(p + 48, 16n, true);
+
+      p = 176; // PT_GNU_RELRO
+      dv.setUint32(p, 0x6474e552, true); dv.setUint32(p + 4, 4, true);
+      dv.setBigUint64(p + 16, 0x401000n, true); dv.setBigUint64(p + 24, 0x401000n, true);
+      dv.setBigUint64(p + 32, 0x100n, true); dv.setBigUint64(p + 40, 0x100n, true);
+
+      if (withBtiNote) {
+        p = 232; // PT_GNU_PROPERTY pointing at offset 0x1c0 (32-byte note)
+        dv.setUint32(p, 0x6474e553, true); dv.setUint32(p + 4, 4, true);
+        dv.setBigUint64(p + 8, 0x1c0n, true); dv.setBigUint64(p + 16, 0x4001c0n, true);
+        dv.setBigUint64(p + 24, 0x4001c0n, true); dv.setBigUint64(p + 32, 32n, true);
+        dv.setBigUint64(p + 40, 32n, true); dv.setBigUint64(p + 48, 8n, true);
+        // Note: namesz=4 ("GNU\0"), descsz=16, type=5 (NT_GNU_PROPERTY_TYPE_0)
+        dv.setUint32(0x1c0, 4, true); dv.setUint32(0x1c4, 16, true); dv.setUint32(0x1c8, 5, true);
+        buf.set([0x47, 0x4e, 0x55, 0x00], 0x1cc);
+        // GNU_PROPERTY_AARCH64_FEATURE_1_AND (0xc0000000), sz=4, val=3 (BTI|PAC)
+        dv.setUint32(0x1d0, 0xc0000000, true); dv.setUint32(0x1d4, 4, true); dv.setUint32(0x1d8, 3, true);
+      }
+
+      buf.set(codeBytes, 0x100);
+      return buf;
+    }
+
+    function makeDemoArm64() {
+      // bti c; paciasp; stp x29,x30,[sp,#-16]!; mov x29,sp; mov x0,#0; cmp x0,#10; b.ge +12; add x0,x0,#1; b -12; ldp x29,x30,[sp],#16; autiasp; ret
+      const words = [
+        0xd503245f, 0xd503233f, 0xa9bf7bfd, 0x910003fd,
+        0xd2800000, 0xf100281f, 0x5400006a, 0x91000400,
+        0x17fffffd, 0xa8c17bfd, 0xd50323bf, 0xd65f03c0,
+      ];
+      const out = new Uint8Array(words.length * 4);
+      const dv = new DataView(out.buffer);
+      words.forEach((w, i) => dv.setUint32(i * 4, w, true));
+      return makeSyntheticElfArch(183, out, true);
+    }
+
+    function makeDemoRv64() {
+      // c.nop; addi a0,zero,0; addi a1,zero,10; bge a0,a1,+12; addi a0,a0,1; j -8; ecall; ret
+      const bytes = [];
+      const u16 = (v) => { bytes.push(v & 0xff, (v >> 8) & 0xff); };
+      const u32 = (v) => { bytes.push(v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >>> 24) & 0xff); };
+      u16(0x0001);       // c.nop
+      u32(0x00000513);   // addi a0, zero, 0
+      u32(0x00a00593);   // addi a1, zero, 10
+      u32(0x00b55663);   // bge a0, a1, +12
+      u32(0x00150513);   // addi a0, a0, 1
+      u32(0xff9ff06f);   // j -8
+      u32(0x00000073);   // ecall
+      u16(0x8082);       // ret (c.jr ra)
+      return makeSyntheticElfArch(243, new Uint8Array(bytes), false);
+    }
+
     function makeDemoWasm() {
       return new Uint8Array([
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
@@ -341,6 +451,66 @@
       }
     }
 
+    function callDemangle(symStr) {
+      if (!wasm || !wasm.bray_demangle || !symStr) return symStr || "";
+      const sb = enc.encode(symStr);
+      const sP = wasm.blood_alloc(Math.max(1, sb.length), 16) >>> 0;
+      let cap = 4096;
+      let oP = wasm.blood_alloc(cap, 16) >>> 0;
+      let trapped = false;
+      try {
+        new Uint8Array(wasm.memory.buffer, sP, sb.length).set(sb);
+        let n = wasm.bray_demangle(sP, sb.length, oP, cap);
+        if (n < 0) {
+          wasm.blood_free(oP, cap);
+          cap = -n + 64;
+          oP = wasm.blood_alloc(cap, 16) >>> 0;
+          n = wasm.bray_demangle(sP, sb.length, oP, cap);
+        }
+        return n >= 0 ? dec.decode(new Uint8Array(wasm.memory.buffer, oP, n)) : symStr;
+      } catch (e) {
+        trapped = true;
+        return symStr;
+      } finally {
+        if (!trapped) { wasm.blood_free(sP, Math.max(1, sb.length)); wasm.blood_free(oP, cap); }
+      }
+    }
+
+    function callScanYara(bytes, fname, rulesStr) {
+      if (!wasm || !wasm.bray_scan_yara) throw new Error("bray_scan_yara export missing");
+      const fn = enc.encode(fname);
+      const rb = enc.encode(rulesStr);
+      const inP = wasm.blood_alloc(Math.max(1, bytes.length), 16) >>> 0;
+      const fnP = wasm.blood_alloc(Math.max(1, fn.length), 16) >>> 0;
+      const rbP = wasm.blood_alloc(Math.max(1, rb.length), 16) >>> 0;
+      let cap = 65536;
+      let oP = wasm.blood_alloc(cap, 16) >>> 0;
+      let trapped = false;
+      try {
+        new Uint8Array(wasm.memory.buffer, inP, bytes.length).set(bytes);
+        new Uint8Array(wasm.memory.buffer, fnP, fn.length).set(fn);
+        new Uint8Array(wasm.memory.buffer, rbP, rb.length).set(rb);
+        let n = wasm.bray_scan_yara(inP, bytes.length, fnP, fn.length, rbP, rb.length, oP, cap);
+        if (n < 0) {
+          wasm.blood_free(oP, cap);
+          cap = -n + 128;
+          oP = wasm.blood_alloc(cap, 16) >>> 0;
+          n = wasm.bray_scan_yara(inP, bytes.length, fnP, fn.length, rbP, rb.length, oP, cap);
+        }
+        return JSON.parse(dec.decode(new Uint8Array(wasm.memory.buffer, oP, n)));
+      } catch (e) {
+        trapped = true;
+        throw e;
+      } finally {
+        if (!trapped) {
+          wasm.blood_free(inP, Math.max(1, bytes.length));
+          wasm.blood_free(fnP, Math.max(1, fn.length));
+          wasm.blood_free(rbP, Math.max(1, rb.length));
+          wasm.blood_free(oP, cap);
+        }
+      }
+    }
+
     function callDiff(bytesA, bytesB) {
       const w = wasm;
       const pA = w.blood_alloc(Math.max(1, bytesA.length), 16) >>> 0;
@@ -377,6 +547,7 @@
       nameA = fname;
       hexOffset = 0;
       cache = {};
+      lastYaraResult = null;
       document.getElementById("curFileLabel").textContent = `${fname} (${bytes.length.toLocaleString()} B)`;
       const insp = JSON.parse(callWasm("bray_inspect", binA, nameA));
       cache.inspect = insp;
@@ -528,10 +699,38 @@
           ]),
         ]));
       }
+      const goWarn = (info.warnings || []).find((w) => w.includes("pclntab"));
+      if (goWarn) {
+        root.appendChild(el("div", { style: "margin-bottom:10px" }, [
+          el("span", { class: "badge info", style: "color:#bc8cff;border-color:rgba(188,140,255,.5)", text: `Go pclntab: ${goWarn}` }),
+        ]));
+      }
       if (info.imports && info.imports.length) {
         root.appendChild(el("div", { class: "card", style: "margin-top:12px" }, [
           el("h3", { text: `Imports (${info.imports.length})` }),
           el("div", { class: "muted", text: info.imports.slice(0, 80).join(", ") }),
+        ]));
+      }
+      if (info.symbols && info.symbols.length) {
+        const q = getQ();
+        const syms = info.symbols.filter((s) => !q || (`${s.name} ${s.bind} ${s.section}`.toLowerCase().includes(q))).slice(0, 120);
+        const symRows = syms.map((s) => {
+          const dm = (s.name.startsWith("_Z") || s.name.startsWith("__Z") || s.name.startsWith("_R") || s.name.startsWith("__R")) ? callDemangle(s.name) : s.name;
+          return el("tr", null, [
+            el("td", { style: "color:var(--muted)", text: s.vaddr }),
+            el("td", { text: s.bind }),
+            el("td", { text: s.section }),
+            el("td", { style: dm !== s.name ? "color:var(--accent)" : "", text: dm }),
+          ]);
+        });
+        root.appendChild(el("div", { class: "card", style: "margin-top:12px" }, [
+          el("h3", { text: `Symbols (${info.symbols.length} total, showing ${symRows.length})` }),
+          el("div", { class: "table-wrap", style: "max-height:28vh" }, [
+            el("table", null, [
+              el("thead", null, [el("tr", null, ["VAddr", "Source", "Section", "Name (auto-demangled)"].map((h) => el("th", { text: h })))]),
+              el("tbody", null, symRows),
+            ]),
+          ]),
         ]));
       }
     }
@@ -610,9 +809,99 @@
       return { ns, g };
     }
 
+    function computeLayeredLayout(nodes, edges, idKey, srcKey, dstKey, boxW, boxH, gapX, gapY) {
+      const ids = nodes.map((n) => n[idKey]);
+      const idSet = new Set(ids);
+      const outAdj = new Map();
+      const inAdj = new Map();
+      ids.forEach((id) => { outAdj.set(id, []); inAdj.set(id, []); });
+      for (const e of edges) {
+        if (!idSet.has(e[srcKey]) || !idSet.has(e[dstKey]) || e[srcKey] === e[dstKey]) continue;
+        outAdj.get(e[srcKey]).push(e[dstKey]);
+        inAdj.get(e[dstKey]).push(e[srcKey]);
+      }
+      // 1. Cycle detection (iterative DFS coloring) to mark back-edges
+      const color = new Map();
+      const backSet = new Set();
+      ids.forEach((id) => color.set(id, 0));
+      for (const root of ids) {
+        if (color.get(root) !== 0) continue;
+        const stack = [{ u: root, i: 0 }];
+        color.set(root, 1);
+        while (stack.length) {
+          const top = stack[stack.length - 1];
+          const nbrs = outAdj.get(top.u) || [];
+          if (top.i >= nbrs.length) { color.set(top.u, 2); stack.pop(); continue; }
+          const v = nbrs[top.i++];
+          if (color.get(v) === 1) backSet.add(`${top.u}->${v}`);
+          else if (color.get(v) === 0) { color.set(v, 1); stack.push({ u: v, i: 0 }); }
+        }
+      }
+      // 2. Longest-path layering on DAG (excluding back-edges)
+      const rank = new Map();
+      ids.forEach((id) => rank.set(id, 0));
+      for (let iter = 0; iter < Math.min(ids.length, 24); iter++) {
+        let changed = false;
+        for (const e of edges) {
+          const u = e[srcKey], v = e[dstKey];
+          if (!idSet.has(u) || !idSet.has(v) || u === v || backSet.has(`${u}->${v}`)) continue;
+          const nr = rank.get(u) + 1;
+          if (nr > rank.get(v) && nr < 40) { rank.set(v, nr); changed = true; }
+        }
+        if (!changed) break;
+      }
+      // 3. Group into layers & run 2 barycenter passes to cut crossings
+      const layers = [];
+      for (const id of ids) {
+        const r = rank.get(id);
+        while (layers.length <= r) layers.push([]);
+        layers[r].push(id);
+      }
+      const orderIdx = new Map();
+      const refreshIdx = () => layers.forEach((ly) => ly.forEach((id, i) => orderIdx.set(id, i)));
+      refreshIdx();
+      for (let pass = 0; pass < 2; pass++) {
+        for (let r = 1; r < layers.length; r++) {
+          layers[r].sort((a, b) => {
+            const pa = (inAdj.get(a) || []).filter((u) => rank.get(u) < r);
+            const pb = (inAdj.get(b) || []).filter((u) => rank.get(u) < r);
+            const ma = pa.length ? pa.reduce((s, u) => s + orderIdx.get(u), 0) / pa.length : orderIdx.get(a);
+            const mb = pb.length ? pb.reduce((s, u) => s + orderIdx.get(u), 0) / pb.length : orderIdx.get(b);
+            return ma - mb;
+          });
+          refreshIdx();
+        }
+      }
+      const maxW = Math.max(1, ...layers.map((l) => l.length)) * (boxW + gapX);
+      const pos = new Map();
+      layers.forEach((ly, r) => {
+        const rowW = ly.length * (boxW + gapX) - gapX;
+        const startX = Math.max(24, (maxW - rowW) / 2);
+        ly.forEach((id, i) => pos.set(id, { x: startX + i * (boxW + gapX), y: 24 + r * (boxH + gapY) }));
+      });
+      return { pos, backSet };
+    }
+
+    function addArrowDefs(svg, ns, markerId, color) {
+      const defs = document.createElementNS(ns, "defs");
+      const m = document.createElementNS(ns, "marker");
+      m.setAttribute("id", markerId); m.setAttribute("viewBox", "0 0 10 10");
+      m.setAttribute("refX", "9"); m.setAttribute("refY", "5");
+      m.setAttribute("markerWidth", "6"); m.setAttribute("markerHeight", "6");
+      m.setAttribute("orient", "auto-start-reverse");
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", "M 0 0 L 10 5 L 0 10 z"); p.setAttribute("fill", color);
+      m.appendChild(p); defs.appendChild(m); svg.insertBefore(defs, svg.firstChild);
+    }
+
     function renderCfg(root) {
       const cfg = ensureCfg();
       if (cfg.error) { root.appendChild(el("div", { class: "card", text: cfg.error })); return; }
+      const layoutBtn = el("button", {
+        class: "btn",
+        text: cfgLayout === "layered" ? "Layout: Layered (Sugiyama)" : "Layout: Grid",
+        onclick: () => { cfgLayout = cfgLayout === "layered" ? "grid" : "layered"; renderActive(); },
+      });
       const copyMm = el("button", {
         class: "btn",
         text: "Copy Mermaid",
@@ -630,34 +919,54 @@
         el("span", { class: "badge info", text: `Edges: ${cfg.edge_count}` }),
         el("span", { class: `badge ${cfg.loop_count ? "warn" : "ok"}`, text: `Natural Loops: ${cfg.loop_count}` }),
         el("span", { class: "badge", text: `McCabe CC: ${cfg.cyclomatic_complexity}` }),
+        layoutBtn,
         copyMm,
       ]);
       root.appendChild(hdr);
 
       const loopHdrs = new Set((cfg.loops || []).map((l) => l.header_id));
       const blocks = (cfg.blocks || []).slice(0, 120);
-      const pos = new Map();
-      const cols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(blocks.length))));
-      blocks.forEach((b, i) => {
-        const col = i % cols, row = Math.floor(i / cols);
-        pos.set(b.id, { x: col * 210 + 16, y: row * 94 + 16 });
-      });
+      const bw = 184, bh = 58;
+      let pos = new Map(), backSet = new Set();
+      if (cfgLayout === "layered") {
+        const lay = computeLayeredLayout(blocks, cfg.edges || [], "id", "src", "dst", bw, bh, 36, 48);
+        pos = lay.pos; backSet = lay.backSet;
+      } else {
+        const cols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(blocks.length))));
+        blocks.forEach((b, i) => pos.set(b.id, { x: (i % cols) * 218 + 20, y: Math.floor(i / cols) * 96 + 20 }));
+      }
 
       const box = el("div", { class: "svg-box" });
       root.appendChild(box);
       const { ns, g } = makeInteractiveSvg(box, 1000, 600, () => ({ zoom: cfgZoom, tx: cfgTx, ty: cfgTy }), (z, tx, ty) => { cfgZoom = z; cfgTx = tx; cfgTy = ty; });
+      const svgEl = box.querySelector("svg");
+      addArrowDefs(svgEl, ns, "arrFwd", "#6e86a8");
+      addArrowDefs(svgEl, ns, "arrTrue", "#3fb950");
+      addArrowDefs(svgEl, ns, "arrFalse", "#f85149");
+      addArrowDefs(svgEl, ns, "arrBack", "#bc8cff");
 
       for (const e of (cfg.edges || [])) {
         const a = pos.get(e.src), b = pos.get(e.dst);
         if (!a || !b) continue;
         const path = document.createElementNS(ns, "path");
-        const x1 = a.x + 88, y1 = a.y + 58, x2 = b.x + 88, y2 = b.y;
-        const isBack = e.dst <= e.src;
-        path.setAttribute("d", isBack ? `M${x1},${y1} C${x1 + 90},${y1 + 30} ${x2 + 90},${y2 - 30} ${x2},${y2}` : `M${x1},${y1} C${x1},${y1 + 26} ${x2},${y2 - 26} ${x2},${y2}`);
+        const isBack = backSet.has(`${e.src}->${e.dst}`) || e.dst <= e.src;
+        if (isBack) {
+          const x1 = a.x + bw, y1 = a.y + bh / 2, x2 = b.x + bw, y2 = b.y + bh / 2;
+          const bulge = Math.max(x1, x2) + 48;
+          path.setAttribute("d", `M${x1},${y1} C${bulge},${y1} ${bulge},${y2} ${x2},${y2}`);
+          path.setAttribute("stroke", "#bc8cff");
+          path.setAttribute("stroke-width", "2");
+          path.setAttribute("stroke-dasharray", "5,3");
+          path.setAttribute("marker-end", "url(#arrBack)");
+        } else {
+          const x1 = a.x + bw / 2, y1 = a.y + bh, x2 = b.x + bw / 2, y2 = b.y;
+          const midY = (y1 + y2) / 2;
+          path.setAttribute("d", `M${x1},${y1} C${x1},${midY} ${x2},${midY} ${x2},${y2}`);
+          path.setAttribute("stroke", e.kind === "branch_true" ? "#3fb950" : e.kind === "branch_false" ? "#f85149" : "#6e86a8");
+          path.setAttribute("stroke-width", "1.4");
+          path.setAttribute("marker-end", e.kind === "branch_true" ? "url(#arrTrue)" : e.kind === "branch_false" ? "url(#arrFalse)" : "url(#arrFwd)");
+        }
         path.setAttribute("fill", "none");
-        path.setAttribute("stroke", isBack ? "#bc8cff" : e.kind === "branch_true" ? "#3fb950" : e.kind === "branch_false" ? "#f85149" : "#4b5b73");
-        path.setAttribute("stroke-width", isBack ? "2" : "1.4");
-        if (isBack) path.setAttribute("stroke-dasharray", "5,3");
         g.appendChild(path);
       }
 
@@ -665,18 +974,18 @@
         const p = pos.get(b.id);
         const rect = document.createElementNS(ns, "rect");
         rect.setAttribute("x", p.x); rect.setAttribute("y", p.y);
-        rect.setAttribute("width", "176"); rect.setAttribute("height", "58"); rect.setAttribute("rx", "6");
+        rect.setAttribute("width", String(bw)); rect.setAttribute("height", String(bh)); rect.setAttribute("rx", "6");
         rect.setAttribute("fill", loopHdrs.has(b.id) ? "#231c36" : "#111824");
         rect.setAttribute("stroke", loopHdrs.has(b.id) ? "#bc8cff" : "#2f3d56");
         rect.setAttribute("stroke-width", loopHdrs.has(b.id) ? "1.8" : "1.1");
         g.appendChild(rect);
         const t1 = document.createElementNS(ns, "text");
-        t1.setAttribute("x", p.x + 8); t1.setAttribute("y", p.y + 18);
+        t1.setAttribute("x", p.x + 9); t1.setAttribute("y", p.y + 20);
         t1.setAttribute("fill", "#79c0ff"); t1.setAttribute("font-size", "11");
         t1.textContent = `bb${b.id} ${b.start}${loopHdrs.has(b.id) ? " [LOOP]" : ""}`;
         g.appendChild(t1);
         const t2 = document.createElementNS(ns, "text");
-        t2.setAttribute("x", p.x + 8); t2.setAttribute("y", p.y + 36);
+        t2.setAttribute("x", p.x + 9); t2.setAttribute("y", p.y + 39);
         t2.setAttribute("fill", "#8b9bb4"); t2.setAttribute("font-size", "10.5");
         t2.textContent = `${b.insn_count} insns • ${b.terminator} • idom=${b.idom}`;
         g.appendChild(t2);
@@ -710,38 +1019,48 @@
         el("span", { class: `badge ${cg.has_cycles ? "warn" : "ok"}`, text: cg.has_cycles ? "Recursion/Cycles: YES" : "Acyclic DAG" }),
       ]));
       const nodes = (cg.nodes || []).slice(0, 80);
-      const pos = new Map();
-      const cols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(nodes.length || 1))));
-      nodes.forEach((n, i) => pos.set(n.id, { x: (i % cols) * 195 + 20, y: Math.floor(i / cols) * 76 + 20 }));
+      const { pos } = computeLayeredLayout(nodes, cg.edges || [], "id", "caller", "callee", 178, 42, 26, 40);
       const box = el("div", { class: "svg-box", style: "height:44vh;margin-bottom:12px" });
       root.appendChild(box);
       const { ns, g } = makeInteractiveSvg(box, 1000, 400, () => ({ zoom: cgZoom, tx: cgTx, ty: cgTy }), (z, tx, ty) => { cgZoom = z; cgTx = tx; cgTy = ty; });
+      const cgSvg = box.querySelector("svg");
+      addArrowDefs(cgSvg, ns, "cgArr", "#6e86a8");
+      addArrowDefs(cgSvg, ns, "cgRec", "#f85149");
       for (const e of (cg.edges || [])) {
         const a = pos.get(e.caller), b = pos.get(e.callee);
         if (!a || !b) continue;
-        const ln = document.createElementNS(ns, "line");
-        ln.setAttribute("x1", a.x + 85); ln.setAttribute("y1", a.y + 42);
-        ln.setAttribute("x2", b.x + 85); ln.setAttribute("y2", b.y);
-        ln.setAttribute("stroke", e.caller === e.callee ? "#f85149" : "#4f627d");
-        ln.setAttribute("stroke-width", "1.4");
-        g.appendChild(ln);
+        const pth = document.createElementNS(ns, "path");
+        if (e.caller === e.callee) {
+          pth.setAttribute("d", `M${a.x + 178},${a.y + 12} C${a.x + 215},${a.y - 10} ${a.x + 215},${a.y + 52} ${a.x + 178},${a.y + 30}`);
+          pth.setAttribute("stroke", "#f85149");
+          pth.setAttribute("marker-end", "url(#cgRec)");
+        } else {
+          const x1 = a.x + 89, y1 = a.y + 42, x2 = b.x + 89, y2 = b.y;
+          pth.setAttribute("d", `M${x1},${y1} C${x1},${(y1 + y2) / 2} ${x2},${(y1 + y2) / 2} ${x2},${y2}`);
+          pth.setAttribute("stroke", "#5a7191");
+          pth.setAttribute("marker-end", "url(#cgArr)");
+        }
+        pth.setAttribute("fill", "none");
+        pth.setAttribute("stroke-width", "1.4");
+        g.appendChild(pth);
       }
       for (const n of nodes) {
         const p = pos.get(n.id);
+        const dm = callDemangle(n.name);
         const r = document.createElementNS(ns, "rect");
         r.setAttribute("x", p.x); r.setAttribute("y", p.y);
-        r.setAttribute("width", "170"); r.setAttribute("height", "42"); r.setAttribute("rx", "6");
+        r.setAttribute("width", "178"); r.setAttribute("height", "42"); r.setAttribute("rx", "6");
         r.setAttribute("fill", n.is_recursive ? "#2b161b" : "#111824");
         r.setAttribute("stroke", n.is_recursive ? "#f85149" : "#2f3d56");
         g.appendChild(r);
         const t = document.createElementNS(ns, "text");
         t.setAttribute("x", p.x + 8); t.setAttribute("y", p.y + 25);
         t.setAttribute("fill", "#e6edf3"); t.setAttribute("font-size", "10.5");
-        t.textContent = n.name.slice(0, 22);
+        t.textContent = dm.slice(0, 23);
         g.appendChild(t);
       }
       const rows = (cg.nodes || []).map((n) => el("tr", null, [
-        el("td", { text: n.name }), el("td", { text: n.addr }),
+        el("td", { text: callDemangle(n.name) }), el("td", { text: n.addr }),
         el("td", { text: String(n.in_degree) }), el("td", { text: String(n.out_degree) }),
         el("td", { text: n.is_recursive ? `recursive (SCC ${n.scc_id})` : `SCC ${n.scc_id}` }),
       ]));
@@ -880,8 +1199,65 @@
       }
     }
 
+    function renderYaraAndDemangle(root) {
+      if (!lastYaraResult) lastYaraResult = callScanYara(binA, nameA, yaraRulesText);
+      if (!lastDemangleOut) lastDemangleOut = callDemangle(demangleInput);
+
+      const ta = el("textarea", {
+        style: "width:100%;height:190px;background:var(--bg);color:var(--fg);border:1px solid var(--line-hi);border-radius:6px;padding:10px;font:inherit;font-size:11.5px;resize:vertical;",
+      });
+      ta.value = yaraRulesText;
+      ta.oninput = () => { yaraRulesText = ta.value; };
+      const runScan = el("button", {
+        class: "btn primary",
+        text: "Run YARA Scan Offline",
+        onclick: () => { lastYaraResult = callScanYara(binA, nameA, yaraRulesText); renderActive(); },
+      });
+      const yCard = el("div", { class: "card", style: "margin-bottom:14px" }, [
+        el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px" }, [
+          el("h3", { style: "margin:0", text: `Multi-Rule YARA-Subset Scanner (${lastYaraResult.rules_matched}/${lastYaraResult.rules_evaluated} matched)` }),
+          runScan,
+        ]),
+        ta,
+        el("div", { class: "table-wrap", style: "max-height:26vh;margin-top:10px" }, [
+          el("table", null, [
+            el("thead", null, [el("tr", null, ["Rule", "Status", "Strings", "Offsets"].map((h) => el("th", { text: h })))]),
+            el("tbody", null, (lastYaraResult.rules || []).map((r) => el("tr", null, [
+              el("td", { style: "color:var(--accent)", text: r.name }),
+              el("td", { class: r.matched ? "diff-add" : "muted", text: r.matched ? "MATCH" : "no match" }),
+              el("td", { text: `${r.matched_strings}/${r.total_strings}` }),
+              el("td", { class: "hex-bytes", text: (r.hits || []).slice(0, 6).map((h) => `${h.rule}@${h.offset}`).join(", ") || "—" }),
+            ]))),
+          ]),
+        ]),
+      ]);
+
+      const dIn = el("input", { type: "text", value: demangleInput, style: "flex:1;min-width:260px" });
+      const dOut = el("div", { class: "card", style: "margin-top:8px;background:var(--bg);color:var(--ok);font-size:13px", text: lastDemangleOut });
+      const doDem = () => { demangleInput = dIn.value.trim(); lastDemangleOut = callDemangle(demangleInput); dOut.textContent = lastDemangleOut; };
+      dIn.oninput = doDem;
+      const samples = [
+        ["C++ Itanium", "_Z3addii"],
+        ["Rust legacy", "_ZN3std2io5print17h0123456789abcdefE"],
+        ["Rust v0", "_RNvCs123_4core3foo"],
+        ["Rust v0 Trait", "_RNvXs_C4coreNtB4_3FooNtB4_5Trait4call"],
+        ["Rust v0 Generic", "_RINvC4main3maplE"],
+      ];
+      const dCard = el("div", { class: "card" }, [
+        el("h3", { text: "Pure-Blood Symbol Demangler (Itanium C++ / Rust Legacy / Rust v0 RFC 2603)" }),
+        el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px" },
+          samples.map(([lbl, sym]) => el("button", { class: "btn", text: lbl, onclick: () => { dIn.value = sym; doDem(); } }))
+        ),
+        el("div", { style: "display:flex;gap:8px;align-items:center" }, [dIn, el("button", { class: "btn primary", text: "Demangle", onclick: doDem })]),
+        dOut,
+      ]);
+
+      root.appendChild(yCard);
+      root.appendChild(dCard);
+    }
+
     function renderActive() {
-      const views = ["overview", "disasm", "cfg", "pseudo", "callgraph", "xrefs", "strings", "hex", "audit"];
+      const views = ["overview", "disasm", "cfg", "pseudo", "callgraph", "xrefs", "strings", "hex", "audit", "yara"];
       for (const v of views) document.getElementById("view-" + v).classList.toggle("hidden", v !== activeTab);
       for (const b of document.querySelectorAll(".tab")) b.classList.toggle("active", b.dataset.tab === activeTab);
       if (!wasm || !binA) return;
@@ -897,6 +1273,7 @@
         else if (activeTab === "strings") renderStrings(root);
         else if (activeTab === "hex") renderHex(root);
         else if (activeTab === "audit") renderAuditAndDiff(root);
+        else if (activeTab === "yara") renderYaraAndDemangle(root);
       } catch (e) {
         root.appendChild(el("div", { class: "card diff-rm", text: String(e) }));
       }
@@ -920,6 +1297,8 @@
 
     document.getElementById("demoPie").onclick = () => loadBinaryA(makeSyntheticElf(0x400100, 3, 6, true), "demo-pie.elf64");
     document.getElementById("demoWeak").onclick = () => loadBinaryA(makeSyntheticElf(0x400100, 2, 7, false), "demo-weak.elf64");
+    document.getElementById("demoArm64").onclick = () => loadBinaryA(makeDemoArm64(), "demo-bti.aarch64.elf64");
+    document.getElementById("demoRv64").onclick = () => loadBinaryA(makeDemoRv64(), "demo-loop.rv64imc.elf64");
     document.getElementById("demoWasm").onclick = () => loadBinaryA(makeDemoWasm(), "demo-add.wasm");
     document.getElementById("demoSelf").onclick = () => wasmRaw && loadBinaryA(wasmRaw, "bloodray.wasm");
     document.getElementById("btnDemoDiff").onclick = () => {
@@ -955,7 +1334,8 @@
     window.addEventListener("keydown", (e) => {
       if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
       if (e.key === "/") { e.preventDefault(); document.getElementById("searchBox").focus(); return; }
-      const map = ["overview", "disasm", "cfg", "pseudo", "callgraph", "xrefs", "strings", "hex", "audit"];
+      const map = ["overview", "disasm", "cfg", "pseudo", "callgraph", "xrefs", "strings", "hex", "audit", "yara"];
+      if (e.key === "0") { activeTab = "yara"; renderActive(); return; }
       const n = parseInt(e.key, 10);
       if (n >= 1 && n <= 9) { activeTab = map[n - 1]; renderActive(); }
     });

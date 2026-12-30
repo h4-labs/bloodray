@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+- Browser Studio Pro (`web/index.html`): zero-CDN, zero-`innerHTML`, zero-upload interactive workbench upgrades:
+  - Added Sugiyama-style layered topological layout (DFS back-edge cycle breaking, longest-path ranking, 2-pass barycenter ordering, curved loop back-edges, arrowheads) with a `Layered / Grid` toggle for CFG and layered DAG + arrowheads for Call Graph.
+  - Added **Tab `0` (`YARA & Demangle`)** wired directly to zero-import WASM `bray_scan_yara` (editable multi-rule editor with live matched/unmatched offsets) and `bray_demangle` (Itanium C++, Rust legacy `_ZN`, and Rust v0 `_R` interactive samples).
+  - Added built-in **`ARM64 + BTI`** (`EM_AARCH64` with `PT_GNU_PROPERTY`) and **`RISC-V RV64IMC`** demo ELF64 binaries so all 4 ISAs run in one click offline.
+  - Added Go `pclntab` recovery badge and searchable auto-demangled Symbols table on Overview, plus auto-demangled names inside Call Graph nodes and table.
+
 ## 1.1.0
 - Added `core/gopclntab.blood`: pure-Blood (`caps: []`) Go `pclntab` symbol recovery supporting Go 1.2–1.15 (`0xFFFFFFFB`), Go 1.16–1.17 (`0xFFFFFFFA`), Go 1.18–1.19 (`0xFFFFFFF0`), and Go 1.20+ (`0xFFFFFFF1`) across ELF (`.gopclntab`), Mach-O (`__gopclntab`), and bounded `.rodata`/`.rdata` fallback scans with HashDoS-safe `std.SecureMap` deduplication. Verified recovering 1,769 symbols from a real `-ldflags="-s -w"` stripped Go binary.
 - Expanded `core/demangle.blood` with bounded, zero-panic Rust v0 (`_R...`, RFC 2603) demangling (crate roots, inherent/trait impls, generics, closures, shims, references/slices/tuples, and base62 backrefs) alongside Itanium C++ (`_Z...`) and Rust legacy (`_ZN...h<hash>E`).
