@@ -47,6 +47,43 @@ priv fn sext_u32(val: u32, bits: u32) -> i64 {
     (u.to_i64()) >> shift.to_i64()
 }
 
+priv fn a64_decode_bitmask(nbit: u32, immr: u32, imms: u32, is64: bool) -> Option<u64> {
+    let not_imms = (imms ^ 0x3fu32) & 0x3fu32
+    let comb = (nbit << 6u32) | not_imms
+    if comb == 0u32 { return .None }
+    let len: u32 = 0u32
+    for b in 1..7 {
+        let idx = (7 - b).to_u32()
+        if idx >= 1u32 && ((comb >> idx) & 1u32) != 0u32 {
+            len = idx
+            break
+        }
+    }
+    if len == 0u32 || (!is64 && len == 6u32) { return .None }
+    let levels = (1u32 << len) - 1u32
+    let s = imms & levels
+    if s == levels { return .None }
+    let r = immr & levels
+    let esize = 1u64 << len.to_u64()
+    let ones = (s + 1u32).to_u64()
+    let welem = if ones >= 64u64 { 0xffffffffffffffffu64 } else { (1u64 << ones) - 1u64 }
+    let emask = if esize >= 64u64 { 0xffffffffffffffffu64 } else { (1u64 << esize) - 1u64 }
+    let r64 = r.to_u64() & (esize - 1u64)
+    let rot = if r64 == 0u64 { welem } else { ((welem >> r64) | (welem << (esize - r64))) & emask }
+    let bits: u64 = if is64 { 64u64 } else { 32u64 }
+    let out: u64 = 0u64
+    let pos: u64 = 0u64
+    while (pos < bits) {
+        out = out | (rot << pos)
+        pos += esize
+    }
+    .Some(out)
+}
+
+priv fn a64_shift_name(st: u32) -> str {
+    match st & 3u32 { 0u32 => "lsl", 1u32 => "lsr", 2u32 => "asr", _ => "ror" }
+}
+
 priv fn a64_mk(b: [u8], pos: u64, addr: u64, mnem: str, ops: str, kind: InsnKind, target: Option<u64>, rip_tgt: Option<u64>, valid: bool) -> Insn {
     Insn {
         addr: addr
@@ -210,7 +247,10 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     if (w & 0x1f000000u32) == 0x0a000000u32 {
         let opc = (w >> 29u32) & 3u32
         let nbit = (w >> 21u32) & 1u32
-        if opc == 1u32 && nbit == 0u32 && rn == 31u32 {
+        let sht = (w >> 22u32) & 3u32
+        let imm6 = (w >> 10u32) & 0x3fu32
+        let sh_s = if imm6 != 0u32 { ", ${a64_shift_name(sht)} #$imm6" } else { "" }
+        if opc == 1u32 && nbit == 0u32 && rn == 31u32 && imm6 == 0u32 {
             return a64_mk(b, pos, addr, "mov", "${a64_reg(rd, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
         }
         let mn = match opc {
@@ -219,28 +259,69 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
             2u32 => if nbit != 0u32 { "eon" } else { "eor" }
             _ => if nbit != 0u32 { "bics" } else { "ands" }
         }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}$sh_s", .Normal, .None, .None, true)
     }
 
-    // Logical (immediate): AND/ORR/EOR/ANDS
+    // Logical (immediate): AND/ORR/EOR/ANDS with ARMv8 DecodeBitMasks
     if (w & 0x1f800000u32) == 0x12000000u32 {
         let opc = (w >> 29u32) & 3u32
         let mn = match opc { 0u32 => "and", 1u32 => "orr", 2u32 => "eor", _ => "ands" }
         let nbit = (w >> 22u32) & 1u32
         let immr = (w >> 16u32) & 0x3fu32
         let imms = (w >> 10u32) & 0x3fu32
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, opc != 3u32)}, ${a64_reg(rn, sf, false)}, #b(${nbit}:$immr:$imms)", .Normal, .None, .None, true)
+        let imm_s = match a64_decode_bitmask(nbit, immr, imms, sf) {
+            .Some(mask) => "#${hex_u64(mask)}"
+            .None => "#b(${nbit}:$immr:$imms)"
+        }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, opc != 3u32)}, ${a64_reg(rn, sf, false)}, $imm_s", .Normal, .None, .None, true)
     }
 
     // ADD/ADDS/SUB/SUBS (shifted register)
     if (w & 0x1f200000u32) == 0x0b000000u32 {
         let is_sub = (w & 0x40000000u32) != 0u32
         let set_f = (w & 0x20000000u32) != 0u32
+        let sht = (w >> 22u32) & 3u32
+        let imm6 = (w >> 10u32) & 0x3fu32
+        let sh_s = if imm6 != 0u32 && sht < 3u32 { ", ${a64_shift_name(sht)} #$imm6" } else { "" }
         if is_sub && set_f && rd == 31u32 {
-            return a64_mk(b, pos, addr, "cmp", "${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+            return a64_mk(b, pos, addr, "cmp", "${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}$sh_s", .Normal, .None, .None, true)
         }
         let mn = if is_sub { if set_f { "subs" } else { "sub" } } else { if set_f { "adds" } else { "add" } }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}$sh_s", .Normal, .None, .None, true)
+    }
+
+    // Data-processing (2 source): UDIV/SDIV/LSLV/LSRV/ASRV/RORV
+    if (w & 0x7fe00000u32) == 0x1ac00000u32 {
+        let op6 = (w >> 10u32) & 0x3fu32
+        let mn = match op6 {
+            2u32 => "udiv"
+            3u32 => "sdiv"
+            8u32 => "lslv"
+            9u32 => "lsrv"
+            10u32 => "asrv"
+            11u32 => "rorv"
+            _ => ""
+        }
+        if mn.len() > 0u64 {
+            return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+        }
+    }
+
+    // Data-processing (1 source): RBIT/REV16/REV32/REV/CLZ/CLS
+    if (w & 0x7fe00000u32) == 0x5ac00000u32 {
+        let op10 = (w >> 10u32) & 0x3ffu32
+        let mn = match op10 {
+            0u32 => "rbit"
+            1u32 => "rev16"
+            2u32 => if sf { "rev32" } else { "rev" }
+            3u32 => "rev"
+            4u32 => "clz"
+            5u32 => "cls"
+            _ => ""
+        }
+        if mn.len() > 0u64 {
+            return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}", .Normal, .None, .None, true)
+        }
     }
 
     // Conditional select (CSEL/CSINC/CSINV/CSNEG)
@@ -262,15 +343,16 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         return a64_mk(b, pos, addr, if is_sub { "msub" } else { "madd" }, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}, ${a64_reg(ra, sf, false)}", .Normal, .None, .None, true)
     }
 
-    // Load/Store Pair (LDP/STP)
+    // Load/Store Pair (LDP/STP/LDPSW)
     if (w & 0x3a000000u32) == 0x28000000u32 {
         let opc = (w >> 30u32) & 3u32
         let is_load = ((w >> 22u32) & 1u32) != 0u32
         let rt2 = (w >> 10u32) & 31u32
         let scale: i64 = if opc == 2u32 { 8i64 } else { 4i64 }
         let imm = sext_u32((w >> 15u32) & 0x7fu32, 7u32) * scale
-        let is64 = opc == 2u32
-        let mn = if is_load { "ldp" } else { "stp" }
+        let is_ldpsw = is_load && opc == 1u32
+        let is64 = opc == 2u32 || is_ldpsw
+        let mn = if is_ldpsw { "ldpsw" } else if is_load { "ldp" } else { "stp" }
         let mode = (w >> 23u32) & 3u32
         let mem = if mode == 3u32 {
             "[${a64_xreg(rn, true)}, #$imm]!"
@@ -287,28 +369,32 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let size = (w >> 30u32) & 3u32
         let opc = (w >> 22u32) & 3u32
         let imm12 = ((w >> 10u32) & 0xfffu32).to_u64() << size.to_u64()
-        let is_load = opc != 0u32
-        let is64 = size == 3u32
-        let mn = if is_load {
-            match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" }
-        } else {
+        let is_signed = opc == 2u32 || (opc == 3u32 && size < 2u32)
+        let is64 = size == 3u32 || (opc == 2u32 && size < 3u32)
+        let mn = if opc == 0u32 {
             match size { 0u32 => "strb", 1u32 => "strh", _ => "str" }
+        } else if is_signed {
+            match size { 0u32 => "ldrsb", 1u32 => "ldrsh", _ => "ldrsw" }
+        } else {
+            match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" }
         }
         return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, false)}, [${a64_xreg(rn, true)}, #${hex_u64(imm12)}]", .Normal, .None, .None, true)
     }
 
-    // Load/Store register (register offset): LDR/STR [Xn, Xm/Wm]
+    // Load/Store register (register offset): LDR/STR/LDRS* [Xn, Xm/Wm]
     if (w & 0x3b200c00u32) == 0x38200800u32 {
         let size = (w >> 30u32) & 3u32
         let opc = (w >> 22u32) & 3u32
         let opt = (w >> 13u32) & 7u32
         let sbit = (w >> 12u32) & 1u32
-        let is_load = (opc & 1u32) != 0u32
+        let is_signed = opc == 2u32 || (opc == 3u32 && size < 2u32)
         let is64 = size == 3u32 || (opc == 2u32 && size < 3u32)
-        let mn = if is_load {
-            match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" }
-        } else {
+        let mn = if opc == 0u32 {
             match size { 0u32 => "strb", 1u32 => "strh", _ => "str" }
+        } else if is_signed {
+            match size { 0u32 => "ldrsb", 1u32 => "ldrsh", _ => "ldrsw" }
+        } else {
+            match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" }
         }
         let idx_reg = a64_reg(rm, opt == 3u32 || opt == 7u32, false)
         let ext = if sbit != 0u32 { ", lsl #$size" } else { "" }
@@ -321,14 +407,16 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let opc = (w >> 22u32) & 3u32
         let mode = (w >> 10u32) & 3u32
         let simm9 = sext_u32((w >> 12u32) & 0x1ffu32, 9u32)
-        let is_load = (opc & 1u32) != 0u32
+        let is_signed = opc == 2u32 || (opc == 3u32 && size < 2u32)
         let is64 = size == 3u32 || (opc == 2u32 && size < 3u32)
         let mn = if mode == 0u32 {
-            if is_load { match size { 0u32 => "ldurb", 1u32 => "ldurh", _ => "ldur" } }
-            else { match size { 0u32 => "sturb", 1u32 => "sturh", _ => "stur" } }
+            if opc == 0u32 { match size { 0u32 => "sturb", 1u32 => "sturh", _ => "stur" } }
+            else if is_signed { match size { 0u32 => "ldursb", 1u32 => "ldursh", _ => "ldursw" } }
+            else { match size { 0u32 => "ldurb", 1u32 => "ldurh", _ => "ldur" } }
         } else {
-            if is_load { match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" } }
-            else { match size { 0u32 => "strb", 1u32 => "strh", _ => "str" } }
+            if opc == 0u32 { match size { 0u32 => "strb", 1u32 => "strh", _ => "str" } }
+            else if is_signed { match size { 0u32 => "ldrsb", 1u32 => "ldrsh", _ => "ldrsw" } }
+            else { match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" } }
         }
         let mem = if mode == 1u32 {
             "[${a64_xreg(rn, true)}], #$simm9"

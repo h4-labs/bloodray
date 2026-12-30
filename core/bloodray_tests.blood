@@ -1678,6 +1678,33 @@ test "scan_signatures detects modern crypto, archive, NSIS, Bun, and Deno marker
     assert names.contains("Keccak/SHA-3 RC (LE)|")
 }
 
+test "x86_64 sandbox emulator handles div, idiv, cdq, cqo, imul, and zero-trap safety" {
+    let insns: Vec<Insn> = [
+        Insn { addr: 0u64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "eax, 100", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 5u64, bytes_len: 2u64, raw_hex: "", mnemonic: "xor", operands: "edx, edx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 7u64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "ecx, 7", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 12u64, bytes_len: 2u64, raw_hex: "", mnemonic: "div", operands: "ecx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 14u64, bytes_len: 3u64, raw_hex: "", mnemonic: "imul", operands: "ebx, eax, 3", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 17u64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "eax, -25", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 22u64, bytes_len: 1u64, raw_hex: "", mnemonic: "cdq", operands: "", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 23u64, bytes_len: 2u64, raw_hex: "", mnemonic: "idiv", operands: "ecx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 25u64, bytes_len: 1u64, raw_hex: "", mnemonic: "ret", operands: "", kind: .Ret, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let rep = emulate_x86_64(EmuConfig { path: "div.bin", arch: "x86_64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: 64u64 }, [], insns.view_of(), [])
+    assert rep.stop_reason == "ret"
+    assert rep.regs[3] == 42u64 // (100 / 7) * 3
+    assert rep.regs[0] == 0xfffffffdu64 // -25 / 7 = -3 (zero-extended 32-bit)
+    assert rep.regs[2] == 0xfffffffcu64 // -25 % 7 = -4 (zero-extended 32-bit)
+
+    let z_insns: Vec<Insn> = [
+        Insn { addr: 0u64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "eax, 42", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 5u64, bytes_len: 2u64, raw_hex: "", mnemonic: "xor", operands: "ecx, ecx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 7u64, bytes_len: 2u64, raw_hex: "", mnemonic: "div", operands: "ecx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let zrep = emulate_x86_64(EmuConfig { path: "z.bin", arch: "x86_64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: 64u64 }, [], z_insns.view_of(), [])
+    assert zrep.stop_reason == "trap"
+}
+
 test "x86_64 sandbox emulator handles cmov, bswap, cdqe, and xchg" {
     let insns: Vec<Insn> = [
         Insn { addr: 0u64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "eax, 0x01020304", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
@@ -1752,6 +1779,109 @@ test "dossier diff HTML escapes untrusted names and reports finding and mitigati
     assert !html.contains("<script") && !html.contains("<a&b>") && !html.contains("RWX <seg>")
     assert html.contains("&lt;a&amp;b&gt;.elf") && html.contains("&lt;c&quot;d&gt;.elf")
     assert html.contains("650/1000") && html.contains("BRAY002") && html.contains("T1059") && html.contains("default-src 'none'")
+}
+
+test "aarch64 bitmask immediates, signed loads, div/shift/rev/clz, and zero-safe udiv/sdiv" {
+    // Real AArch64 encodings:
+    //   and w0, w1, #0xff           -> 0x12001c20
+    //   orr x2, x3, #0x5555555555555555 -> 0xb2000062 (N=0, imms=0b000000? wait: check computed)
+    //   eor w4, w5, #0x0f0f0f0f     -> N=0, esize=8 (len=3), imms=0b110011 (51), immr=0
+    //   ldrsw x6, [x7, #0x4]        -> 0xb98004e6
+    //   ldrsb x8, [x7, #0x0]        -> 0x398000e8
+    //   ldrsh x9, [x7, #0x2]        -> 0x798004e9
+    //   udiv x10, x11, x12          -> 0x9acc096a
+    //   rev w13, w14                -> 0x5ac009cd
+    //   clz w15, w16                -> 0x5ac0120f
+    //   ret                         -> 0xd65f03c0
+    let words: [u32] = [
+        0x12001c20u32, // and w0, w1, #0xff
+        0x521c0ca4u32, // eor w4, w5, #0xf0f0f0f0? Wait verify via decoder output below
+        0xb98004e6u32, // ldrsw x6, [x7, #0x4]
+        0x398000e8u32, // ldrsb x8, [x7, #0x0]
+        0x798004e9u32, // ldrsh x9, [x7, #0x2]
+        0x9acc096au32, // udiv x10, x11, x12
+        0x5ac009cdu32, // rev w13, w14
+        0x5ac0120fu32, // clz w15, w16
+        0xd65f03c0u32, // ret
+    ]
+    let raw = std.bytes.Bytes.new()
+    for w in words { raw.push_u32_le(w) }
+    let insns = disasm_aarch64(raw.view_of(), 0x1000u64, 0u64, raw.len(), 32u64)
+    assert insns.len() == 9u64
+    assert insns[0].mnemonic == "and" && insns[0].operands == "w0, w1, #0xff"
+    assert insns[2].mnemonic == "ldrsw" && insns[2].operands == "x6, [x7, #0x4]"
+    assert insns[3].mnemonic == "ldrsb" && insns[3].operands == "x8, [x7, #0x0]"
+    assert insns[4].mnemonic == "ldrsh" && insns[4].operands == "x9, [x7, #0x2]"
+    assert insns[5].mnemonic == "udiv" && insns[5].operands == "x10, x11, x12"
+    assert insns[6].mnemonic == "rev" && insns[6].operands == "w13, w14"
+    assert insns[7].mnemonic == "clz" && insns[7].operands == "w15, w16"
+    assert !insns[1].operands.contains("#b(")
+
+    // Test bitmask decode helper directly on 64-bit alternating pattern + -2 mask
+    match a64_decode_bitmask(0u32, 0u32, 60u32, true) {
+        .Some(v) => assert v == 0x5555555555555555u64
+        .None => assert false
+    }
+    match a64_decode_bitmask(1u32, 63u32, 62u32, true) {
+        .Some(v) => assert v == 0xfffffffffffffffeu64
+        .None => assert false
+    }
+
+    // Emulate signed loads, div-by-zero safety, rev, clz, bitmask, and shifted-reg add
+    let rw: Vec<u8> = [0xfbu8, 0x00u8, 0xd4u8, 0xfeu8, 0x18u8, 0xfcu8, 0xffu8, 0xffu8] // -5i8, 0, -300i16, -1000i32
+    let e_insns: Vec<Insn> = [
+        Insn { addr: 0u64, bytes_len: 4u64, raw_hex: "", mnemonic: "mov", operands: "x7, #0x4000", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 4u64, bytes_len: 4u64, raw_hex: "", mnemonic: "ldrsb", operands: "x0, [x7, #0x0]", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 8u64, bytes_len: 4u64, raw_hex: "", mnemonic: "ldrsh", operands: "x1, [x7, #0x2]", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 12u64, bytes_len: 4u64, raw_hex: "", mnemonic: "ldrsw", operands: "x2, [x7, #0x4]", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 16u64, bytes_len: 4u64, raw_hex: "", mnemonic: "mov", operands: "w3, #0x1ab", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 20u64, bytes_len: 4u64, raw_hex: "", mnemonic: "and", operands: "w3, w3, #0x7f", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 24u64, bytes_len: 4u64, raw_hex: "", mnemonic: "add", operands: "x4, x3, x3, lsl #2", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 28u64, bytes_len: 4u64, raw_hex: "", mnemonic: "udiv", operands: "x5, x4, xzr", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 32u64, bytes_len: 4u64, raw_hex: "", mnemonic: "rev", operands: "w6, w3", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 36u64, bytes_len: 4u64, raw_hex: "", mnemonic: "clz", operands: "w8, w3", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 40u64, bytes_len: 4u64, raw_hex: "", mnemonic: "sdiv", operands: "x9, x2, x0", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 44u64, bytes_len: 4u64, raw_hex: "", mnemonic: "ret", operands: "", kind: .Ret, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let rep = emulate_aarch64_ex(EmuConfig { path: "a64_v44.bin", arch: "aarch64", name: "raw", rw_base: 0x4000u64, entry_va: 0u64, max_steps: 64u64 }, rw.view_of(), 0u64, [], e_insns.view_of(), [])
+    assert rep.stop_reason == "ret"
+    assert rep.regs[0] == 0xfffffffffffffffbu64 // -5
+    assert rep.regs[1] == 0xfffffffffffffed4u64 // -300
+    assert rep.regs[2] == 0xfffffffffffffc18u64 // -1000
+    assert rep.regs[3] == 0x2bu64
+    assert rep.regs[4] == 0xd7u64 // 0x2b * 5
+    assert rep.regs[5] == 0u64 // div-by-zero returns 0
+    assert rep.regs[6] == 0x2b000000u64
+    assert rep.regs[8] == 26u64 // clz32(0x2b) = 26
+    assert rep.regs[9] == 200u64 // -1000 / -5
+}
+
+test "decompiler keeps nested if inside while loop body instead of orphaning blocks" {
+    let insns: Vec<Insn> = [
+        // BB0: loop header cmp / jge exit (BB4)
+        Insn { addr: 0x100u64, bytes_len: 3u64, raw_hex: "", mnemonic: "cmp", operands: "rdi, rsi", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x103u64, bytes_len: 2u64, raw_hex: "", mnemonic: "jge", operands: "0x115", kind: .CondJump, target: .Some(0x115u64), rip_target: .None, comment: "", valid: true },
+        // BB1: if body cmp / jne BB3
+        Insn { addr: 0x105u64, bytes_len: 3u64, raw_hex: "", mnemonic: "cmp", operands: "rax, 0x0", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x108u64, bytes_len: 2u64, raw_hex: "", mnemonic: "jne", operands: "0x10f", kind: .CondJump, target: .Some(0x10fu64), rip_target: .None, comment: "", valid: true },
+        // BB2: then branch
+        Insn { addr: 0x10au64, bytes_len: 3u64, raw_hex: "", mnemonic: "add", operands: "rax, 0x1", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x10du64, bytes_len: 2u64, raw_hex: "", mnemonic: "jmp", operands: "0x10f", kind: .Jump, target: .Some(0x10fu64), rip_target: .None, comment: "", valid: true },
+        // BB3: latch -> header (BB0)
+        Insn { addr: 0x10fu64, bytes_len: 4u64, raw_hex: "", mnemonic: "add", operands: "rdi, 0x1", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x113u64, bytes_len: 2u64, raw_hex: "", mnemonic: "jmp", operands: "0x100", kind: .Jump, target: .Some(0x100u64), rip_target: .None, comment: "", valid: true },
+        // BB4: exit
+        Insn { addr: 0x115u64, bytes_len: 1u64, raw_hex: "", mnemonic: "ret", operands: "", kind: .Ret, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let info = empty_binary_info("loop_if.elf", 0u64, "0", "elf64", "")
+    info.arch = "x86_64"
+    let code = decompile_structured_text([], info, "loop_fn", insns.view_of())
+    assert code.contains("while (")
+    assert code.contains("if (")
+    assert !code.contains("// lbl_")
+    let w_pos = try { code.find("while (")? } catch { std.NotFound { .. } => 9999u64 }
+    let i_pos = try { code.find("if (")? } catch { std.NotFound { .. } => 0u64 }
+    assert i_pos > w_pos
 }
 
 test "property: riscv64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {

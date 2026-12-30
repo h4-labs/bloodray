@@ -179,18 +179,10 @@ priv fn decomp_emit_seq(
                     decomp_emit_body_stmts(mut out, stmts, bb_map[cur].view_of(), depth, true)
                     decomp_indent(mut out, depth)
                     out.push_str("while ($wcond) {\n")
-                    // Emit body blocks belonging to this loop (skip header & exit)
-                    let nxt = body_bb
-                    let inner_guard: u64 = 0u64
-                    while (nxt < cfg.blocks.len() && nxt != cur && decomp_contains(lb, nxt) && inner_guard < lb.len() + 2u64) {
-                        if emitted[nxt] { break }
-                        emitted[nxt] = true
-                        decomp_emit_body_stmts(mut out, stmts, bb_map[nxt].view_of(), depth + 1u64, true)
-                        match decomp_block_has_single_succ(cfg.edges.view_of(), nxt) {
-                            .Some(sn) => nxt = sn
-                            .None => break
-                        }
-                        inner_guard += 1u64
+                    // Emit structured body (supports nested if/if-else and loops) bounded by exit_bb and header
+                    if body_bb < cfg.blocks.len() && body_bb != cur && decomp_contains(lb, body_bb) {
+                        let stop_b: Option<u64> = if exit_bb < cfg.blocks.len() { .Some(exit_bb) } else { .Some(cur) }
+                        decomp_emit_seq(mut out, cfg, stmts, bb_map, mut emitted, body_bb, stop_b, depth + 1u64, lb.len() + 8u64)
                     }
                     decomp_indent(mut out, depth)
                     out.push_str("}\n")
