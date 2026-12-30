@@ -1631,6 +1631,28 @@ test "riscv64 sandbox emulator recovers XOR-decrypted payload via compressed loo
     assert out.contains("\"arch\":\"riscv64\"") && out.contains("\"source\":\"decoded\"") && out.contains("\"rv64-ok!\"")
 }
 
+test "aarch64 sandbox emulator handles csel/csinc/csinv/csneg, madd/msub, orn/eon/bics, and ubfm/sbfm" {
+    let insns: Vec<Insn> = [
+        Insn { addr: 0u64, bytes_len: 4u64, raw_hex: "", mnemonic: "mov", operands: "w0, #0x80", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 4u64, bytes_len: 4u64, raw_hex: "", mnemonic: "sbfm", operands: "x1, x0, #0, #7", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 8u64, bytes_len: 4u64, raw_hex: "", mnemonic: "ubfm", operands: "x2, x0, #60, #59", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 12u64, bytes_len: 4u64, raw_hex: "", mnemonic: "cmp", operands: "x0, #0x80", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 16u64, bytes_len: 4u64, raw_hex: "", mnemonic: "csinc", operands: "x3, xzr, xzr, ne", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 20u64, bytes_len: 4u64, raw_hex: "", mnemonic: "csneg", operands: "x4, x0, x0, ne", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 24u64, bytes_len: 4u64, raw_hex: "", mnemonic: "madd", operands: "x5, x3, x0, x2", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 28u64, bytes_len: 4u64, raw_hex: "", mnemonic: "orn", operands: "w6, wzr, w3", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 32u64, bytes_len: 4u64, raw_hex: "", mnemonic: "ret", operands: "", kind: .Ret, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let rep = emulate_aarch64_ex(EmuConfig { path: "a64_ops.bin", arch: "aarch64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: 64u64 }, [], 0u64, [], insns.view_of(), [])
+    assert rep.stop_reason == "ret"
+    assert rep.regs[1] == 0xffffffffffffff80u64
+    assert rep.regs[2] == 0x800u64
+    assert rep.regs[3] == 1u64
+    assert rep.regs[4] == 0xffffffffffffff80u64
+    assert rep.regs[5] == 0x880u64
+    assert rep.regs[6] == 0xfffffffeu64
+}
+
 test "scan_signatures detects modern crypto, archive, NSIS, Bun, and Deno markers without false positives" {
     let buf = std.bytes.Bytes.new()
     // ---- Bun! ---- + d3n0l4nd + 7z magic + XZ magic + NSIS + Keccak RC

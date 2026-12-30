@@ -418,18 +418,86 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             }
             pc += 1u64; continue
         }
-        if (mn == "and" || mn == "ands" || mn == "orr" || mn == "eor" || mn == "bic") && d_rs.0 {
+        if (mn == "and" || mn == "ands" || mn == "orr" || mn == "orn" || mn == "eor" || mn == "eon" || mn == "bic" || mn == "bics") && d_rs.0 {
             let n_rs = a64_reg_spec(q.1)
             let sv = a64_eval_val(q.2, st, d_rs.2)
             if n_rs.0 && sv.0 {
                 let a = ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3)
                 let b = sv.1
+                let nb = b ^ 0xffffffffffffffffu64
                 let res = match mn {
                     "and" => a & b
                     "ands" => { let r = a & b; a64_set_logic(mut st, r, d_rs.2); r }
                     "orr" => a | b
+                    "orn" => a | nb
                     "eor" => a ^ b
-                    _ => a & (b ^ 0xffffffffffffffffu64)
+                    "eon" => a ^ nb
+                    "bic" => a & nb
+                    _ => { let r = a & nb; a64_set_logic(mut st, r, d_rs.2); r }
+                }
+                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
+            }
+            pc += 1u64; continue
+        }
+        if (mn == "csel" || mn == "csinc" || mn == "csinv" || mn == "csneg") && d_rs.0 {
+            let n_rs = a64_reg_spec(q.1)
+            let m_rs = a64_reg_spec(q.2)
+            if n_rs.0 && m_rs.0 {
+                let cc = q.3.trim()
+                let taken = cc == "al" || a64_cond_ok(cc, st)
+                let res = if taken {
+                    ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3)
+                } else {
+                    let mv = ea64_rreg(st, m_rs.1, d_rs.2, m_rs.3)
+                    match mn {
+                        "csel" => mv
+                        "csinc" => std.u64.wrapping_add(mv, 1u64)
+                        "csinv" => mv ^ 0xffffffffffffffffu64
+                        _ => std.u64.wrapping_sub(0u64, mv)
+                    }
+                }
+                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
+            }
+            pc += 1u64; continue
+        }
+        if (mn == "madd" || mn == "msub") && d_rs.0 {
+            let n_rs = a64_reg_spec(q.1)
+            let m_rs = a64_reg_spec(q.2)
+            let a_rs = a64_reg_spec(q.3)
+            if n_rs.0 && m_rs.0 && a_rs.0 {
+                let prod = std.u64.wrapping_mul(ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3), ea64_rreg(st, m_rs.1, d_rs.2, m_rs.3))
+                let acc = ea64_rreg(st, a_rs.1, d_rs.2, a_rs.3)
+                let res = if mn == "madd" { std.u64.wrapping_add(acc, prod) } else { std.u64.wrapping_sub(acc, prod) }
+                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
+            }
+            pc += 1u64; continue
+        }
+        if (mn == "ubfm" || mn == "sbfm") && d_rs.0 {
+            let n_rs = a64_reg_spec(q.1)
+            let immr = (a64_parse_imm(q.2) ?? 0u64) & 63u64
+            let imms = (a64_parse_imm(q.3) ?? 0u64) & 63u64
+            if n_rs.0 {
+                let src = ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3)
+                let bits: u64 = if d_rs.2 { 64u64 } else { 32u64 }
+                let mask: u64 = if d_rs.2 { 0xffffffffffffffffu64 } else { 0xffffffffu64 }
+                let r_eff = immr & (bits - 1u64)
+                let s_eff = imms & (bits - 1u64)
+                let res: u64 = if s_eff >= r_eff {
+                    // Unsigned/signed extract or right shift (LSR/ASR/UXTB/UXTH/SXTB/SXTH/SXTW)
+                    let width = (s_eff - r_eff) + 1u64
+                    let wmask = if width >= 64u64 { 0xffffffffffffffffu64 } else { (1u64 << width) - 1u64 }
+                    let raw = (src >> r_eff) & wmask
+                    if mn == "sbfm" && width > 0u64 && width < 64u64 && ((raw >> (width - 1u64)) & 1u64) != 0u64 {
+                        (raw | (0xffffffffffffffffu64 << width)) & mask
+                    } else {
+                        raw & mask
+                    }
+                } else {
+                    // Left shift / insert at low bits (LSL: imms = bits - 1 - sh, immr = bits - sh)
+                    let sh = bits - r_eff
+                    let width = s_eff + 1u64
+                    let wmask = if width >= 64u64 { 0xffffffffffffffffu64 } else { (1u64 << width) - 1u64 }
+                    ((src & wmask) << sh) & mask
                 }
                 ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
             }
