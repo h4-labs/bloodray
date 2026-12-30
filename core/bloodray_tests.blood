@@ -1569,6 +1569,31 @@ test "IR lifter recovers 6-slot ABI register and lea stack args and clears stale
     assert ok
 }
 
+test "aarch64 sandbox emulator recovers XOR-decrypted payload via post-index strb loop" {
+    // adr x0, 0x24; movz w1, #9; movz w2, #0x5a;
+    // loop: ldrb w3, [x0, #0]; eor w3, w3, w2; strb w3, [x0], #1; subs w1, w1, #1; b.ne loop; ret
+    let sc: Vec<u8> = [
+        0x20u8, 0x01u8, 0x00u8, 0x10u8, 0x21u8, 0x01u8, 0x80u8, 0x52u8,
+        0x42u8, 0x0bu8, 0x80u8, 0x52u8, 0x03u8, 0x00u8, 0x40u8, 0x39u8,
+        0x63u8, 0x00u8, 0x02u8, 0x4au8, 0x03u8, 0x14u8, 0x00u8, 0x38u8,
+        0x21u8, 0x04u8, 0x00u8, 0x71u8, 0x81u8, 0xffu8, 0xffu8, 0x54u8,
+        0xc0u8, 0x03u8, 0x5fu8, 0xd6u8,
+        0x3bu8, 0x28u8, 0x37u8, 0x6cu8, 0x6eu8, 0x77u8, 0x35u8, 0x31u8, 0x7bu8,
+    ]
+    let out = bray_emulate_sec_arch(sc.view_of(), "a64_xor.bin", "raw", 512u64, true, "aarch64")
+    assert out.contains("\"arch\":\"aarch64\"") && out.contains("\"source\":\"decoded\"") && out.contains("\"arm64-ok!\"")
+}
+
+test "property: aarch64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(96u64)
+    let insns = disasm_aarch64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)
+    let rep = emulate_aarch64_ex(
+        EmuConfig { path: "fuzz_a64.bin", arch: "aarch64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: 64u64 },
+        raw.view_of(), 0u64, raw[0..0], insns.view_of(), raw.view_of()
+    )
+    assert rep.steps <= 64u64
+}
+
 test "property: x86_64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
     let raw = random.bytes(96u64)
     let insns = disasm_x86_64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.5.0
+- Added **`core/emulate_a64.blood` (`caps: []`, `deps: []`)**: zero-authority **sandboxed AArch64 micro-emulator** supporting `x0`–`x30`/`sp`/`xzr`/`wzr` (with exact 32-bit zero-extension), `NZCV` flags, 64 KB virtual stack, 16 KB writable mirror, 64 KB read-only `.rodata` window, interprocedural `bl`/`ret` calls, `b.<cond>`/`cbz`/`cbnz`/`tbz`/`tbnz`, `adr`/`adrp`, `mov`/`movz`/`movn`/`movk`, ALU, and `ldrb`/`ldrh`/`ldr`/`strb`/`strh`/`str`/`stp`/`ldp` (incl. pre/post-index writeback!).
+- Wired dual-ISA dispatch (`x86_64` + `aarch64`) into `bray_emulate_sec_arch`, `bray_emulate_func`, CLI (`bloodray emulate --raw --arch aarch64`), MCP, zero-import WASM, and Studio `Deobf` banner (`web/index.html`).
+- Expanded unit and seeded property tests (`69/69` tests, `22/22 × 200` seeds = `4,400` adversarial cases).
+
 ## 3.4.0
 - Expanded `core/ir.blood` (`lift_to_ir`) to **6-slot ABI call-argument recovery** (`rdi/rsi/rdx/rcx/r8/r9`, `x0`–`x5`, `a0`–`a5`).
 - Added **register-to-register `mov` and `lea` `&stack` argument propagation**, cleared stale hints when an argument register is overwritten by an untracked memory load (turning `__fprintf_chk@plt(stderr, 0x1, ": %s");` into `__fprintf_chk@plt(stderr, 0x1, ": %s", rax);` and `strerror_r@plt(rdi, rsi, 0x400);` into `strerror_r@plt(rdi, &[rsp+0x8], 0x400);`), and fixed `#demoPie` initial class in `web/index.html` (`btn active` instead of `btn primary`).

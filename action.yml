@@ -19,7 +19,7 @@ inputs:
   version:
     description: "BloodRay release tag to download (linux-x86_64)"
     required: false
-    default: "v3.4.0"
+    default: "v3.5.0"
 
 outputs:
   sarif:
