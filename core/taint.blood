@@ -72,12 +72,19 @@ priv fn taint_canon_reg(arch: str, raw: str) -> str {
     }
 }
 
+pub fn taint_abi_for(format: str, arch: str) -> str {
+    if format == "pe32+" && arch == "x86_64" { "x86_64_win64" } else { arch.clone() }
+}
+
 priv fn taint_arg_reg(arch: str, idx: u64) -> str {
     if arch == "aarch64" {
         return match idx { 0u64 => "x0", 1u64 => "x1", 2u64 => "x2", 3u64 => "x3", 4u64 => "x4", _ => "x5" }
     }
     if arch == "riscv" || arch == "riscv64" {
         return match idx { 0u64 => "a0", 1u64 => "a1", 2u64 => "a2", 3u64 => "a3", 4u64 => "a4", _ => "a5" }
+    }
+    if arch == "x86_64_win64" {
+        return match idx { 0u64 => "rcx", 1u64 => "rdx", 2u64 => "r8", 3u64 => "r9", _ => "" }
     }
     match idx { 0u64 => "rdi", 1u64 => "rsi", 2u64 => "rdx", 3u64 => "rcx", 4u64 => "r8", _ => "r9" }
 }
@@ -90,6 +97,9 @@ priv fn taint_is_abi_param(arch: str, canon_reg: str) -> bool {
     if arch == "riscv" || arch == "riscv64" {
         return canon_reg == "a0" || canon_reg == "a1" || canon_reg == "a2" || canon_reg == "a3"
             || canon_reg == "a4" || canon_reg == "a5" || canon_reg == "a6" || canon_reg == "a7"
+    }
+    if arch == "x86_64_win64" {
+        return canon_reg == "rcx" || canon_reg == "rdx" || canon_reg == "r8" || canon_reg == "r9"
     }
     canon_reg == "rdi" || canon_reg == "rsi" || canon_reg == "rdx"
         || canon_reg == "rcx" || canon_reg == "r8" || canon_reg == "r9"
@@ -107,6 +117,12 @@ priv fn taint_param_reg_idx(arch: str, r: str) -> Option<u64> {
         return match r {
             "a0" => .Some(0u64), "a1" => .Some(1u64), "a2" => .Some(2u64), "a3" => .Some(3u64),
             "a4" => .Some(4u64), "a5" => .Some(5u64), "a6" => .Some(6u64), "a7" => .Some(7u64),
+            _ => .None
+        }
+    }
+    if arch == "x86_64_win64" {
+        return match r {
+            "rcx" => .Some(0u64), "rdx" => .Some(1u64), "r8" => .Some(2u64), "r9" => .Some(3u64),
             _ => .None
         }
     }
@@ -214,6 +230,7 @@ priv fn taint_propagate_out_param(
     mut mems: std.SecureMap<str, str>
 ) {
     let areg = taint_arg_reg(arch, oidx)
+    if areg.len() == 0u64 { return }
     let val = match regs.get_cloned_str(areg) {
         .Some(v) => v,
         .None => return
@@ -249,6 +266,7 @@ priv fn taint_record_out_param(
 ) {
     if out_params.len() >= 16u64 { return }
     let areg = taint_arg_reg(arch, oidx)
+    if areg.len() == 0u64 { return }
     let pname_opt: Option<str> = match regs.get_cloned_str(areg) {
         .Some(v) => if v.starts_with("taint:param:") { .Some(v[12..v.len()].clone()) } else { .None },
         .None => if taint_is_abi_param(arch, areg) { .Some(areg.clone()) } else { .None }
@@ -327,23 +345,25 @@ priv fn taint_classify_arg(arch: str, regs: std.SecureMap<str, str>, args: [str]
     // Prefer exact live register provenance at the call site: IR arg hints can hold
     // stale register names after register swaps (e.g., RV64 `a0 = a1; a1 = a2`).
     let areg = taint_arg_reg(arch, idx)
-    match regs.get_cloned_str(areg) {
-        .Some(st) => {
-            if st.starts_with("const:") { return ("const", st[6..st.len()].clone()) }
-            if st.starts_with("imm:") { return ("imm", st[4..st.len()].clone()) }
-            if st.starts_with("taint:") { return ("taint", st[6..st.len()].clone()) }
-            if st.starts_with("mem:") { return ("mem", st[4..st.len()].clone()) }
-            return ("dynamic", st)
+    if areg.len() > 0u64 {
+        match regs.get_cloned_str(areg) {
+            .Some(st) => {
+                if st.starts_with("const:") { return ("const", st[6..st.len()].clone()) }
+                if st.starts_with("imm:") { return ("imm", st[4..st.len()].clone()) }
+                if st.starts_with("taint:") { return ("taint", st[6..st.len()].clone()) }
+                if st.starts_with("mem:") { return ("mem", st[4..st.len()].clone()) }
+                return ("dynamic", st)
+            }
+            .None => {}
         }
-        .None => {}
     }
     if idx < args.len() {
         let tok = args[idx].trim()
         if tok.starts_with("\"") { return ("const", tok.clone()) }
         if taint_is_imm_tok(tok) { return ("imm", tok.clone()) }
     }
-    if taint_is_abi_param(arch, areg) { ("taint", "param:$areg") }
-    else { ("unknown", areg) }
+    if areg.len() > 0u64 && taint_is_abi_param(arch, areg) { ("taint", "param:$areg") }
+    else { ("unknown", if areg.len() > 0u64 { areg } else { "stack:$idx" }) }
 }
 
 priv fn taint_find_reg_source(arch: str, regs: std.SecureMap<str, str>, expr: str) -> str {
@@ -396,7 +416,9 @@ priv fn taint_check_sink(
         return
     }
     if sym == "system" || sym == "popen" || sym == "_popen" || sym == "execve" || sym == "execl" || sym == "execlp" || sym == "execv" || sym == "execvp" || sym == "WinExec" || sym == "ShellExecuteA" || sym == "ShellExecuteW" || sym == "CreateProcessA" || sym == "CreateProcessW" {
-        let idx: u64 = if sym == "CreateProcessA" || sym == "CreateProcessW" { 1u64 } else { 0u64 }
+        let idx: u64 = if sym == "CreateProcessA" || sym == "CreateProcessW" { 1u64 }
+            else if sym == "ShellExecuteA" || sym == "ShellExecuteW" { 2u64 }
+            else { 0u64 }
         let cls = taint_classify_arg(arch, regs, args, idx)
         if cls.0 == "taint" || cls.0 == "mem" || cls.0 == "dynamic" {
             out.push(TaintFinding {
@@ -1137,6 +1159,7 @@ priv fn taint_collect_callees(
 pub fn analyze_taint_interproc(b: [u8], info: BinaryInfo, func_name: str, stmts: [IrStmt]) -> (Vec<TaintFinding>, Vec<TaintFuncSummary>) {
     let summaries: Vec<TaintFuncSummary> = []
     let sum_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", b))
+    let abi = taint_abi_for(info.format, info.arch)
     let ok_arch = info.arch == "x86_64" || info.arch == "aarch64" || info.arch == "riscv" || info.arch == "riscv64"
     if info.parse_error.len() == 0u64 && info.format != "wasm32" && ok_arch && stmts.len() > 0u64 {
         let sym_map: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sym", b))
@@ -1175,14 +1198,14 @@ pub fn analyze_taint_interproc(b: [u8], info: BinaryInfo, func_name: str, stmts:
         // Bounded 2-pass bottom-up fixed-point (handles chains & diamond graphs without recursion).
         let empty_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum0", b))
         for ci in 0..all_names.len() {
-            let sm = summarize_func_taint_with_summaries(info.arch, all_names[ci], all_stmts[ci].view_of(), b, [], empty_idx)
+            let sm = summarize_func_taint_with_summaries(abi, all_names[ci], all_stmts[ci].view_of(), b, [], empty_idx)
             if taint_summary_nonempty(sm) {
                 sum_idx.insert(all_names[ci].clone(), summaries.len())
                 summaries.push(sm)
             }
         }
         for ci in 0..all_names.len() {
-            let sm = summarize_func_taint_with_summaries(info.arch, all_names[ci], all_stmts[ci].view_of(), b, summaries.view_of(), sum_idx)
+            let sm = summarize_func_taint_with_summaries(abi, all_names[ci], all_stmts[ci].view_of(), b, summaries.view_of(), sum_idx)
             if taint_summary_nonempty(sm) {
                 match sum_idx.get_cloned_str(all_names[ci]) {
                     .Some(idx) if idx < summaries.len() => { summaries[idx] = sm }
@@ -1194,7 +1217,7 @@ pub fn analyze_taint_interproc(b: [u8], info: BinaryInfo, func_name: str, stmts:
             }
         }
     }
-    let res = taint_analyze_core(info.arch, func_name, stmts, b, summaries.view_of(), sum_idx, false)
+    let res = taint_analyze_core(abi, func_name, stmts, b, summaries.view_of(), sum_idx, false)
     (res.0, summaries)
 }
 

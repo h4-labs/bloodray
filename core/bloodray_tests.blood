@@ -1901,7 +1901,7 @@ test "dossier HTML and diff HTML render escaped taint findings and deltas" {
         provenance: "taint", source: "ret:<getenv>"
     }]
     let single = build_dossier_html_with_taint(info_a, [], [], [], [], tf.view_of())
-    assert single.contains("Dataflow Taint Audit (1)") && single.contains("ret:&lt;getenv&gt;") && !single.contains("<getenv>")
+    assert single.contains("Dataflow Taint Audit (1 findings, 0 summaries)") && single.contains("ret:&lt;getenv&gt;") && !single.contains("<getenv>")
     let diff_h = build_dossier_diff_html_with_taint(info_a, info_b, d, [], [], [], [], tf.view_of(), [])
     assert diff_h.contains("Dataflow Taint Deltas (+1 / -0)") && diff_h.contains("+NEW") && diff_h.contains("TAINT001")
 }
@@ -2218,4 +2218,40 @@ test "2-hop taint summaries compose and emit OASIS SARIF 2.1.0" {
     let sarif = emit_taint_sarif_json("demo.elf", "x86_64", "main", cres.0.view_of(), all.view_of())
     assert sarif.contains("\"version\":\"2.1.0\"") && sarif.contains("external/cwe/cwe-78")
     assert sarif.contains("dispatch_cmd->run_cmd->system") && sarif.contains("\"bloodray:summary_count\":2")
+}
+
+test "PE32+ Win64 MS x64 ABI tracks rcx/rdx/r8 and fixes ShellExecuteA arg2" {
+    assert taint_abi_for("pe32+", "x86_64") == "x86_64_win64"
+    assert taint_abi_for("elf64", "x86_64") == "x86_64"
+    let stmts: Vec<IrStmt> = [
+        // WinExec(rcx) with live-in rcx -> TAINT001 param:rcx
+        IrStmt { addr: 0x1000u64, op: "call", dst: "KERNEL32.dll!WinExec", src: "rcx, 1", pseudo: "", note: "" },
+        // WinExec("echo ok") -> 0 FP even though rdi is untouched
+        IrStmt { addr: 0x1010u64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+        IrStmt { addr: 0x1020u64, op: "addr", dst: "rcx", src: "[rip+0x40]", pseudo: "", note: "\"echo ok\"" },
+        IrStmt { addr: 0x1027u64, op: "call", dst: "KERNEL32.dll!WinExec", src: "\"echo ok\", 1", pseudo: "", note: "" },
+        // ShellExecuteA(0, "open", r8, ...) -> arg2 (r8) flagged, not arg0 (hwnd)
+        IrStmt { addr: 0x1030u64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+        IrStmt { addr: 0x1040u64, op: "assign", dst: "rcx", src: "0", pseudo: "", note: "" },
+        IrStmt { addr: 0x1043u64, op: "addr", dst: "rdx", src: "[rip+0x50]", pseudo: "", note: "\"open\"" },
+        IrStmt { addr: 0x104au64, op: "call", dst: "SHELL32.dll!ShellExecuteA", src: "0, \"open\", r8", pseudo: "", note: "" },
+        // GetEnvironmentVariableA("CMD", rdx=[rsp+0x20], 64) -> WinExec(rdx)
+        IrStmt { addr: 0x1050u64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+        IrStmt { addr: 0x1060u64, op: "addr", dst: "rdx", src: "[rsp+0x20]", pseudo: "", note: "" },
+        IrStmt { addr: 0x1065u64, op: "call", dst: "KERNEL32.dll!GetEnvironmentVariableA", src: "\"CMD\", rdx, 64", pseudo: "", note: "" },
+        IrStmt { addr: 0x106au64, op: "addr", dst: "rcx", src: "[rsp+0x20]", pseudo: "", note: "" },
+        IrStmt { addr: 0x106fu64, op: "call", dst: "KERNEL32.dll!WinExec", src: "rcx, 1", pseudo: "", note: "" },
+        // RegQueryValueExA stack arg 4 must not crash or confuse with r8/r9
+        IrStmt { addr: 0x1075u64, op: "call", dst: "ADVAPI32.dll!RegQueryValueExA", src: "rcx, rdx, 0, 0", pseudo: "", note: "" },
+    ]
+    let fs = analyze_taint_ir("x86_64_win64", "win_fn", stmts.view_of(), [])
+    assert fs.len() == 3u64
+    assert fs[0].sink == "WinExec" && fs[0].source == "param:rcx"
+    assert fs[1].sink == "ShellExecuteA" && fs[1].arg_index == 2u64 && fs[1].source == "param:r8"
+    assert fs[2].sink == "WinExec" && fs[2].source == "out:GetEnvironmentVariableA"
+    // Dossier renders callee summaries table cleanly with HTML escaping
+    let info = empty_binary_info("<pe>.exe", 64u64, "0", "pe32+", "")
+    let sums: Vec<TaintFuncSummary> = [TaintFuncSummary { func_name: "<wrap>", ret_source: "ret:getenv", sink_params: [], out_params: [], pass_through_params: [0u64] }]
+    let html = build_dossier_html_with_taint_and_summaries(info, [], [], [], [], fs.view_of(), sums.view_of())
+    assert html.contains("Callee Summaries (1)") && html.contains("&lt;wrap&gt;") && !html.contains("<wrap>")
 }

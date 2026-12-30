@@ -50,6 +50,18 @@ pub fn build_dossier_html_with_taint(
     recovered: [RecoveredStr],
     taint_findings: [TaintFinding]
 ) -> str {
+    build_dossier_html_with_taint_and_summaries(info, findings, caps, sigs, recovered, taint_findings, [])
+}
+
+pub fn build_dossier_html_with_taint_and_summaries(
+    info: BinaryInfo,
+    findings: [AuditFinding],
+    caps: [CapaMatch],
+    sigs: [SigMatch],
+    recovered: [RecoveredStr],
+    taint_findings: [TaintFinding],
+    taint_summaries: [TaintFuncSummary]
+) -> str {
     let out = std.bytes.Bytes.new()
     let p_esc = html_escape(info.path)
     out.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">")
@@ -136,7 +148,7 @@ pub fn build_dossier_html_with_taint(
     out.push_str("</div>")
 
     // Dataflow Taint Audit
-    out.push_str("<div class=\"card\"><h2>Dataflow Taint Audit (${taint_findings.len()})</h2>")
+    out.push_str("<div class=\"card\"><h2>Dataflow Taint Audit (${taint_findings.len()} findings, ${taint_summaries.len()} summaries)</h2>")
     if taint_findings.len() == 0u64 {
         out.push_str("<div class=\"muted\">No non-constant tainted arguments reached monitored sinks.</div>")
     } else {
@@ -144,6 +156,33 @@ pub fn build_dossier_html_with_taint(
         for tf in taint_findings {
             let tcls = if tf.severity == "critical" { "err" } else { "warn" }
             out.push_str("<tr><td>${html_escape(tf.rule_id)}</td><td>${html_escape(tf.cwe)}</td><td><span class=\"b $tcls\">${html_escape(tf.severity)}</span></td><td>${hex_u64(tf.call_addr)}</td><td>${html_escape(tf.sink)}(arg${tf.arg_index})</td><td>${html_escape(tf.provenance)}: ${html_escape(tf.source)}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+    }
+    if taint_summaries.len() > 0u64 {
+        out.push_str("<div class=\"muted\" style=\"margin-top:8px\">Callee Summaries (${taint_summaries.len()})</div>")
+        out.push_str("<table><thead><tr><th>Function</th><th>Ret Source</th><th>Sink Params</th><th>Out Params</th><th>Pass-Through</th></tr></thead><tbody>")
+        for sm in taint_summaries {
+            let sp_s = ""
+            for sp in sm.sink_params {
+                if sp_s.len() > 0u64 { sp_s.push(", ") }
+                sp_s.push("arg${sp.param_idx}-&gt;${html_escape(sp.sink)}")
+            }
+            let op_s = ""
+            for op in sm.out_params {
+                if op_s.len() > 0u64 { op_s.push(", ") }
+                op_s.push("arg${op.param_idx}:${html_escape(op.source)}")
+            }
+            let pt_s = ""
+            for p in sm.pass_through_params {
+                if pt_s.len() > 0u64 { pt_s.push(", ") }
+                pt_s.push("arg$p")
+            }
+            let rs_s = if sm.ret_source.len() > 0u64 { html_escape(sm.ret_source) } else { "—" }
+            let sp_out = if sp_s.len() > 0u64 { sp_s } else { "—" }
+            let op_out = if op_s.len() > 0u64 { op_s } else { "—" }
+            let pt_out = if pt_s.len() > 0u64 { pt_s } else { "—" }
+            out.push_str("<tr><td>${html_escape(sm.func_name)}</td><td>$rs_s</td><td>$sp_out</td><td>$op_out</td><td>$pt_out</td></tr>")
         }
         out.push_str("</tbody></table>")
     }
@@ -205,11 +244,15 @@ pub fn build_dossier_html(
 }
 
 priv fn collect_taint_for_dossier(b: [u8], info: BinaryInfo, path: str) -> Vec<TaintFinding> {
-    if info.parse_error.len() > 0u64 { return [] }
+    collect_taint_full_for_dossier(b, info, path).0
+}
+
+priv fn collect_taint_full_for_dossier(b: [u8], info: BinaryInfo, path: str) -> (Vec<TaintFinding>, Vec<TaintFuncSummary>) {
+    if info.parse_error.len() > 0u64 { return ([], []) }
     let res = decode_code_insns(b, path, "", 1024u64)
-    if res.3.len() > 0u64 || res.1.len() == 0u64 { return [] }
+    if res.3.len() > 0u64 || res.1.len() == 0u64 { return ([], []) }
     let stmts = lift_to_ir(b, res.0, res.1.view_of())
-    analyze_taint_interproc(b, res.0, res.2, stmts.view_of()).0
+    analyze_taint_interproc(b, res.0, res.2, stmts.view_of())
 }
 
 pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
@@ -217,7 +260,9 @@ pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
     let sigs = scan_signatures(b)
     let findings = audit_binary(info, sigs.view_of())
     let caps = infer_capabilities(info, sigs.view_of())
-    let taint_fs = collect_taint_for_dossier(b, info, path)
+    let taint_res = collect_taint_full_for_dossier(b, info, path)
+    let taint_fs = taint_res.0
+    let taint_sums = taint_res.1
     let recovered: Vec<RecoveredStr> = []
     let emu_arch = if info.arch == "riscv" { "riscv64" } else { info.arch.clone() }
     if info.parse_error.len() == 0u64 && (emu_arch == "x86_64" || emu_arch == "aarch64" || emu_arch == "riscv64") {
@@ -248,11 +293,12 @@ pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
         push_kv_u64(mut out, "capabilities_count", caps.len(), true)
         push_kv_u64(mut out, "signatures_count", sigs.len(), true)
         push_kv_u64(mut out, "taint_findings_count", taint_fs.len(), true)
+        push_kv_u64(mut out, "taint_summaries_count", taint_sums.len(), true)
         push_kv_u64(mut out, "recovered_strings_count", recovered.len(), true)
         out.push_byte(125u8)
         return std.text.from_utf8_lossy(out.view_of())
     }
-    build_dossier_html_with_taint(info, findings.view_of(), caps.view_of(), sigs.view_of(), recovered.view_of(), taint_fs.view_of())
+    build_dossier_html_with_taint_and_summaries(info, findings.view_of(), caps.view_of(), sigs.view_of(), recovered.view_of(), taint_fs.view_of(), taint_sums.view_of())
 }
 
 priv fn diff_findings_sets(base: [AuditFinding], tgt: [AuditFinding], key: std.crypto.SipKey) -> (Vec<AuditFinding>, Vec<AuditFinding>) {

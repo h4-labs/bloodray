@@ -23,33 +23,33 @@ flowchart LR
 | **Formats** | ELF32/ELF64 (LE/BE, `PT_NOTE`/`SHT_NOTE` build-id/ABI/Go BuildID/FDO/CORE, `.gnu_debuglink`), PE32/PE32+ (Rich Header, CodeView RSDS PDB, `imphash_sha256`, Authenticode `WIN_CERTIFICATE`, Export Forwarders, IAT call targets, Subsystem & TimeDateStamp), Mach-O 64 & Fat/Universal (`LC_CODE_SIGNATURE` SuperBlob & entitlements, `LC_FUNCTION_STARTS`, `LC_UUID`, `LC_LOAD_DYLINKER`, `LC_BUILD_VERSION`, `LC_VERSION_MIN_*`), WebAssembly v1 (`name`/`producers` custom sections) |
 | **Architectures** | `x86-64` (incl. VEX2/VEX3 AVX/AVX2/BMI1/BMI2), `AArch64` (ARMv8 `DecodeBitMasks`, signed loads `ldrsb`/`ldrsh`/`ldrsw`/`ldpsw`, `udiv`/`sdiv`/`rev*`/`clz`, BTI/PAC, AdvSIMD/FP), `RISC-V RV64IM+C` (16-bit compressed), `WASM` bytecode |
 | **Analysis** | Recursive/multi-root CFG, Cooper-Harvey-Kennedy dominators, natural loops, McCabe CC, RIP-rel xrefs + string previews, ELF PLT/GOT symbol resolution (`<sym>@plt` / `<sym>@GOT`), Tarjan SCC call graph, typed Micro-IR + **structured `while`/`do-while`/`if`/`if-else` decompiler** (incl. nested `if` inside `while` bodies), structural BinDiff (imports/sections/mitigations/3-gram Jaccard), stripped Go `pclntab` symbol recovery (Go 1.2–1.20+), stripped DWARF `.eh_frame` CIE/FDE function boundary recovery (`341/341` matched `readelf` on `/usr/bin/ls`) |
-| **Security** | 20-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY020`), 20-rule MITRE ATT&CK behavioral capability inference (`capa`: `CAPA001`–`CAPA020`), **CFG-aware parametric 2-hop inter-procedural taint engine** (`TAINT001`–`TAINT006`: `CWE-78`/`134`/`120`/`427`/`190`/`94` over 6-arg Micro-IR, conservative forward basic-block worklist lattice with `csel`/`cmov` `select` lifting, bounded 2-pass bottom-up `ret_source`/`sink_params`/`out_params`/`pass_through_params` summaries incl. tail-call wrappers & diamond call graphs, **OASIS SARIF 2.1.0 export**, RV64 `lui`/`auipc`+`addi` RO lifting, AArch64/RV64 stack load/store lifting, out-param buffer & stack-spill taint propagation, zero FPs on constant `.rodata` literals), **zero-authority triple-ISA sandboxed micro-emulator** (`x86-64` SSE2/`div`/`idiv`/`imul`/`adc`/`sbb`/`set*`/`cmov`/`bswap` + `AArch64` `csel`/`madd`/`ubfm`/`sbfm`/`udiv`/`sdiv`/signed loads + `RISC-V RV64IM+C` `mulh*` stack-string & XOR/ADD/ROL deobfuscation), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, multi-rule YARA-subset engine (hex wildcards, `wide`/`nocase`, boolean conditions), Itanium C++ / Rust legacy (`_ZN`) & v0 (`_R`) demangling |
+| **Security** | 20-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY020`), 20-rule MITRE ATT&CK behavioral capability inference (`capa`: `CAPA001`–`CAPA020`), **CFG-aware parametric 2-hop inter-procedural taint engine** (`TAINT001`–`TAINT006`: `CWE-78`/`134`/`120`/`427`/`190`/`94` over 6-arg Micro-IR, SysV AMD64 + **Windows PE32+ MS x64 ABI** `rcx`/`rdx`/`r8`/`r9` + AArch64 + RV64IM+C, conservative forward basic-block worklist lattice with `csel`/`cmov` `select` lifting, bounded 2-pass bottom-up `ret_source`/`sink_params`/`out_params`/`pass_through_params` summaries incl. tail-call wrappers & diamond call graphs, **OASIS SARIF 2.1.0 export**, RV64 `lui`/`auipc`+`addi` RO lifting, AArch64/RV64 stack load/store lifting, out-param buffer & stack-spill taint propagation, zero FPs on constant `.rodata` literals), **zero-authority triple-ISA sandboxed micro-emulator** (`x86-64` SSE2/`div`/`idiv`/`imul`/`adc`/`sbb`/`set*`/`cmov`/`bswap` + `AArch64` `csel`/`madd`/`ubfm`/`sbfm`/`udiv`/`sdiv`/signed loads + `RISC-V RV64IM+C` `mulh*` stack-string & XOR/ADD/ROL deobfuscation), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, multi-rule YARA-subset engine (hex wildcards, `wide`/`nocase`, boolean conditions), Itanium C++ / Rust legacy (`_ZN`) & v0 (`_R`) demangling |
 | **Delivery** | Native CLI, 16-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 22-export 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte incl. `bray_taint_sarif`), offline GitHub Pages Studio with 1-click 2-hop `Taint Demo` (`4` live callee summaries) + `Download Taint SARIF`, single/diff HTML dossier export (incl. `+NEW`/`-FIXED` taint deltas) & live triple-ISA x86-64/ARM64/RV64 XOR deobfuscator |
 
-## Measured Local Performance (Linux x86-64, 1.65 MB self-ELF / 1.31 MB WASM)
+## Measured Local Performance (Linux x86-64, 1.66 MB self-ELF / 1.32 MB WASM)
 
 Measured via `python3 scripts/bench.py ./bloodray ./web/bloodray.wasm` (median of 5 runs):
 
 | Operation | Median Latency |
 |---|---|
-| `inspect` (1.65 MB ELF64) | 7.38 ms |
-| `inspect` (1.31 MB `bloodray.wasm`) | 3.77 ms |
-| `strings` (ASCII + UTF-16LE) | 2.81 ms |
-| `disasm` (1,024 x86-64 insns) | 9.36 ms |
-| `cfg` (1,024 insns, dominators + loops) | 8.38 ms |
-| `xrefs` (1,024 insns + string previews) | 8.68 ms |
-| `callgraph` (1,024 insns + Tarjan SCC) | 7.86 ms |
-| `ir` (512 insns -> pseudocode) | 9.43 ms |
-| `sigs` (27 XOR-masked signatures) | 13.33 ms |
-| `audit` (20-rule SARIF 2.1.0) | 17.31 ms |
-| `diff` (1.65 MB ELF64 vs 1.31 MB WASM) | 18.63 ms |
+| `inspect` (1.66 MB ELF64) | 6.89 ms |
+| `inspect` (1.32 MB `bloodray.wasm`) | 3.90 ms |
+| `strings` (ASCII + UTF-16LE) | 2.90 ms |
+| `disasm` (1,024 x86-64 insns) | 8.85 ms |
+| `cfg` (1,024 insns, dominators + loops) | 8.10 ms |
+| `xrefs` (1,024 insns + string previews) | 8.59 ms |
+| `callgraph` (1,024 insns + Tarjan SCC) | 7.90 ms |
+| `ir` (512 insns -> pseudocode) | 9.63 ms |
+| `sigs` (27 XOR-masked signatures) | 13.12 ms |
+| `audit` (20-rule SARIF 2.1.0) | 17.48 ms |
+| `diff` (1.66 MB ELF64 vs 1.32 MB WASM) | 18.69 ms |
 
 ## Verification Gates
 
 Every pull request runs:
 - `blood check` (`caps: []` / `deps: []` / `test_caps: []` enforced by compiler)
 - `blood lint` (`ok: 0 lint findings` — 0 errors, 0 warnings, 0 advice)
-- `blood test` + `blood test --seeds 200` (93 unit tests; 25 `std.Tape` properties = 5,000 adversarial cases)
+- `blood test` + `blood test --seeds 200` (94 unit tests; 25 `std.Tape` properties = 5,000 adversarial cases)
 - `tests/run_leak_controls.sh` (10 negative controls rejected with `service_wiring`)
 - `scripts/oracle_x86_64.py` (differential check vs GNU `objdump -d -M intel` on both default and `-mavx2 -mfma -mbmi -mbmi2` GCC builds)
 - `scripts/oracle_cross_arch.py` (`clang-21` AArch64 + RISC-V RV64GC decode coverage + GNU cross-`objdump` boundary check in CI)
@@ -95,7 +95,7 @@ gh attestation verify bloodray --owner h4-labs
 ### GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v5.3.0
+- uses: h4-labs/bloodray@v5.4.0
   with:
     target: dist/app
     baseline: prev/app
