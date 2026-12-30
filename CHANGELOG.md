@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5.0
+- Upgraded `core/diff.blood` with **function-level structural BinDiff** (`diff_common_funcs`): compares up to 64 common named `FUNC` symbols across ELF/PE/Mach-O binaries via per-function mnemonic 3-gram Jaccard similarity, emitting `unchanged_funcs` and `changed_funcs` (`name`, `addr_a`, `addr_b`, `size_a`, `size_b`, `similarity_permille`) in JSON, CLI text, and Browser Studio Tab `9`.
+- Expanded unit tests (`58/58` tests, `19/19 × 200` seeds = `3,800` adversarial cases).
+
 ## 2.4.0
 - Added **live-in ABI parameter inference** (`core/decompile_cfg.blood` `infer_abi_params`): performs `def/use` register scanning across System V AMD64 (`rdi, rsi, rdx, rcx, r8, r9`), AArch64 (`x0`–`x7`), and RISC-V (`a0`–`a7`) up to the first call/ret, emitting signatures like `fn sub_0x6b90(rdi, rsi)` and `fn sub_0x6a60(rdx)` while ignoring registers defined before use.
 - Added **Export SVG** buttons for CFG (Tab `3`) and Call Graph (Tab `5`) plus **clickable `From` / `To` cross-reference jumps** into Disasm (Tab `6`) in the zero-upload Browser Studio (`web/index.html`, zero `innerHTML`).

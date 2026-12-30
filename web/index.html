@@ -1345,6 +1345,7 @@
           ...(diff.added_imports || []).map((x) => el("div", { class: "diff-add", text: `+ import ${x}` })),
           ...(diff.removed_imports || []).map((x) => el("div", { class: "diff-rm", text: `- import ${x}` })),
           ...(diff.section_deltas || []).map((s) => el("div", { class: "muted", text: `[${s.status}] ${s.name}: ${s.size_a} → ${s.size_b} B (entropy ${s.entropy_a} → ${s.entropy_b})` })),
+          ...(diff.changed_funcs || []).map((f) => el("div", { class: "diff-mod", text: `~ func ${f.name}: sim=${f.similarity_permille}/1000 (${f.size_a} → ${f.size_b} B)` })),
         ]));
       } else {
         root.appendChild(el("div", { class: "card muted", text: "Load Binary B (or click 'Demo BinDiff (PIE vs Weak)') to run structural patch diffing." }));

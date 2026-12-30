@@ -1281,3 +1281,59 @@ test "decompiler infers live-in ABI parameters across x86_64 and aarch64" {
     ]
     assert infer_abi_params("aarch64", s3.view_of()) == "x0, x1"
 }
+
+priv fn mk_diff_elf(code: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    // ELF64 header (64B) + 1 PT_LOAD (56B) + 4 section hdrs (null + .text + .symtab + .strtab)
+    b.push_u32_be(0x7f454c46u32)
+    b.push_byte(2u8); b.push_byte(1u8); b.push_byte(1u8)
+    while (b.len() < 16u64) { b.push_byte(0u8) }
+    b.push_u16_le(2u16); b.push_u16_le(62u16); b.push_u32_le(1u32)
+    b.push_u64_le(0x400100u64); b.push_u64_le(64u64); b.push_u64_le(0x180u64)
+    b.push_u32_le(0u32); b.push_u16_le(64u16); b.push_u16_le(56u16); b.push_u16_le(1u16)
+    b.push_u16_le(64u16); b.push_u16_le(4u16); b.push_u16_le(3u16)
+    // PT_LOAD at 64: off=0x100, va=0x400100, sz=0x40
+    b.push_u32_le(1u32); b.push_u32_le(5u32)
+    b.push_u64_le(0x100u64); b.push_u64_le(0x400100u64); b.push_u64_le(0x400100u64)
+    b.push_u64_le(0x40u64); b.push_u64_le(0x40u64); b.push_u64_le(0x1000u64)
+    while (b.len() < 0x100u64) { b.push_byte(0u8) }
+    // Code at 0x100 (0x400100)
+    b.push_bytes(code)
+    while (b.len() < 0x140u64) { b.push_byte(0x90u8) }
+    // .symtab at 0x140: 1 null + 1 FUNC symbol "target" (name_off=1, info=0x12 GLOBAL FUNC, shndx=1, va=0x400100, size=code.len())
+    for _ in 0..24 { b.push_byte(0u8) }
+    b.push_u32_le(1u32); b.push_byte(0x12u8); b.push_byte(0u8); b.push_u16_le(1u16)
+    b.push_u64_le(0x400100u64); b.push_u64_le(code.len())
+    // .strtab at 0x170: "\0target\0" + ".text\0"
+    b.push_byte(0u8); b.push_str("target"); b.push_byte(0u8); b.push_str(".text"); b.push_byte(0u8)
+    while (b.len() < 0x180u64) { b.push_byte(0u8) }
+    // Shdr 0: NULL
+    for _ in 0..64 { b.push_byte(0u8) }
+    // Shdr 1: .text
+    b.push_u32_le(8u32); b.push_u32_le(1u32); b.push_u64_le(6u64)
+    b.push_u64_le(0x400100u64); b.push_u64_le(0x100u64); b.push_u64_le(0x40u64)
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u64_le(1u64); b.push_u64_le(0u64)
+    // Shdr 2: .symtab (link=3)
+    b.push_u32_le(0u32); b.push_u32_le(2u32); b.push_u64_le(0u64)
+    b.push_u64_le(0u64); b.push_u64_le(0x140u64); b.push_u64_le(48u64)
+    b.push_u32_le(3u32); b.push_u32_le(1u32); b.push_u64_le(8u64); b.push_u64_le(24u64)
+    // Shdr 3: .strtab
+    b.push_u32_le(0u32); b.push_u32_le(3u32); b.push_u64_le(0u64)
+    b.push_u64_le(0u64); b.push_u64_le(0x170u64); b.push_u64_le(16u64)
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u64_le(1u64); b.push_u64_le(0u64)
+    let out: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { out.push(v[i]) }
+    out
+}
+
+test "bindiff detects changed vs unchanged named functions across ELF64 binaries" {
+    let ca: Vec<u8> = [0x31u8, 0xc0u8, 0xffu8, 0xc0u8, 0xc3u8] // xor eax,eax; inc eax; ret
+    let cb: Vec<u8> = [0x31u8, 0xc0u8, 0x48u8, 0x89u8, 0xd8u8, 0x50u8, 0xc3u8] // xor; mov rax,rbx; push rax; ret
+    let a = mk_diff_elf(ca.view_of())
+    let b = mk_diff_elf(cb.view_of())
+    let d = diff_binaries(a.view_of(), b.view_of(), "a.elf", "b.elf")
+    assert !d.identical
+    assert d.changed_funcs.len() == 1u64
+    assert d.changed_funcs[0].name == "target" && d.changed_funcs[0].sim_permille < 1000u64
+}
