@@ -12,7 +12,7 @@ flowchart LR
     C --> D["x86-64 (+AVX2/BMI2) / AArch64 / RV64IM+C / WASM"]
     C --> A["CFG / dominators / loops / xrefs / SCC / Micro-IR / BinDiff / SARIF 2.1.0"]
     A --> CLI["CLI + 16-tool MCP 2026-07-28 ([.Fs, .Stdio, .Env])"]
-    A --> W["bloodray.wasm (caps: [], 21 exports, 0 imports)"]
+    A --> W["bloodray.wasm (caps: [], 22 exports, 0 imports)"]
     W --> Web["Offline Interactive Browser Studio"]
 ```
 
@@ -24,7 +24,7 @@ flowchart LR
 | **Architectures** | `x86-64` (incl. VEX2/VEX3 AVX/AVX2/BMI1/BMI2), `AArch64` (ARMv8 `DecodeBitMasks`, signed loads `ldrsb`/`ldrsh`/`ldrsw`/`ldpsw`, `udiv`/`sdiv`/`rev*`/`clz`, BTI/PAC, AdvSIMD/FP), `RISC-V RV64IM+C` (16-bit compressed), `WASM` bytecode |
 | **Analysis** | Recursive/multi-root CFG, Cooper-Harvey-Kennedy dominators, natural loops, McCabe CC, RIP-rel xrefs + string previews, ELF PLT/GOT symbol resolution (`<sym>@plt` / `<sym>@GOT`), Tarjan SCC call graph, typed Micro-IR + **structured `while`/`do-while`/`if`/`if-else` decompiler** (incl. nested `if` inside `while` bodies), structural BinDiff (imports/sections/mitigations/3-gram Jaccard), stripped Go `pclntab` symbol recovery (Go 1.2–1.20+), stripped DWARF `.eh_frame` CIE/FDE function boundary recovery (`341/341` matched `readelf` on `/usr/bin/ls`) |
 | **Security** | 20-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY020`), 20-rule MITRE ATT&CK behavioral capability inference (`capa`: `CAPA001`–`CAPA020`), **CFG-aware parametric 2-hop inter-procedural taint engine** (`TAINT001`–`TAINT006`: `CWE-78`/`134`/`120`/`427`/`190`/`94` over 6-arg Micro-IR, conservative forward basic-block worklist lattice with `csel`/`cmov` `select` lifting, bounded 2-pass bottom-up `ret_source`/`sink_params`/`out_params`/`pass_through_params` summaries incl. tail-call wrappers & diamond call graphs, **OASIS SARIF 2.1.0 export**, RV64 `lui`/`auipc`+`addi` RO lifting, AArch64/RV64 stack load/store lifting, out-param buffer & stack-spill taint propagation, zero FPs on constant `.rodata` literals), **zero-authority triple-ISA sandboxed micro-emulator** (`x86-64` SSE2/`div`/`idiv`/`imul`/`adc`/`sbb`/`set*`/`cmov`/`bswap` + `AArch64` `csel`/`madd`/`ubfm`/`sbfm`/`udiv`/`sdiv`/signed loads + `RISC-V RV64IM+C` `mulh*` stack-string & XOR/ADD/ROL deobfuscation), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, multi-rule YARA-subset engine (hex wildcards, `wide`/`nocase`, boolean conditions), Itanium C++ / Rust legacy (`_ZN`) & v0 (`_R`) demangling |
-| **Delivery** | Native CLI, 16-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 21-export 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte), offline GitHub Pages Studio with 1-click `Taint Demo` ELF64 fixture & taint panel, single/diff HTML dossier export (incl. `+NEW`/`-FIXED` taint deltas) & live triple-ISA x86-64/ARM64/RV64 XOR deobfuscator |
+| **Delivery** | Native CLI, 16-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 22-export 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte incl. `bray_taint_sarif`), offline GitHub Pages Studio with 1-click 2-hop `Taint Demo` (`4` live callee summaries) + `Download Taint SARIF`, single/diff HTML dossier export (incl. `+NEW`/`-FIXED` taint deltas) & live triple-ISA x86-64/ARM64/RV64 XOR deobfuscator |
 
 ## Measured Local Performance (Linux x86-64, 1.65 MB self-ELF / 1.31 MB WASM)
 
@@ -56,7 +56,7 @@ Every pull request runs:
 - `scripts/oracle_emulate_cross.py` (`clang` + `ld.lld` triple-ISA emulation oracle running real x86-64, AArch64, and RV64IM+C ELF64 `entry_xor` + `entry_mix` kernels inside the `caps: []` sandbox)
 - `scripts/oracle_taint_cross.py` (120-case `gcc`/`clang`+`ld.lld` `-O0`/`-O1` triple-ISA taint differential oracle across x86-64, AArch64, and RV64IM+C incl. `out:fgets`/`out:read`, CFG branch lattice joins, 1-hop & 2-hop transitive parametric wrapper chains, and OASIS SARIF 2.1.0 output validation)
 - `scripts/test_mcp_stdio.py` (MCP `2026-07-28` 16-tool stdio check incl. `bray_taint`, `bray_emulate`, and `bray_dossier` diff mode)
-- Reproducible dual-build `bloodray.wasm` SHA-256 + `scripts/test_wasm_node.mjs` (`0` host imports, all 21 exports incl. `bray_taint`, live x86-64/AArch64/RV64 XOR emulation & single/diff XSS-safe dossiers, `CLI === WASM` parity)
+- Reproducible dual-build `bloodray.wasm` SHA-256 + `scripts/test_wasm_node.mjs` (`0` host imports, all 22 exports incl. `bray_taint` + `bray_taint_sarif`, live x86-64/AArch64/RV64 XOR emulation & single/diff XSS-safe dossiers, `CLI === WASM` parity)
 - `hashgraph-online/blood-scanner` (`v0.17.0` pinned SHA)
 
 ## Install
@@ -95,7 +95,7 @@ gh attestation verify bloodray --owner h4-labs
 ### GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v5.2.0
+- uses: h4-labs/bloodray@v5.3.0
   with:
     target: dist/app
     baseline: prev/app

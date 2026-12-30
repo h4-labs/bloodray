@@ -366,8 +366,12 @@ const taintWasm = JSON.parse(callBuf("bray_taint", raw, "bloodray.wasm", "code",
 if (taintWasm.schema !== "bloodray-taint/v1" || !Array.isArray(taintWasm.findings) || !Array.isArray(taintWasm.summaries)) {
   throw new Error(`unexpected bray_taint output: ${JSON.stringify(taintWasm)}`);
 }
+const taintSarifWasm = JSON.parse(callBuf("bray_taint_sarif", raw, "bloodray.wasm", "code", 64));
+if (taintSarifWasm.version !== "2.1.0" || taintSarifWasm.runs[0].tool.driver.rules.length !== 6) {
+  throw new Error(`unexpected bray_taint_sarif output: ${JSON.stringify(taintSarifWasm)}`);
+}
 
-console.log("PASS [wasm-node 2]: all 21 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch/dossier/dossier_diff/taint)");
+console.log("PASS [wasm-node 2]: all 22 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch/dossier/dossier_diff/taint/taint_sarif)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);
@@ -438,7 +442,15 @@ if (cliPath && fs.existsSync(cliPath)) {
   if (wasmTaint !== cliTaint) {
     throw new Error(`CLI !== WASM taint parity mismatch (wasm=${wasmTaint.length}, cli=${cliTaint.length})`);
   }
-  console.log(`PASS [wasm-node 8]: CLI === WASM byte-for-byte taint parity (${cliTaint.length} bytes)`);
+  const wasmTaintSarif = callBuf("bray_taint_sarif", cliBytes, cliPath, ".text", 128);
+  const cliTaintSarif = execFileSync(cliPath, ["taint", cliPath, "--section", ".text", "--count", "128", "--format", "sarif"], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  }).trim();
+  if (wasmTaintSarif !== cliTaintSarif) {
+    throw new Error(`CLI !== WASM taint_sarif parity mismatch (wasm=${wasmTaintSarif.length}, cli=${cliTaintSarif.length})`);
+  }
+  console.log(`PASS [wasm-node 8]: CLI === WASM byte-for-byte taint+taint_sarif parity (${cliTaint.length}/${cliTaintSarif.length} bytes)`);
 }
 
 console.log("ALL BLOODRAY WASM32 NODE TESTS PASSED");

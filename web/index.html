@@ -434,10 +434,12 @@
     }
 
     function makeDemoTaint() {
-      const buf = new Uint8Array(0x440);
+      const buf = new Uint8Array(0x4e0);
       const dv = new DataView(buf.buffer);
-      // ELF64 LE x86-64 executable: .text (0x100), .rodata (0x180), .shstrtab (0x1a0),
-      // 6 shdrs (0x200), .symtab (0x380), .strtab (0x3f8)
+      // ELF64 LE x86-64 executable with 2-hop wrapper chains:
+      //   entry_taint: load_env()->get_cmd()->getenv("BRAY_CMD") -> dispatch_cmd()->run_cmd()->system (TAINT001)
+      //                dispatch_cmd("echo ok") (0 FP constant literal)
+      //                printf(r12) (TAINT002 param:rdi)
       buf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
       dv.setUint16(16, 2, true); // ET_EXEC
       dv.setUint16(18, 62, true); // EM_X86_64
@@ -455,36 +457,26 @@
       // PHDR 0: PT_LOAD RX
       dv.setUint32(64, 1, true); dv.setUint32(68, 5, true);
       dv.setBigUint64(72, 0n, true); dv.setBigUint64(80, 0x400000n, true);
-      dv.setBigUint64(88, 0x400000n, true); dv.setBigUint64(96, 0x440n, true);
-      dv.setBigUint64(104, 0x440n, true); dv.setBigUint64(112, 0x1000n, true);
+      dv.setBigUint64(88, 0x400000n, true); dv.setBigUint64(96, 0x4e0n, true);
+      dv.setBigUint64(104, 0x4e0n, true); dv.setBigUint64(112, 0x1000n, true);
       // PHDR 1: PT_GNU_STACK RW (NX)
       dv.setUint32(120, 0x6474e551, true); dv.setUint32(124, 6, true);
       dv.setBigUint64(168, 16n, true);
 
-      // entry_taint:
-      //   mov r12, rdi; lea rdi, ["BRAY_CMD"]; call getenv; mov rdi, rax; call system (TAINT001 ret:getenv)
-      //   lea rdi, ["echo ok"]; call system (0 FP constant string)
-      //   mov rdi, r12; call printf (TAINT002 param:rdi); xor eax, eax; ret
       const code = [
-        0x49, 0x89, 0xfc,
-        0x48, 0x8d, 0x3d, 0x76, 0x00, 0x00, 0x00,
-        0xe8, 0x21, 0x00, 0x00, 0x00,
-        0x48, 0x89, 0xc7,
-        0xe8, 0x1b, 0x00, 0x00, 0x00,
-        0x48, 0x8d, 0x3d, 0x6b, 0x00, 0x00, 0x00,
-        0xe8, 0x0f, 0x00, 0x00, 0x00,
-        0x4c, 0x89, 0xe7,
-        0xe8, 0x09, 0x00, 0x00, 0x00,
-        0x31, 0xc0, 0xc3,
-        0x90, 0x90,
-        0xc3, 0x90, 0xc3, 0x90, 0xc3,
+        0x49, 0x89, 0xfc, 0xe8, 0x28, 0x00, 0x00, 0x00, 0x48, 0x89, 0xc7, 0xe8, 0x38, 0x00, 0x00, 0x00,
+        0x48, 0x8d, 0x3d, 0x72, 0x00, 0x00, 0x00, 0xe8, 0x2c, 0x00, 0x00, 0x00, 0x4c, 0x89, 0xe7, 0xe8,
+        0x38, 0x00, 0x00, 0x00, 0x31, 0xc0, 0xc3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xe9, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x3d, 0x41, 0x00, 0x00, 0x00, 0xe9,
+        0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xe9, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xe9, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc3, 0x00, 0xc3, 0x00, 0xc3, 0x00, 0x00, 0x00,
       ];
       buf.set(code, 0x100);
       buf.set(enc.encode("BRAY_CMD\0echo ok\0"), 0x180);
       const shstr = enc.encode("\0.text\0.rodata\0.shstrtab\0.symtab\0.strtab\0");
       buf.set(shstr, 0x1a0);
-      const strtab = enc.encode("\0entry_taint\0getenv\0system\0printf\0");
-      buf.set(strtab, 0x3f8);
+      const strtab = enc.encode("\0entry_taint\0load_env\0get_cmd\0dispatch_cmd\0run_cmd\0getenv\0system\0printf\0");
+      buf.set(strtab, 0x470);
 
       const writeShdr = (idx, nameOff, type, flags, addr, off, size, link, info, align, entsize) => {
         const b = 0x200 + idx * 64;
@@ -499,11 +491,11 @@
         dv.setBigUint64(b + 48, BigInt(align), true);
         dv.setBigUint64(b + 56, BigInt(entsize), true);
       };
-      writeShdr(1, 1, 1, 6, 0x400100, 0x100, 0x38, 0, 0, 16, 0);        // .text
+      writeShdr(1, 1, 1, 6, 0x400100, 0x100, 0x60, 0, 0, 16, 0);        // .text
       writeShdr(2, 7, 1, 2, 0x400180, 0x180, 0x11, 0, 0, 1, 0);         // .rodata
       writeShdr(3, 15, 3, 0, 0, 0x1a0, shstr.length, 0, 0, 1, 0);       // .shstrtab
-      writeShdr(4, 25, 2, 0, 0, 0x380, 120, 5, 1, 8, 24);               // .symtab
-      writeShdr(5, 33, 3, 0, 0, 0x3f8, strtab.length, 0, 0, 1, 0);      // .strtab
+      writeShdr(4, 25, 2, 0, 0, 0x380, 216, 5, 1, 8, 24);               // .symtab (9 entries)
+      writeShdr(5, 33, 3, 0, 0, 0x470, strtab.length, 0, 0, 1, 0);      // .strtab
 
       const writeSym = (idx, nameOff, info, shndx, va, sz) => {
         const b = 0x380 + idx * 24;
@@ -513,10 +505,14 @@
         dv.setBigUint64(b + 8, BigInt(va), true);
         dv.setBigUint64(b + 16, BigInt(sz), true);
       };
-      writeSym(1, 1, 0x12, 1, 0x400100, 0x2e);  // entry_taint
-      writeSym(2, 13, 0x12, 1, 0x400130, 1);    // getenv
-      writeSym(3, 20, 0x12, 1, 0x400132, 1);    // system
-      writeSym(4, 27, 0x12, 1, 0x400134, 1);    // printf
+      writeSym(1, 1, 0x12, 1, 0x400100, 39);   // entry_taint
+      writeSym(2, 13, 0x12, 1, 0x400130, 5);   // load_env
+      writeSym(3, 22, 0x12, 1, 0x400138, 12);  // get_cmd
+      writeSym(4, 30, 0x12, 1, 0x400148, 5);   // dispatch_cmd
+      writeSym(5, 43, 0x12, 1, 0x400150, 5);   // run_cmd
+      writeSym(6, 51, 0x12, 1, 0x400158, 1);   // getenv
+      writeSym(7, 58, 0x12, 1, 0x40015a, 1);   // system
+      writeSym(8, 65, 0x12, 1, 0x40015c, 1);   // printf
       return buf;
     }
 
@@ -1531,10 +1527,16 @@
         const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "binary"}.taint.json` });
         a.click();
       }});
+      const dlTaintSarif = el("button", { class: "btn", text: "Download Taint SARIF", onclick: () => {
+        const s = callWasm("bray_taint_sarif", binA, nameA, getSec(), 512);
+        const blob = new Blob([s], { type: "application/sarif+json" });
+        const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "binary"}.taint.sarif.json` });
+        a.click();
+      }});
       root.appendChild(el("div", { class: "card", style: "margin-bottom:14px" }, [
         el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px" }, [
           el("h3", { style: "margin:0", text: `CFG-Aware 2-Hop Parametric Taint Audit — CWE-78/134/120/427/190/94 (${taint.count || 0} findings, ${taint.summary_count || 0} summaries)` }),
-          dlTaint,
+          el("div", { style: "display:flex;gap:6px" }, [dlTaint, dlTaintSarif]),
         ]),
         taint.findings && taint.findings.length
           ? el("table", null, [
