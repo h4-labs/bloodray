@@ -131,8 +131,11 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
     let nsyms: u64 = 0u64
     let stroff: u64 = 0u64
     let strsize: u64 = 0u64
+    let ind_symoff: u64 = 0u64
+    let n_ind_syms: u64 = 0u64
     let fs_off: u64 = 0u64
     let fs_sz: u64 = 0u64
+    let stub_secs: Vec<MachoStubSec> = []
 
     let cmd_lim = if ncmds < MAX_SECTIONS { ncmds } else { MAX_SECTIONS }
     let pos = base_off + 32u64
@@ -179,6 +182,12 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
                 let s_addr = rd_u64(b, so + 32u64, le) ?? 0u64
                 let s_size = rd_u64(b, so + 40u64, le) ?? 0u64
                 let s_off = (rd_u32(b, so + 48u64, le) ?? 0u32).to_u64()
+                let s_flags = rd_u32(b, so + 64u64, le) ?? 0u32
+                let s_res1 = (rd_u32(b, so + 68u64, le) ?? 0u32).to_u64()
+                let s_res2 = (rd_u32(b, so + 72u64, le) ?? 0u32).to_u64()
+                if ((s_flags & 0xffu32) == 0x08u32 || sectname == "__stubs") && s_size > 0u64 && s_res2 > 0u64 {
+                    stub_secs.push(MachoStubSec { vaddr: s_addr, size: s_size, reserved1: s_res1, stride: s_res2 })
+                }
                 let f_off = base_off + s_off
                 let ent = if s_size > 0u64 && range_ok(s_end, f_off, s_size) {
                     let capped = if s_size > 2097152u64 { 2097152u64 } else { s_size }
@@ -266,6 +275,10 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
             let min = (ver >> 8u32) & 0xffu32
             let pat = ver & 0xffu32
             info.abi_tag = "$pname $maj.$min.$pat"
+        } else if cmd == 0x0bu32 && cmdsize >= 80u64 {
+            // LC_DYSYMTAB
+            ind_symoff = (rd_u32(b, pos + 56u64, le) ?? 0u32).to_u64()
+            n_ind_syms = (rd_u32(b, pos + 60u64, le) ?? 0u32).to_u64()
         } else if cmd == 0x02u32 && cmdsize >= 24u64 {
             // LC_SYMTAB
             symoff = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()
@@ -304,7 +317,8 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
         }
     }
 
-    // Parse nlist_64 symbols
+    // Parse nlist_64 symbols (preserving table index for LC_DYSYMTAB __stubs lookup)
+    let sym_names: Vec<str> = []
     if nsyms > 0u64 && strsize > 0u64 {
         let sym_base = base_off + symoff
         let str_base = base_off + stroff
@@ -319,9 +333,16 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
                 let strx = (rd_u32(b, no, le) ?? 0u32).to_u64()
                 let n_type = b[no + 4u64]
                 let n_value = rd_u64(b, no + 8u64, le) ?? 0u64
-                if strx == 0u64 || strx >= strsize { continue }
+                if strx == 0u64 || strx >= strsize {
+                    sym_names.push("")
+                    continue
+                }
                 let nm = rd_cstr(b, str_base + strx, strsize - strx)
-                if nm.len() == 0u64 { continue }
+                if nm.len() == 0u64 {
+                    sym_names.push("")
+                    continue
+                }
+                sym_names.push(nm.clone())
                 if nm == "___stack_chk_fail" || nm == "___stack_chk_guard" {
                     has_canary = true
                 }
@@ -349,6 +370,10 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
         }
     }
 
+    if n_ind_syms > 0u64 && stub_secs.len() > 0u64 && sym_names.len() > 0u64 {
+        let _ = resolve_macho_stubs(b, base_off + ind_symoff, n_ind_syms, s_end, le, stub_secs.view_of(), sym_names.view_of(), mut info)
+    }
+
     info.mitigations.pie = has_pie
     info.mitigations.nx = !allow_stack_exec && (no_heap_exec || info.arch == "aarch64")
     info.mitigations.relro = if is_signed { "full" } else { "partial" }
@@ -364,6 +389,60 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
     }
     compute_mitigation_score(mut info.mitigations, filetype == 2u32 || filetype == 6u32)
     info
+}
+
+@derive(Copy)
+pub struct MachoStubSec {
+    pub vaddr: u64
+    pub size: u64
+    pub reserved1: u64
+    pub stride: u64
+}
+
+pub fn resolve_macho_stubs(
+    b: [u8],
+    ind_base: u64,
+    n_ind: u64,
+    s_end: u64,
+    le: bool,
+    stub_secs: [MachoStubSec],
+    sym_names: [str],
+    mut info: BinaryInfo
+) -> u64 {
+    let added: u64 = 0u64
+    let key = derive_sip_key_bytes("bloodray.macho.stubs", b)
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    for sec in stub_secs {
+        if sec.stride == 0u64 || sec.stride > 64u64 || sec.size == 0u64 { continue }
+        let count = sec.size / sec.stride
+        let lim = if count < MAX_SYMBOLS { count } else { MAX_SYMBOLS }
+        for k in 0..lim {
+            if info.symbols.len() >= MAX_SYMBOLS { break }
+            let ind_idx = std.u64.wrapping_add(sec.reserved1, k)
+            if ind_idx >= n_ind { break }
+            let ent_off = std.u64.wrapping_add(ind_base, ind_idx * 4u64)
+            if !range_ok(s_end, ent_off, 4u64) || !range_ok(b.len(), ent_off, 4u64) { break }
+            let raw_sym_idx = rd_u32(b, ent_off, le) ?? 0u32
+            // Skip INDIRECT_SYMBOL_LOCAL (0x80000000) and INDIRECT_SYMBOL_ABS (0x40000000)
+            if (raw_sym_idx & 0xc0000000u32) != 0u32 { continue }
+            let si = raw_sym_idx.to_u64()
+            if si >= sym_names.len() { continue }
+            let sn = sym_names[si]
+            if sn.len() == 0u64 { continue }
+            let va = std.u64.wrapping_add(sec.vaddr, k * sec.stride)
+            let vk = hex_u64(va)
+            if !seen.contains_str(vk) {
+                seen.insert(vk, true)
+                info.symbols.push(Symbol {
+                    name: "$sn@stub", vaddr: va, size: sec.stride,
+                    bind: "STUB", sym_type: "FUNC", section: "__TEXT.__stubs",
+                    is_import: false, is_export: false, is_dynamic: true
+                })
+                added += 1u64
+            }
+        }
+    }
+    added
 }
 
 pub fn parse_macho_func_starts(
