@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0
+- Added `core/plt_got.blood` (`caps: []`, `deps: []`): resolves ELF `.plt`, `.plt.got`, and Intel IBT `.plt.sec` indirect jump trampolines against `SHT_RELA`/`SHT_REL` GOT/PLT relocations (`R_X86_64_GLOB_DAT`/`JUMP_SLOT`, `R_386_*`, `R_AARCH64_*`, `R_RISCV_JUMP_SLOT`), synthesizing `<sym>@plt` `FUNC` symbols before `.eh_frame` so named PLT stubs win in `xrefs`, `callgraph`, `ir`, and `decompile` (`111/111` exact match vs GNU `objdump` on `/usr/bin/ls`).
+- Upgraded `core/ir.blood` and `core/xrefs.blood` to resolve RIP-relative GOT slots (`<sym>@GOT`) on indirect calls (`__libc_start_main@GOT()`) and memory loads (`/* free@GOT */`).
+- Fixed WASM32 function-scoped analysis (`core/wasm_fmt.blood` `wasm_func_body_range` / `disasm_wasm_func_body` + `core/core.blood` `disasm_by_arch`) so `--func` / Studio symbol clicks decode the real WASM bytecode body for that function index instead of misinterpreting the index as an x86-64 file offset.
+- Added unit and seeded property tests for PLT/GOT and WASM32 function-scoped disasm (`53/53` tests, `18/18 × 200` seeds = `3,600` adversarial cases).
+
 ## 2.1.0
 - Fixed PE Export Directory symbol resolution (`core/pe.blood`) to resolve real function RVAs via `AddressOfFunctions` + `AddressOfNameOrdinals` (instead of name string RVAs) and detect **PE Export Forwarders** (`sym_type: "FORWARDER"`, `"name -> target"`).
 - Decoded exact Intel/GNU `objdump` SSE2 shift-immediate mnemonics (`psrlw`/`psraw`/`psllw`, `psrld`/`psrad`/`pslld`, `psrlq`/`psrldq`/`psllq`/`pslldq`) in `core/x86_64.blood`.

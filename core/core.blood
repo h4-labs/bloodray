@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "2.1.0"
+pub const VERSION: str = "2.2.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -29,6 +29,7 @@ pub fn inspect_bytes(b: [u8], path: str) -> BinaryInfo {
     if fmt == "elf64" || fmt == "elf32" || fmt == "elf" {
         let info = parse_elf(b, path, sha)
         extract_elf_notes(b, mut info)
+        let _ = extract_elf_plt_symbols(b, mut info)
         let _ = extract_eh_frame_funcs(b, mut info)
         let go_res = recover_gopclntab(b, mut info)
         if go_res.0 > 0u64 {
@@ -75,7 +76,9 @@ pub fn bray_sigs_json(b: [u8], path: str) -> str {
 }
 
 priv fn disasm_by_arch(b: [u8], arch: str, va: u64, off: u64, sz: u64, lim: u64) -> Vec<Insn> {
-    if arch == "aarch64" || arch == "arm64" {
+    if arch == "wasm32" || arch == "wasm" {
+        disasm_wasm_func_body(b, off, sz, lim)
+    } else if arch == "aarch64" || arch == "arm64" {
         disasm_aarch64(b, va, off, sz, lim)
     } else if arch == "riscv" || arch == "riscv64" {
         disasm_riscv64(b, va, off, sz, lim)
@@ -311,13 +314,39 @@ pub fn resolve_symbol_range(info: BinaryInfo, query: str, buf_len: u64) -> Optio
     }
 }
 
+priv fn resolve_symbol_range_bytes(b: [u8], info: BinaryInfo, query: str) -> Option<(u64, u64, u64, str)> {
+    if info.format != "wasm32" {
+        return resolve_symbol_range(info, query, b.len())
+    }
+    let q = query.trim()
+    if q.len() == 0u64 { return .None }
+    let qa_opt: Option<u64> = if q.starts_with("0x") || q.starts_with("0X") { parse_hex_or_dec(q) } else { .None }
+    for sym in info.symbols {
+        if sym.sym_type != "FUNC" { continue }
+        let matched = sym.name == q || match qa_opt { .Some(qa) => sym.vaddr == qa, .None => false }
+        if matched {
+            match wasm_func_body_range(b, info, sym.vaddr) {
+                .Some(rng) => return .Some((rng.0, rng.0, rng.1, sym.name.clone()))
+                .None => return .None
+            }
+        }
+    }
+    match qa_opt {
+        .Some(qa) => match wasm_func_body_range(b, info, qa) {
+            .Some(rng) => .Some((rng.0, rng.0, rng.1, "func_${qa}"))
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
 pub fn bray_func_disasm(b: [u8], path: str, func_q: str, max_insns: u64, as_json: bool) -> str {
     let info = inspect_bytes(b, path)
     if info.parse_error.len() > 0u64 {
         return if as_json { emit_disasm_json(path, info.arch, func_q, 0u64, [], info.parse_error) } else { emit_disasm_text(path, info.arch, func_q, [], info.parse_error) }
     }
     let lim = if max_insns == 0u64 { 512u64 } else if max_insns > 16384u64 { 16384u64 } else { max_insns }
-    match resolve_symbol_range(info, func_q, b.len()) {
+    match resolve_symbol_range_bytes(b, info, func_q) {
         .Some(r) => {
             let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
             if as_json {
@@ -343,7 +372,7 @@ pub fn bray_func_decompile(b: [u8], path: str, func_q: str, max_insns: u64, as_j
         }
     }
     let lim = if max_insns == 0u64 { 512u64 } else if max_insns > 16384u64 { 16384u64 } else { max_insns }
-    match resolve_symbol_range(info, func_q, b.len()) {
+    match resolve_symbol_range_bytes(b, info, func_q) {
         .Some(r) => {
             let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
             let cfg = build_flow_graph(r.3, insns.view_of(), b)
@@ -368,7 +397,7 @@ pub fn bray_func_decompile(b: [u8], path: str, func_q: str, max_insns: u64, as_j
 pub fn bray_func_flow_graph(b: [u8], path: str, func_q: str, max_insns: u64, fmt: str) -> str {
     let info = inspect_bytes(b, path)
     let lim = if max_insns == 0u64 { 512u64 } else if max_insns > 16384u64 { 16384u64 } else { max_insns }
-    match resolve_symbol_range(info, func_q, b.len()) {
+    match resolve_symbol_range_bytes(b, info, func_q) {
         .Some(r) => {
             let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
             let cfg = build_flow_graph(r.3, insns.view_of(), b)

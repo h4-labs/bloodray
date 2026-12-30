@@ -89,6 +89,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             }
         }
     }
+    add_got_relocs_to_sym_map(info, mut sym_map)
 
     let last_cmp_lhs = ""
     let last_cmp_rhs = ""
@@ -111,6 +112,11 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
                     note = "\"$rs\""
                     if d == "rdi" || d == "edi" || d == arg_reg0 { rdi_hint = "\"$rs\"" }
                     if d == "rsi" || d == "esi" { rsi_hint = "\"$rs\"" }
+                } else {
+                    match sym_map.get_cloned_str(hex_u64(rt)) {
+                        .Some(sn) => { note = sn }
+                        .None => {}
+                    }
                 }
             }
             .None => {}
@@ -151,7 +157,22 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             continue
         }
         if ins.kind == .IndirectCall {
-            out.push(IrStmt { addr: ins.addr, op: "icall", dst: d.clone(), src: "", pseudo: "(*$d)();", note: "" })
+            let got_tgt = match ins.rip_target {
+                .Some(rt) => sym_map.get_cloned_str(hex_u64(rt)) ?? ""
+                .None => ""
+            }
+            let args = if rdi_hint.len() > 0u64 && rsi_hint.len() > 0u64 {
+                "$rdi_hint, $rsi_hint"
+            } else if rdi_hint.len() > 0u64 {
+                rdi_hint.clone()
+            } else {
+                ""
+            }
+            let p = if got_tgt.len() > 0u64 { "$got_tgt($args);" } else { "(*$d)();" }
+            let ds = if got_tgt.len() > 0u64 { got_tgt } else { d.clone() }
+            out.push(IrStmt { addr: ins.addr, op: "icall", dst: ds, src: args, pseudo: p, note: "" })
+            rdi_hint = ""
+            rsi_hint = ""
             has_cmp = false
             continue
         }
