@@ -80,7 +80,7 @@ Every pull request runs:
 ### GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v1.8.0
+- uses: h4-labs/bloodray@v1.9.0
   with:
     target: dist/app
     baseline: prev/app
