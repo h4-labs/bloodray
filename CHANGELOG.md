@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.3.0
+- Expanded `core/emulate_a64.blood` AArch64 sandbox micro-emulator with `csel`/`csinc`/`csinv`/`csneg`, `madd`/`msub`, `orn`/`eon`/`bics`, and `ubfm`/`sbfm` bitfield/shift/sign-extension ops matching `core/aarch64.blood`.
+- Added unit test covering the new AArch64 conditional-select, multiply-accumulate, logical, and bitfield ops (`78/78` unit tests, `24/24 × 200` seeds = `4,800` adversarial cases).
+
 ## 4.2.0
 - Expanded `core/signatures.blood` with 9 XOR-masked (`0x5a`) modern crypto, archive, installer, and standalone JS runtime markers: `SHA-256 / BLAKE3 IV (LE)`, `Keccak/SHA-3 RC (LE)`, `Blowfish/Twofish Pi (LE/BE)`, `Nullsoft NSIS Installer`, `7-Zip Archive`, `XZ Stream`, `Bun Standalone Runtime`, and `Deno Standalone Runtime` (zero self-scan false positives).
 - Expanded `core/emulate.blood` x86-64 micro-emulator with `cmov*` conditional moves, `bswap`, `xchg`, and `cbw`/`cwde`/`cdqe` sign-extension ops.
