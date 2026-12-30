@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.0
+- Fixed stale WASM caching in Browser Studio (`web/index.html`): `fetch("bloodray.wasm", { cache: "no-cache" })` ensures Pages always revalidates the WASM binary against the loaded HTML version.
+- Expanded MITRE ATT&CK capability inference (`core/capa.blood`) with `CAPA015` (`T1056.001` Input Capture / Keylogging) and `CAPA016` (`T1113` Screen Capture).
+- Added offline **Download Inspect JSON** (Tab `1`) and **Download CAPA JSON** (Tab `9`) buttons in Browser Studio (`web/index.html`, zero `innerHTML`).
+- Expanded unit tests (`59/59` tests, `19/19 × 200` seeds = `3,800` adversarial cases).
+
 ## 2.5.0
 - Upgraded `core/diff.blood` with **function-level structural BinDiff** (`diff_common_funcs`): compares up to 64 common named `FUNC` symbols across ELF/PE/Mach-O binaries via per-function mnemonic 3-gram Jaccard similarity, emitting `unchanged_funcs` and `changed_funcs` (`name`, `addr_a`, `addr_b`, `size_a`, `size_b`, `similarity_permille`) in JSON, CLI text, and Browser Studio Tab `9`.
 - Expanded unit tests (`58/58` tests, `19/19 × 200` seeds = `3,800` adversarial cases).

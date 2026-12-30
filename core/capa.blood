@@ -268,6 +268,26 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
     ], "import", mut ev14)
     capa_push(mut out, CapaSpec { id: "CAPA014", technique_id: "T1105", tactic: "command-and-control", name: "Remote file or payload download APIs", confidence: "medium" }, ev14)
 
+    // CAPA015 — Input Capture / Keylogging (T1056.001)
+    let ev15: Vec<str> = []
+    capa_match_apis(av, [
+        "GetAsyncKeyState", "SetWindowsHookExA", "SetWindowsHookExW", "CGEventTapCreate"
+    ], "import", mut ev15)
+    capa_push(mut out, CapaSpec { id: "CAPA015", technique_id: "T1056.001", tactic: "collection", name: "Input capture or keyboard hook APIs", confidence: if ev15.len() >= 2u64 { "high" } else { "medium" } }, ev15)
+
+    // CAPA016 — Screen Capture (T1113)
+    let ev16: Vec<str> = []
+    let has_bitblt = false
+    let has_dc = false
+    for a in av {
+        if a == "BitBlt" || a == "PrintWindow" { has_bitblt = true; push_unique_capped(mut ev16, "import:$a", 12u64) }
+        if a == "GetDC" || a == "GetWindowDC" || a == "CreateCompatibleDC" { has_dc = true; push_unique_capped(mut ev16, "import:$a", 12u64) }
+        if a == "CGDisplayCreateImage" || a == "CGWindowListCreateImage" { push_unique_capped(mut ev16, "import:$a", 12u64) }
+    }
+    if (has_bitblt && has_dc) || capa_has_ev(ev16.view_of(), "CGDisplayCreateImage") || capa_has_ev(ev16.view_of(), "CGWindowListCreateImage") {
+        capa_push(mut out, CapaSpec { id: "CAPA016", technique_id: "T1113", tactic: "collection", name: "Screen capture APIs", confidence: "medium" }, ev16)
+    }
+
     out
 }
 

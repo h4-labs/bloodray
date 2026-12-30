@@ -665,6 +665,11 @@
         ? el("span", { class: "badge", text: `${label}: N/A` })
         : boolBadge(label, ok);
 
+      const dlInsp = el("button", { class: "btn", style: "margin-top:8px", text: "Download Inspect JSON", onclick: () => {
+        const blob = new Blob([JSON.stringify(info, null, 2)], { type: "application/json" });
+        const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "binary"}.inspect.json` });
+        a.click();
+      }});
       const metaCard = el("div", { class: "card" }, [
         el("h3", { text: "Binary Header" }),
         el("div", { class: "kv" }, [
@@ -693,6 +698,7 @@
           info.wasm_producers ? el("span", { class: "k", text: "wasm_producers" }) : null,
           info.wasm_producers ? el("span", { class: "v", text: info.wasm_producers }) : null,
         ]),
+        dlInsp,
       ]);
 
       const mitCard = el("div", { class: "card" }, [
@@ -1293,8 +1299,16 @@
 
     function renderAuditAndDiff(root) {
       const capa = ensureCapa();
+      const dlCapa = el("button", { class: "btn", text: "Download CAPA JSON", onclick: () => {
+        const blob = new Blob([JSON.stringify(capa, null, 2)], { type: "application/json" });
+        const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "binary"}.capa.json` });
+        a.click();
+      }});
       root.appendChild(el("div", { class: "card", style: "margin-bottom:14px" }, [
-        el("h3", { text: `Inferred Behavioral Capabilities — MITRE ATT&CK (${capa.count} matched)` }),
+        el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px" }, [
+          el("h3", { style: "margin:0", text: `Inferred Behavioral Capabilities — MITRE ATT&CK (${capa.count} matched)` }),
+          dlCapa,
+        ]),
         capa.capabilities && capa.capabilities.length
           ? el("table", null, [
               el("thead", null, [el("tr", null, ["ID", "ATT&CK", "Tactic", "Capability", "Conf", "Evidence"].map((h) => el("th", { text: h })))]),
@@ -1433,7 +1447,7 @@
     }
 
     async function init() {
-      const resp = await fetch("bloodray.wasm");
+      const resp = await fetch("bloodray.wasm", { cache: "no-cache" });
       wasmRaw = new Uint8Array(await resp.arrayBuffer());
       const mod = await WebAssembly.compile(wasmRaw);
       const imps = WebAssembly.Module.imports(mod);
