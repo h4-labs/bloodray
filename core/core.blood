@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "0.5.0"
+pub const VERSION: str = "0.6.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -474,13 +474,10 @@ pub fn bray_ir_out(b: [u8], path: str, target_section: str, max_insns: u64, as_j
 }
 
 pub fn bray_diff_placeholder(a: [u8], b: [u8]) -> str {
-    let out = std.bytes.Bytes.new()
-    out.push_byte(123u8)
-    push_kv_str(mut out, "schema", "bloodray-diff/v0", false)
-    push_kv_str(mut out, "version", VERSION, true)
-    push_kv_str(mut out, "sha256_a", sha256_hex(a), true)
-    push_kv_str(mut out, "sha256_b", sha256_hex(b), true)
-    push_kv_str(mut out, "status", "full BinDiff engine scheduled for v0.6.0", true)
-    out.push_byte(125u8)
-    std.text.from_utf8_lossy(out.view_of())
+    bray_diff_out(a, b, "a.bin", "b.bin", true)
+}
+
+pub fn bray_diff_out(a: [u8], b: [u8], name_a: str, name_b: str, as_json: bool) -> str {
+    let rep = diff_binaries(a, b, name_a, name_b)
+    if as_json { emit_diff_json(rep) } else { emit_diff_text(rep) }
 }

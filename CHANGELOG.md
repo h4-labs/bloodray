@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0
+- Added `core/diff.blood`: structural BinDiff engine computing SHA-256 identity, size/entropy deltas, section table diffs, added/removed imports/exports/functions, mitigation posture changes, and mnemonic 3-gram Jaccard similarity (`0..1000` permille) using HashDoS-safe `std.SecureMap`.
+- Added `diff <file_a> <file_b>` CLI subcommand and upgraded WASM `bray_diff` to full structural BinDiff JSON (`bloodray-diff/v1`).
+
 ## 0.5.0
 - Added `core/ir.blood`: typed Micro-IR lifter and readable C-like pseudocode emitter across x86-64, AArch64, and RISC-V RV64IM+C with comparison-to-branch recovery, zero-idiom propagation (`xor reg, reg -> reg = 0`), and `.rodata` string hints.
 - Added `core/audit.blood`: 18-rule binary security auditor (`BRAY001`–`BRAY018`) emitting OASIS SARIF 2.1.0 JSON for GitHub Code Scanning.

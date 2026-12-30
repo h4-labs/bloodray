@@ -29,6 +29,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--format json|mermaid]\n")
     write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
+    write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
     write_stdout("  bloodray mitigations <file> [--format json|text]\n")
     write_stdout("  bloodray hash <file> [--format json|text]\n")
     write_stdout("  bloodray version\n")
@@ -52,6 +53,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     }
 
     let file_path = ""
+    let file_b = ""
     let fmt = "json"
     let section = ""
     let addr_opt: Option<u64> = .None
@@ -124,6 +126,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         } else if file_path.len() == 0u64 {
             file_path = a
             i += 1u64
+        } else if file_b.len() == 0u64 && cmd == "diff" {
+            file_b = a
+            i += 1u64
         } else {
             std.sys.Stdio.eprintln("bloodray: unexpected positional argument '$a'")
             return 2u8
@@ -190,6 +195,21 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             return 0u8
         }
         let out = bray_audit_sarif(data.view_of(), file_path)
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "diff" {
+        if file_b.len() == 0u64 {
+            std.sys.Stdio.eprintln("bloodray: diff requires <file_a> <file_b>")
+            return 2u8
+        }
+        if fmt != "json" && fmt != "text" {
+            std.sys.Stdio.eprintln("bloodray: diff format must be json|text")
+            return 2u8
+        }
+        let data_b = read_file_bytes(file_b) ?? { return 1u8 }
+        let out = bray_diff_out(data.view_of(), data_b.view_of(), file_path, file_b, fmt == "json")
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8

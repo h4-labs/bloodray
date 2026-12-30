@@ -58,6 +58,7 @@ node scripts/test_wasm_node.mjs ./bloodray
 ./bloodray callgraph ./binary --count 2048 --format mermaid
 ./bloodray ir ./binary --count 64 --format text
 ./bloodray audit ./binary --format sarif
+./bloodray diff ./old.elf ./new.elf --format text
 ./bloodray mitigations ./binary
 ./bloodray hash ./binary
 ```

@@ -468,3 +468,17 @@ test "micro-IR lifter and SARIF 2.1.0 security auditor" {
     let sarif = emit_sarif_json(info, findings.view_of())
     assert sarif.contains("sarif-2.1.0.json") && sarif.contains("BRAY001") && sarif.contains("BRAY018")
 }
+
+test "bindiff detects identical, mitigation deltas, and structural changes" {
+    let pie_bin = build_synthetic_elf64(0x400100u64, 3u16, 6u32, true)
+    let weak_bin = build_synthetic_elf64(0x400100u64, 2u16, 7u32, false)
+    let same = diff_binaries(pie_bin.view_of(), pie_bin.view_of(), "a", "a")
+    assert same.identical && same.code_sim_permille == 1000u64 && same.mitigation_changes.len() == 0u64
+
+    let chg = diff_binaries(pie_bin.view_of(), weak_bin.view_of(), "pie.elf", "weak.elf")
+    assert !chg.identical
+    assert chg.score_a > chg.score_b
+    assert chg.mitigation_changes.len() >= 3u64
+    let j = emit_diff_json(chg)
+    assert j.contains("bloodray-diff/v1") && j.contains("rwx_segments")
+}
