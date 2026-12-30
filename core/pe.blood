@@ -244,6 +244,73 @@ pub fn pe_parse_delay_imports(
     added
 }
 
+pub fn pe_parse_load_config(
+    b: [u8],
+    lc_rva: u64,
+    lc_sz: u64,
+    hdr_sz: u64,
+    is64: bool,
+    mut info: BinaryInfo
+) -> (bool, bool) {
+    if lc_rva == 0u64 || lc_sz < 4u64 { return (false, false) }
+    let off = pe_rva_to_offset(info.sections.view_of(), lc_rva, hdr_sz) ?? { return (false, false) }
+    if !range_ok(b.len(), off, 4u64) { return (false, false) }
+    let struct_sz = (rd_u32_le(b, off) ?? 0u32).to_u64()
+    let eff_sz = if struct_sz > 0u64 && struct_sz < lc_sz { struct_sz } else { lc_sz }
+    let has_cookie = false
+    let has_lc_cfg = false
+    if is64 {
+        if eff_sz >= 96u64 && range_ok(b.len(), off + 88u64, 8u64) {
+            let ck = rd_u64_le(b, off + 88u64) ?? 0u64
+            if ck != 0u64 {
+                has_cookie = true
+                info.mitigations.notes.push("LoadConfig: /GS SecurityCookie present")
+            }
+        }
+        if eff_sz >= 148u64 && range_ok(b.len(), off + 144u64, 4u64) {
+            let gf = rd_u32_le(b, off + 144u64) ?? 0u32
+            if (gf & 0x00000100u32) != 0u32 {
+                has_lc_cfg = true
+                info.mitigations.notes.push("LoadConfig: CFG instrumented (CF_INSTRUMENTED)")
+            }
+            if (gf & 0x00000400u32) != 0u32 {
+                info.mitigations.notes.push("LoadConfig: CF function table present")
+            }
+            if (gf & 0x00004000u32) != 0u32 {
+                info.mitigations.notes.push("LoadConfig: CF export suppression info present")
+            }
+            if (gf & 0x00010000u32) != 0u32 {
+                info.mitigations.notes.push("LoadConfig: CF longjump table present")
+            }
+            if (gf & 0x00020000u32) != 0u32 {
+                info.mitigations.notes.push("LoadConfig: RFG instrumented (RF_INSTRUMENTED)")
+            }
+        }
+    } else {
+        if eff_sz >= 64u64 && range_ok(b.len(), off + 60u64, 4u64) {
+            let ck = rd_u32_le(b, off + 60u64) ?? 0u32
+            if ck != 0u32 {
+                has_cookie = true
+                info.mitigations.notes.push("LoadConfig: /GS SecurityCookie present")
+            }
+        }
+        if eff_sz >= 92u64 && range_ok(b.len(), off + 88u64, 4u64) {
+            let gf = rd_u32_le(b, off + 88u64) ?? 0u32
+            if (gf & 0x00000100u32) != 0u32 {
+                has_lc_cfg = true
+                info.mitigations.notes.push("LoadConfig: CFG instrumented (CF_INSTRUMENTED)")
+            }
+            if (gf & 0x00000400u32) != 0u32 {
+                info.mitigations.notes.push("LoadConfig: CF function table present")
+            }
+            if (gf & 0x00020000u32) != 0u32 {
+                info.mitigations.notes.push("LoadConfig: RFG instrumented (RF_INSTRUMENTED)")
+            }
+        }
+    }
+    (has_cookie, has_lc_cfg)
+}
+
 priv fn pe_find_pdb_path(b: [u8], secs: [Section], dbg_rva: u64, dbg_sz: u64, hdr_sz: u64) -> str {
     if dbg_rva == 0u64 || dbg_sz < 28u64 { return "" }
     let off = pe_rva_to_offset(secs, dbg_rva, hdr_sz) ?? { return "" }
@@ -608,18 +675,21 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
         info.warnings.push("PE defines TLS directory (check TLS callbacks before execution)")
     }
 
+    let lc_dd = pe_data_dir(b, dd_base, num_rvas, 10u64)
+    let lc_flags = pe_parse_load_config(b, lc_dd.0, lc_dd.1, size_of_headers, is64, mut info)
+
     // PE mitigations
     let has_aslr = (dll_chars & 0x0040u16) != 0u16
     let has_hi_va = (dll_chars & 0x0020u16) != 0u16
     let has_dep = (dll_chars & 0x0100u16) != 0u16
-    let has_cfg = (dll_chars & 0x4000u16) != 0u16
+    let has_cfg = ((dll_chars & 0x4000u16) != 0u16) || lc_flags.1
     let has_force_int = (dll_chars & 0x0080u16) != 0u16
     let has_no_seh = (dll_chars & 0x0400u16) != 0u16
     info.mitigations.pie = has_aslr
     info.mitigations.nx = has_dep
     info.mitigations.relro = if has_cfg { "full" } else { "partial" }
     info.mitigations.bind_now = has_force_int
-    info.mitigations.canary = has_cfg || has_no_seh
+    info.mitigations.canary = lc_flags.0 || has_cfg || has_no_seh
     info.mitigations.fortify = has_cert
     info.mitigations.cet_ibt = has_cfg
     info.mitigations.cet_shstk = has_hi_va

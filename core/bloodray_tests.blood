@@ -2432,3 +2432,35 @@ test "property: pe delay-import parser survives arbitrary bytes" (seed: u64, mut
     let _ = pe_parse_delay_imports(raw.view_of(), 0x2000u64, raw.len() - off, 0u64, (seed & 1u64) == 0u64, mut seen, mut info)
     assert info.imports.len() <= MAX_ENTRIES && info.relocs.len() <= MAX_RELOCS
 }
+
+test "PE32/PE32+ LoadConfig extracts /GS SecurityCookie and GuardFlags" {
+    // PE32+ LoadConfig64 (Size=148, SecurityCookie!=0 at +88, GuardFlags=CF|TABLE|EXPORT|LONGJMP|RFG at +144)
+    let b64 = std.bytes.Bytes.new()
+    for _ in 0..0x200 { b64.push_byte(0u8) }
+    b64.put_u32_le(0x100u64, 148u32)
+    b64.put_u32_le(0x158u64, 0x00004000u32)
+    b64.put_u32_le(0x190u64, 0x00034500u32) // 0x100 | 0x400 | 0x4000 | 0x10000 | 0x20000
+    let i64 = empty_binary_info("lc64.exe", b64.len(), "0", "pe32+", "")
+    i64.sections.push(Section { name: ".rdata", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x2000u64, offset: 0x100u64, size: 0x100u64, entsize: 0x100u64, entropy_milli: 0u64 })
+    let r64 = pe_parse_load_config(b64.view_of(), 0x2000u64, 148u64, 0x100u64, true, mut i64)
+    assert r64.0 && r64.1 && i64.mitigations.notes.len() == 6u64
+
+    // PE32 LoadConfig32 (Size=92, SecurityCookie!=0 at +60, GuardFlags=CF at +88)
+    let b32 = std.bytes.Bytes.new()
+    for _ in 0..0x200 { b32.push_byte(0u8) }
+    b32.put_u32_le(0x100u64, 92u32)
+    b32.put_u32_le(0x13cu64, 0x00405000u32)
+    b32.put_u32_le(0x158u64, 0x00000100u32)
+    let i32 = empty_binary_info("lc32.exe", b32.len(), "0", "pe32", "")
+    i32.sections.push(Section { name: ".rdata", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x2000u64, offset: 0x100u64, size: 0x100u64, entsize: 0x100u64, entropy_milli: 0u64 })
+    let r32 = pe_parse_load_config(b32.view_of(), 0x2000u64, 92u64, 0x100u64, false, mut i32)
+    assert r32.0 && r32.1 && i32.mitigations.notes.len() == 2u64
+}
+
+test "property: pe load config parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(200u64)
+    let info = empty_binary_info("fuzz_lc.exe", raw.len(), "seed", "pe32+", "")
+    info.sections.push(Section { name: ".rdata", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x2000u64, offset: 0u64, size: raw.len(), entsize: raw.len(), entropy_milli: 0u64 })
+    let _ = pe_parse_load_config(raw.view_of(), 0x2000u64, raw.len(), 0u64, (seed & 1u64) == 0u64, mut info)
+    assert info.mitigations.notes.len() <= 8u64
+}
