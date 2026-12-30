@@ -2255,3 +2255,43 @@ test "PE32+ Win64 MS x64 ABI tracks rcx/rdx/r8 and fixes ShellExecuteA arg2" {
     let html = build_dossier_html_with_taint_and_summaries(info, [], [], [], [], fs.view_of(), sums.view_of())
     assert html.contains("Callee Summaries (1)") && html.contains("&lt;wrap&gt;") && !html.contains("<wrap>")
 }
+
+test "IR lifter and structured decompiler honor PE32+ Win64 MS x64 ABI" {
+    let raw = std.bytes.Bytes.new()
+    for _ in 0..0x40 { raw.push_byte(0u8) }
+    raw.push_str("echo ok")
+    raw.push_byte(0u8)
+    let info = empty_binary_info("win.exe", raw.len(), "0", "pe32+", "")
+    info.arch = "x86_64"
+    info.sections.push(Section { name: ".rdata", sec_type: "IMAGE_SCN", flags: 0x40000040u64, perms: "r--", vaddr: 0x140002040u64, offset: 0x40u64, size: 8u64, entsize: 0u64, entropy_milli: 0u64 })
+    info.symbols.push(Symbol { name: "KERNEL32.dll!WinExec", vaddr: 0x140001800u64, size: 8u64, bind: "IMPORT", sym_type: "FUNC", section: ".idata", is_import: true, is_export: false, is_dynamic: true })
+    let insns: Vec<Insn> = [
+        Insn { addr: 0x140001000u64, bytes_len: 7u64, raw_hex: "", mnemonic: "lea", operands: "rcx, [rip+0x1039]", kind: .Normal, target: .None, rip_target: .Some(0x140002040u64), comment: "", valid: true },
+        // Overwriting callee-saved rdi on Win64 must NOT clobber arg0 (rcx)
+        Insn { addr: 0x140001007u64, bytes_len: 3u64, raw_hex: "", mnemonic: "mov", operands: "rdi, qword ptr [r12]", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x14000100au64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "edx, 1", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x14000100fu64, bytes_len: 5u64, raw_hex: "", mnemonic: "call", operands: "0x140001800", kind: .Call, target: .Some(0x140001800u64), rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x140001014u64, bytes_len: 1u64, raw_hex: "", mnemonic: "ret", operands: "", kind: .Ret, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let stmts = lift_to_ir(raw.view_of(), info, insns.view_of())
+    let saw_winexec = false
+    for st in stmts {
+        if st.pseudo == "KERNEL32.dll!WinExec(\"echo ok\", 1);" { saw_winexec = true }
+    }
+    assert saw_winexec
+    // Constant .rodata arg0 to WinExec must yield 0 taint findings
+    assert analyze_taint_ir("x86_64_win64", "win_safe", stmts.view_of(), raw.view_of()).len() == 0u64
+    // Structured decompiler infers Win64 rcx/rdx params and ignores callee-saved rdi/rsi
+    let p_insns: Vec<Insn> = [
+        Insn { addr: 0x140001020u64, bytes_len: 3u64, raw_hex: "", mnemonic: "mov", operands: "rax, rcx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x140001023u64, bytes_len: 3u64, raw_hex: "", mnemonic: "add", operands: "rax, rdx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x140001026u64, bytes_len: 3u64, raw_hex: "", mnemonic: "mov", operands: "rbx, rdi", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x140001029u64, bytes_len: 1u64, raw_hex: "", mnemonic: "ret", operands: "", kind: .Ret, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let code = decompile_structured_text(raw.view_of(), info, "win_add", p_insns.view_of())
+    assert code.contains("fn win_add(rcx, rdx) {") && !code.contains("fn win_add(rdi")
+    assert infer_abi_params("x86_64_win64", [
+        IrStmt { addr: 0x10u64, op: "assign", dst: "rax", src: "r8", pseudo: "", note: "" },
+        IrStmt { addr: 0x14u64, op: "assign", dst: "rbx", src: "rsi", pseudo: "", note: "" },
+    ]) == "r8"
+}

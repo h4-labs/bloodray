@@ -72,6 +72,15 @@ priv fn ir_arg_slot(arch: str, reg: str) -> i64 {
             _ => -1i64
         }
     }
+    if arch == "x86_64_win64" {
+        return match reg {
+            "rcx" => 0i64, "ecx" => 0i64,
+            "rdx" => 1i64, "edx" => 1i64,
+            "r8" => 2i64, "r8d" => 2i64,
+            "r9" => 3i64, "r9d" => 3i64,
+            _ => -1i64
+        }
+    }
     match reg {
         "rdi" => 0i64, "edi" => 0i64,
         "rsi" => 1i64, "esi" => 1i64,
@@ -89,6 +98,9 @@ priv fn ir_arg_reg_name(arch: str, slot: u64) -> str {
     }
     if arch == "riscv" || arch == "riscv64" {
         return match slot { 0u64 => "a0", 1u64 => "a1", 2u64 => "a2", 3u64 => "a3", 4u64 => "a4", _ => "a5" }
+    }
+    if arch == "x86_64_win64" {
+        return match slot { 0u64 => "rcx", 1u64 => "rdx", 2u64 => "r8", 3u64 => "r9", _ => "" }
     }
     match slot { 0u64 => "rdi", 1u64 => "rsi", 2u64 => "rdx", 3u64 => "rcx", 4u64 => "r8", _ => "r9" }
 }
@@ -142,19 +154,20 @@ priv fn ir_clear_args(mut hints: Vec<str>) {
 }
 
 priv fn ir_format_args(arch: str, hints: [str]) -> str {
+    let lim = if arch == "x86_64_win64" && hints.len() > 4u64 { 4u64 } else { hints.len() }
     let last: i64 = -1i64
-    for i in 0..hints.len() {
+    for i in 0..lim {
         if hints[i].len() > 0u64 { last = i.to_i64() }
     }
     if last < 0i64 { return "" }
     let out = std.bytes.Bytes.new()
+    let wrote = false
     for i in 0..(last.to_u64() + 1u64) {
-        if i > 0u64 { out.push_str(", ") }
-        if hints[i].len() > 0u64 {
-            out.push_str(hints[i])
-        } else {
-            out.push_str(ir_arg_reg_name(arch, i))
-        }
+        let tok = if hints[i].len() > 0u64 { hints[i] } else { ir_arg_reg_name(arch, i) }
+        if tok.len() == 0u64 { continue }
+        if wrote { out.push_str(", ") }
+        out.push_str(tok)
+        wrote = true
     }
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -179,6 +192,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
     let lui_map: std.SecureMap<str, u64> = std.SecureMap.with_key(lui_key)
     let is_a64 = info.arch == "aarch64"
     let is_rv64 = info.arch == "riscv" || info.arch == "riscv64"
+    let abi = taint_abi_for(info.format, info.arch)
     let min_va: u64 = if insns.len() > 0u64 { insns[0].addr } else { 0u64 }
     let max_va: u64 = if insns.len() > 0u64 { insns[insns.len() - 1u64].addr } else { 0u64 }
     for ii in insns {
@@ -204,12 +218,12 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
                     let rs = preview_ro_string(b, info, eff)
                     if rs.len() > 0u64 {
                         note = "\"$rs\""
-                        ir_set_arg(info.arch, mut arg_hints, d, "\"$rs\"")
+                        ir_set_arg(abi, mut arg_hints, d, "\"$rs\"")
                     } else {
                         match sym_map.get_cloned_str(hex_u64(eff)) {
                             .Some(sn) => {
                                 note = sn.clone()
-                                ir_set_arg(info.arch, mut arg_hints, d, "&$sn")
+                                ir_set_arg(abi, mut arg_hints, d, "&$sn")
                             }
                             .None => {}
                         }
@@ -245,7 +259,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
                             let rs = preview_ro_string(b, info, eff)
                             if rs.len() > 0u64 {
                                 note = "\"$rs\""
-                                ir_set_arg(info.arch, mut arg_hints, d, "\"$rs\"")
+                                ir_set_arg(abi, mut arg_hints, d, "\"$rs\"")
                                 out.push(IrStmt { addr: ins.addr, op: "addr", dst: d.clone(), src: hex_u64(eff), pseudo: "$d = \"$rs\";", note: note })
                                 continue
                             }
@@ -265,12 +279,12 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
                     let rs = preview_ro_string(b, info, rt)
                     if rs.len() > 0u64 {
                         note = "\"$rs\""
-                        ir_set_arg(info.arch, mut arg_hints, d, "\"$rs\"")
+                        ir_set_arg(abi, mut arg_hints, d, "\"$rs\"")
                     } else {
                         match sym_map.get_cloned_str(hex_u64(rt)) {
                             .Some(sn) => {
                                 note = sn.clone()
-                                ir_set_arg(info.arch, mut arg_hints, d, sn)
+                                ir_set_arg(abi, mut arg_hints, d, sn)
                             }
                             .None => {}
                         }
@@ -290,7 +304,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             continue
         }
         if ins.kind == .Syscall {
-            let args = ir_format_args(info.arch, arg_hints.view_of())
+            let args = ir_format_args(abi, arg_hints.view_of())
             out.push(IrStmt { addr: ins.addr, op: "syscall", dst: "", src: args.clone(), pseudo: "syscall($args);", note: "" })
             ir_clear_args(mut arg_hints)
             continue
@@ -304,7 +318,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
                 .Some(t) => sym_map.get_cloned_str(hex_u64(t)) ?? "sub_${hex_u64(t)}"
                 .None => d.clone()
             }
-            let args = ir_format_args(info.arch, arg_hints.view_of())
+            let args = ir_format_args(abi, arg_hints.view_of())
             out.push(IrStmt { addr: ins.addr, op: "call", dst: tgt_name.clone(), src: args.clone(), pseudo: "$tgt_name($args);", note: "" })
             ir_clear_args(mut arg_hints)
             has_cmp = false
@@ -315,7 +329,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
                 .Some(rt) => sym_map.get_cloned_str(hex_u64(rt)) ?? ""
                 .None => ""
             }
-            let args = ir_format_args(info.arch, arg_hints.view_of())
+            let args = ir_format_args(abi, arg_hints.view_of())
             let p = if got_tgt.len() > 0u64 { "$got_tgt($args);" } else { "(*$d)($args);" }
             let ds = if got_tgt.len() > 0u64 { got_tgt } else { d.clone() }
             out.push(IrStmt { addr: ins.addr, op: "icall", dst: ds, src: args, pseudo: p, note: "" })
@@ -330,7 +344,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
                     if is_external {
                         match sym_map.get_cloned_str(hex_u64(t)) {
                             .Some(sn) => {
-                                let args = ir_format_args(info.arch, arg_hints.view_of())
+                                let args = ir_format_args(abi, arg_hints.view_of())
                                 out.push(IrStmt { addr: ins.addr, op: "call", dst: sn.clone(), src: args.clone(), pseudo: "$sn($args); /* tail */", note: "tail_call" })
                                 ir_clear_args(mut arg_hints)
                                 has_cmp = false
@@ -380,7 +394,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             continue
         }
         if (mn == "xor" || mn == "eor" || mn == "vpxor" || mn == "pxor") && d.len() > 0u64 && d == s {
-            ir_set_arg(info.arch, mut arg_hints, d, "0")
+            ir_set_arg(abi, mut arg_hints, d, "0")
             out.push(IrStmt { addr: ins.addr, op: "assign", dst: d.clone(), src: "0", pseudo: "$d = 0;", note: "" })
             continue
         }
@@ -388,12 +402,12 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             if note.len() == 0u64 {
                 if ir_is_imm(s) {
                     let clean_imm = if s.starts_with("#") { s[1..s.len()].clone() } else { s.clone() }
-                    ir_set_arg(info.arch, mut arg_hints, d, clean_imm)
+                    ir_set_arg(abi, mut arg_hints, d, clean_imm)
                 } else if ir_is_simple_reg(s) {
-                    ir_set_arg(info.arch, mut arg_hints, d, s)
+                    ir_set_arg(abi, mut arg_hints, d, s)
                 } else {
                     // Clear stale hint when overwritten by an untracked memory load.
-                    ir_set_arg(info.arch, mut arg_hints, d, "")
+                    ir_set_arg(abi, mut arg_hints, d, "")
                 }
             }
             let p_rhs = if note.len() > 0u64 { "$s /* $note */" } else { s.clone() }
@@ -403,7 +417,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
         if mn == "lea" || mn == "adr" || mn == "adrp" {
             let rhs_v = if note.len() > 0u64 { note.clone() } else { "&$s" }
             if note.len() == 0u64 && !(is_a64 && mn == "adrp") {
-                ir_set_arg(info.arch, mut arg_hints, d, rhs_v)
+                ir_set_arg(abi, mut arg_hints, d, rhs_v)
             }
             out.push(IrStmt { addr: ins.addr, op: "addr", dst: d.clone(), src: s, pseudo: "$d = $rhs_v;", note: note })
             continue
@@ -413,7 +427,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             continue
         }
         if is_a64 && (mn == "ldr" || mn == "ldrb" || mn == "ldrh" || mn == "ldrsb" || mn == "ldrsh" || mn == "ldrsw" || mn == "ldur" || mn == "ldurb" || mn == "ldurh" || mn == "ldursb" || mn == "ldursh" || mn == "ldursw") && d.len() > 0u64 && s.len() > 0u64 {
-            if note.len() == 0u64 { ir_set_arg(info.arch, mut arg_hints, d, "") }
+            if note.len() == 0u64 { ir_set_arg(abi, mut arg_hints, d, "") }
             out.push(IrStmt { addr: ins.addr, op: "assign", dst: d.clone(), src: s.clone(), pseudo: "$d = $s;", note: note })
             continue
         }
@@ -426,14 +440,14 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             if p2.1.len() > 0u64 && is_frame_base_reg(p2.0) && !is_frame_base_reg(d) {
                 let sign = if mn == "sub" { "-" } else { "" }
                 let msrc = "[${p2.0}, $sign${p2.1}]"
-                ir_set_arg(info.arch, mut arg_hints, d, "&$msrc")
+                ir_set_arg(abi, mut arg_hints, d, "&$msrc")
                 out.push(IrStmt { addr: ins.addr, op: "addr", dst: d.clone(), src: msrc.clone(), pseudo: "$d = &$msrc;", note: "" })
                 continue
             }
         }
         if is_rv64 && (mn == "ld" || mn == "lw" || mn == "lwu" || mn == "lh" || mn == "lhu" || mn == "lb" || mn == "lbu" || mn == "c.ldsp" || mn == "c.lwsp" || mn == "c.ld" || mn == "c.lw") && d.len() > 0u64 && s.len() > 0u64 {
             let ms = rv_norm_mem(s)
-            ir_set_arg(info.arch, mut arg_hints, d, "")
+            ir_set_arg(abi, mut arg_hints, d, "")
             out.push(IrStmt { addr: ins.addr, op: "assign", dst: d.clone(), src: ms.clone(), pseudo: "$d = $ms;", note: note })
             continue
         }
@@ -448,7 +462,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
                 if is_frame_base_reg(p2.0) && !is_frame_base_reg(d) {
                     let off = p2.1.trim()
                     let msrc = if off.starts_with("-") { "[${p2.0}$off]" } else { "[${p2.0}+$off]" }
-                    ir_set_arg(info.arch, mut arg_hints, d, "&$msrc")
+                    ir_set_arg(abi, mut arg_hints, d, "&$msrc")
                     out.push(IrStmt { addr: ins.addr, op: "addr", dst: d.clone(), src: msrc.clone(), pseudo: "$d = &$msrc;", note: "" })
                     continue
                 }
@@ -490,13 +504,13 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             let p3 = split_two_ops(p2.1)
             if p2.0.len() > 0u64 && p3.0.len() > 0u64 {
                 let cond_s = if p3.1.len() > 0u64 { p3.1.trim() } else { "cond" }
-                ir_set_arg(info.arch, mut arg_hints, d, "")
+                ir_set_arg(abi, mut arg_hints, d, "")
                 out.push(IrStmt { addr: ins.addr, op: "select", dst: d.clone(), src: "${p2.0}, ${p3.0}", pseudo: "$d = ($cond_s) ? ${p2.0} : ${p3.0};", note: "" })
                 continue
             }
         }
         if !is_a64 && !is_rv64 && mn.starts_with("cmov") && d.len() > 0u64 && s.len() > 0u64 {
-            ir_set_arg(info.arch, mut arg_hints, d, "")
+            ir_set_arg(abi, mut arg_hints, d, "")
             out.push(IrStmt { addr: ins.addr, op: "select", dst: d.clone(), src: "$d, $s", pseudo: "$d = ($mn) ? $s : $d;", note: "" })
             continue
         }

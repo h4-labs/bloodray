@@ -313,7 +313,15 @@ priv fn decomp_is_word(c: u8) -> bool {
 }
 
 priv fn decomp_abi_bit(arch: str, tok: str) -> u8 {
-    if arch == "x86_64" {
+    if arch == "x86_64_win64" {
+        match tok {
+            "rcx" => 1u8, "ecx" => 1u8, "cx" => 1u8, "cl" => 1u8,
+            "rdx" => 2u8, "edx" => 2u8, "dx" => 2u8, "dl" => 2u8,
+            "r8" => 4u8, "r8d" => 4u8, "r8w" => 4u8, "r8b" => 4u8,
+            "r9" => 8u8, "r9d" => 8u8, "r9w" => 8u8, "r9b" => 8u8,
+            _ => 0u8
+        }
+    } else if arch == "x86_64" {
         match tok {
             "rdi" => 1u8, "edi" => 1u8, "di" => 1u8, "dil" => 1u8,
             "rsi" => 2u8, "esi" => 2u8, "si" => 2u8, "sil" => 2u8,
@@ -394,6 +402,8 @@ pub fn infer_abi_params(arch: str, stmts: [IrStmt]) -> str {
         ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]
     } else if arch == "riscv" || arch == "riscv64" {
         ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    } else if arch == "x86_64_win64" {
+        ["rcx", "rdx", "r8", "r9"]
     } else {
         ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
     }
@@ -414,7 +424,8 @@ pub fn decompile_structured_text(b: [u8], info: BinaryInfo, section_name: str, i
     let cfg = build_flow_graph(section_name, insns, b)
     let stmts = lift_to_ir(b, info, insns)
     let sv = stmts.view_of()
-    let abi_params = infer_abi_params(info.arch, sv)
+    let abi = taint_abi_for(info.format, info.arch)
+    let abi_params = infer_abi_params(abi, sv)
     let nbb = cfg.blocks.len()
     let bb_map: Vec<Vec<u64>> = []
     for _ in 0..nbb { bb_map.push([]) }
