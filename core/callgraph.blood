@@ -93,7 +93,7 @@ pub fn build_callgraph(info: BinaryInfo, insns: [Insn], seed_bytes: [u8]) -> Cal
                 }
                 .None => {}
             }
-        } else if ins.kind == .IndirectCall {
+        } else if ins.kind == .IndirectCall || ins.kind == .IndirectJump {
             match ins.rip_target {
                 .Some(rt) => {
                     let k = hex_u64(rt)
@@ -126,7 +126,7 @@ pub fn build_callgraph(info: BinaryInfo, insns: [Insn], seed_bytes: [u8]) -> Cal
         if edges.len() >= MAX_CG_EDGES { break }
         let tgt_opt: Option<u64> = if ins.kind == .Call {
             ins.target
-        } else if ins.kind == .IndirectCall {
+        } else if ins.kind == .IndirectCall || ins.kind == .IndirectJump {
             match ins.rip_target {
                 .Some(rt) => if name_map.contains_str(hex_u64(rt)) { .Some(rt) } else { .None }
                 .None => .None

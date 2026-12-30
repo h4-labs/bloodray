@@ -2367,3 +2367,21 @@ test "callgraph resolves PE32+ IAT and ELF -fno-plt GOT indirect call edges" {
     assert cg_elf.nodes.len() == 2u64 && cg_elf.edges.len() == 1u64
     assert cg_elf.nodes[1].name == "system@GOT"
 }
+
+test "IR and callgraph lift PE32+ jmp [rip+iat] indirect tail calls" {
+    let pe = empty_binary_info("tail.exe", 0u64, "", "pe32+", "")
+    pe.arch = "x86_64"
+    pe.symbols.push(Symbol { name: "sub_0x140001020", vaddr: 0x140001020u64, size: 12u64, bind: "PDATA", sym_type: "FUNC", section: ".pdata", is_import: false, is_export: false, is_dynamic: false })
+    pe.relocs.push(Reloc { offset: 0x140002088u64, r_type: 9001u32, sym_name: "KERNEL32.dll!WinExec", addend: 0i64, section: ".iat" })
+    let insns: Vec<Insn> = [
+        Insn { addr: 0x140001020u64, bytes_len: 5u64, raw_hex: "", mnemonic: "mov", operands: "edx, 0x1", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x140001025u64, bytes_len: 7u64, raw_hex: "", mnemonic: "jmp", operands: "qword ptr [rip+0x105c]", kind: .IndirectJump, target: .None, rip_target: .Some(0x140002088u64), comment: "", valid: true },
+        Insn { addr: 0x140001040u64, bytes_len: 5u64, raw_hex: "", mnemonic: "jmp", operands: "0x140001020", kind: .Jump, target: .Some(0x140001020u64), rip_target: .None, comment: "", valid: true },
+    ]
+    let stmts = lift_to_ir([], pe, insns.view_of())
+    assert stmts[1].op == "call" && stmts[1].dst == "KERNEL32.dll!WinExec" && stmts[1].note == "tail_call"
+    assert stmts[1].pseudo == "KERNEL32.dll!WinExec(rcx, 0x1); /* tail */"
+    let cg = build_callgraph(pe, insns.view_of(), [])
+    assert cg.nodes.len() == 2u64 && cg.edges.len() == 1u64
+    assert cg.nodes[1].name == "KERNEL32.dll!WinExec"
+}

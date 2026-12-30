@@ -1151,7 +1151,32 @@ priv fn taint_collect_callees(
                     _ => {}
                 }
             }
-            _ => {}
+            _ => {
+                if ns.starts_with("sub_0x") && ns.len() > 6u64 {
+                    match parse_hex_or_dec(ns[4..ns.len()]) {
+                        .Some(va) if va > 0u64 => {
+                            match sym_vaddr_to_file_off(info, va, b.len()) {
+                                .Some(off) if off < b.len() => {
+                                    seen.insert(ns.clone(), 1u64)
+                                    let avail = b.len() - off
+                                    let sz = if avail < 256u64 { avail } else { 256u64 }
+                                    let raw_insns = disasm_by_arch(b, info.arch, va, off, sz, 64u64)
+                                    let cinsns: Vec<Insn> = []
+                                    for ri in raw_insns {
+                                        cinsns.push(ri.clone())
+                                        if ri.kind == .Ret || ri.kind == .Jump || ri.kind == .IndirectJump { break }
+                                    }
+                                    let cstmts = lift_to_ir(b, info, cinsns.view_of())
+                                    out_names.push(ns)
+                                    out_stmts.push(cstmts)
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 }
@@ -1169,7 +1194,7 @@ pub fn analyze_taint_interproc(b: [u8], info: BinaryInfo, func_name: str, stmts:
             if sym.vaddr == 0u64 || sym.is_import || sym.sym_type != "FUNC" { continue }
             if sym.section == ".plt" || sym.section == ".plt.sec" || is_elf_mapping_symbol(sym.name) { continue }
             let ns = taint_norm_sym(sym.name)
-            if ns.len() == 0u64 || ns.starts_with("sub_") || taint_is_known_api(ns) { continue }
+            if ns.len() == 0u64 || taint_is_known_api(ns) { continue }
             if !sym_map.contains_str(ns) {
                 sym_map.insert(ns, sym_vas.len())
                 sym_vas.push(sym.vaddr)
