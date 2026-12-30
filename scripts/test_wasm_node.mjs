@@ -197,7 +197,12 @@ if (selfCapa.schema !== "bloodray-capa/v1" || (selfCapa.capabilities || []).some
   throw new Error(`unexpected dangerous capability on 0-import bloodray.wasm: ${JSON.stringify(selfCapa)}`);
 }
 
-console.log("PASS [wasm-node 2]: all 13 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa)");
+const decompRaw = JSON.parse(callBuf("bray_decompile", loopCode, "loop.bin", "raw", 64));
+if (decompRaw.schema !== "bloodray-decompile/v1" || !decompRaw.code.includes("while (") || !decompRaw.code.includes("eax += 1;")) {
+  throw new Error(`unexpected bray_decompile output: ${JSON.stringify(decompRaw)}`);
+}
+
+console.log("PASS [wasm-node 2]: all 14 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);

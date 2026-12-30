@@ -217,6 +217,7 @@
     let hexOffset = 0;
     let strCatFilter = "all";
     let cfgLayout = "layered";
+    let pseudoMode = "structured";
     let cfgZoom = 1, cfgTx = 20, cfgTy = 20;
     let cgZoom = 1, cgTx = 20, cgTy = 20;
     const DEFAULT_YARA_RULES = [
@@ -579,6 +580,11 @@
     function ensureIr() {
       const k = "ir:" + getSec();
       if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_ir", binA, nameA, getSec(), 256));
+      return cache[k];
+    }
+    function ensureDecompile() {
+      const k = "dec:" + getSec();
+      if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_decompile", binA, nameA, getSec(), 256));
       return cache[k];
     }
     function ensureCg() {
@@ -1017,8 +1023,31 @@
     }
 
     function renderPseudo(root) {
+      const toggle = el("button", {
+        class: "btn",
+        text: pseudoMode === "structured" ? "Mode: Structured (C)" : "Mode: Linear IR",
+        onclick: () => { pseudoMode = pseudoMode === "structured" ? "linear" : "structured"; renderActive(); },
+      });
+      if (pseudoMode === "structured") {
+        const dc = ensureDecompile();
+        root.appendChild(el("div", { style: "display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap" }, [
+          el("span", { class: "badge info", text: `Blocks: ${dc.block_count}` }),
+          el("span", { class: `badge ${dc.loop_count ? "warn" : "ok"}`, text: `Structured Loops: ${dc.loop_count}` }),
+          toggle,
+        ]));
+        const pre = el("pre", { class: "code" });
+        for (const ln of (dc.code || "").split("\n")) {
+          const trim = ln.trimStart();
+          if (trim.startsWith("//") || trim.startsWith("/*")) pre.appendChild(el("span", { class: "pseudo-cmt", text: ln + "\n" }));
+          else if (/^(fn |while |do |if |} else|\} while|return|goto )/.test(trim)) pre.appendChild(el("span", { class: "pseudo-kw", text: ln + "\n" }));
+          else pre.appendChild(document.createTextNode(ln + "\n"));
+        }
+        root.appendChild(pre);
+        return;
+      }
       const ir = ensureIr();
       if (ir.error) { root.appendChild(el("div", { class: "card", text: ir.error })); return; }
+      root.appendChild(el("div", { style: "display:flex;gap:8px;align-items:center;margin-bottom:8px" }, [toggle]));
       const pre = el("pre", { class: "code" });
       pre.appendChild(el("span", { class: "pseudo-cmt", text: `// bloodray ${ir.version} lifted Micro-IR — ${ir.path} (${ir.arch}, ${ir.name})\n` }));
       pre.appendChild(el("span", { class: "pseudo-kw", text: "fn " }));

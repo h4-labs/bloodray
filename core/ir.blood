@@ -227,6 +227,14 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
                 continue
             }
         }
+        if mn == "inc" && d.len() > 0u64 {
+            out.push(IrStmt { addr: ins.addr, op: "alu", dst: d.clone(), src: "1", pseudo: "$d += 1;", note: "" })
+            continue
+        }
+        if mn == "dec" && d.len() > 0u64 {
+            out.push(IrStmt { addr: ins.addr, op: "alu", dst: d.clone(), src: "1", pseudo: "$d -= 1;", note: "" })
+            continue
+        }
         if mn == "push" {
             out.push(IrStmt { addr: ins.addr, op: "push", dst: d.clone(), src: "", pseudo: "push($d);", note: "" })
             continue

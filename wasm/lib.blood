@@ -102,3 +102,11 @@ pub fn bray_capa(input: [u8], filename: [u8], mut out_buf: [u8]) -> i32 {
     let fname = std.text.from_utf8_lossy(filename)
     write_result(bray_capa_json(input, fname), mut out_buf)
 }
+
+@export("bray_decompile")
+pub fn bray_decompile(input: [u8], filename: [u8], section: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let sec = std.text.from_utf8_lossy(section)
+    let lim = if max_insns == 0u32 { 256u64 } else { max_insns.to_u64() }
+    write_result(bray_decompile_out(input, fname, sec, lim, true, ""), mut out_buf)
+}
