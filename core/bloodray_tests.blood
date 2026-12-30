@@ -2464,3 +2464,86 @@ test "property: pe load config parser survives arbitrary bytes" (seed: u64, mut 
     let _ = pe_parse_load_config(raw.view_of(), 0x2000u64, raw.len(), 0u64, (seed & 1u64) == 0u64, mut info)
     assert info.mitigations.notes.len() <= 8u64
 }
+
+priv fn push_u16z_utf16(mut b: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        b.push_u16_le(s.byte(i).to_u16())
+    }
+    b.push_u16_le(0u16)
+}
+
+priv fn pad_align4(mut b: std.bytes.Bytes) {
+    while ((b.len() & 3u64) != 0u64) { b.push_byte(0u8) }
+}
+
+priv fn build_ver_str(key: str, val: str) -> Vec<u8> {
+    let tmp = std.bytes.Bytes.new()
+    tmp.push_u16_le(0u16) // wLength placeholder
+    tmp.push_u16_le((val.len() + 1u64).to_u16()) // wValueLength (UTF-16 chars incl NUL)
+    tmp.push_u16_le(1u16) // wType = 1 (text)
+    push_u16z_utf16(mut tmp, key)
+    pad_align4(mut tmp)
+    push_u16z_utf16(mut tmp, val)
+    tmp.put_u16_le(0u64, tmp.len().to_u16())
+    tmp.into_vec()
+}
+
+test "PE32/PE32+ RT_VERSION parses VS_VERSIONINFO string table" {
+    // Build String entries -> StringTable -> StringFileInfo -> VS_VERSION_INFO
+    let s1 = build_ver_str("OriginalFilename", "payload.exe")
+    let s2 = build_ver_str("CompanyName", "ExampleCorp")
+    let stbl = std.bytes.Bytes.new()
+    stbl.push_u16_le(0u16); stbl.push_u16_le(0u16); stbl.push_u16_le(1u16)
+    push_u16z_utf16(mut stbl, "040904b0")
+    pad_align4(mut stbl)
+    stbl.push_bytes(s1.view_of()); pad_align4(mut stbl)
+    stbl.push_bytes(s2.view_of()); pad_align4(mut stbl)
+    stbl.put_u16_le(0u64, stbl.len().to_u16())
+
+    let sfi = std.bytes.Bytes.new()
+    sfi.push_u16_le(0u16); sfi.push_u16_le(0u16); sfi.push_u16_le(1u16)
+    push_u16z_utf16(mut sfi, "StringFileInfo")
+    pad_align4(mut sfi)
+    sfi.push_bytes(stbl.view_of())
+    sfi.put_u16_le(0u64, sfi.len().to_u16())
+
+    let root = std.bytes.Bytes.new()
+    root.push_u16_le(0u16); root.push_u16_le(0u16); root.push_u16_le(0u16)
+    push_u16z_utf16(mut root, "VS_VERSION_INFO")
+    pad_align4(mut root)
+    root.push_bytes(sfi.view_of())
+    root.put_u16_le(0u64, root.len().to_u16())
+
+    let img = std.bytes.Bytes.new()
+    for _ in 0..0x380 { img.push_byte(0u8) }
+    // .rsrc at offset 0x100 (RVA 0x3000): 3 dirs (16+8=24B each) + data entry (16B) + blob at 0x180
+    // Dir 0 (rel 0): 1 ID entry id=16 -> subdir rel 0x18 | 0x80000000
+    img.put_u16_le(0x10eu64, 1u16); img.put_u32_le(0x110u64, 16u32); img.put_u32_le(0x114u64, 0x80000018u32)
+    // Dir 1 (rel 0x18): 1 ID entry id=1 -> subdir rel 0x30 | 0x80000000
+    img.put_u16_le(0x126u64, 1u16); img.put_u32_le(0x128u64, 1u32); img.put_u32_le(0x12cu64, 0x80000030u32)
+    // Dir 2 (rel 0x30): 1 ID entry id=1033 -> data entry rel 0x48
+    img.put_u16_le(0x13eu64, 1u16); img.put_u32_le(0x140u64, 1033u32); img.put_u32_le(0x144u64, 0x48u32)
+    // Data entry (rel 0x48): RVA 0x3080, Size = root.len()
+    img.put_u32_le(0x148u64, 0x3080u32); img.put_u32_le(0x14cu64, root.len().to_u32())
+    // Copy blob at 0x180
+    let rv = root.view_of()
+    for i in 0..rv.len() {
+        if 0x180u64 + i < img.len() { img.put_u32_le(0x180u64 + i, rv[i].to_u32()) }
+        else { img.push_byte(rv[i]) }
+    }
+    let info = empty_binary_info("ver.exe", img.len(), "0", "pe32+", "")
+    info.sections.push(Section { name: ".rsrc", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x3000u64, offset: 0x100u64, size: img.len() - 0x100u64, entsize: img.len() - 0x100u64, entropy_milli: 0u64 })
+    let n = pe_parse_version_info(img.view_of(), 0x3000u64, img.len() - 0x100u64, 0x100u64, mut info)
+    assert n == 2u64
+    assert info.warnings[0] == "PE version: OriginalFilename=payload.exe"
+    assert info.warnings[1] == "PE version: CompanyName=ExampleCorp"
+}
+
+test "property: pe rt_version parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(224u64)
+    let info = empty_binary_info("fuzz_ver.exe", raw.len(), "seed", "pe32+", "")
+    info.sections.push(Section { name: ".rsrc", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x3000u64, offset: 0u64, size: raw.len(), entsize: raw.len(), entropy_milli: 0u64 })
+    let off = if raw.len() > 0u64 { seed % raw.len() } else { 0u64 }
+    let _ = pe_parse_version_info(raw.view_of(), 0x3000u64, raw.len() - off, 0u64, mut info)
+    assert info.warnings.len() <= 16u64
+}

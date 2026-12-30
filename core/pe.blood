@@ -311,6 +311,137 @@ pub fn pe_parse_load_config(
     (has_cookie, has_lc_cfg)
 }
 
+priv fn pe_align4(x: u64) -> u64 {
+    (x + 3u64) & 0xfffffffffffffffcu64
+}
+
+priv fn pe_rd_utf16le_z(b: [u8], pos: u64, end: u64, max_chars: u64) -> (str, u64) {
+    let out = std.bytes.Bytes.new()
+    let p = pos
+    let chars: u64 = 0u64
+    while (p + 2u64 <= end && chars < max_chars) {
+        let cu = (rd_u16_le(b, p) ?? 0u16).to_u64()
+        p += 2u64
+        if cu == 0u64 { break }
+        if cu >= 0x20u64 && cu <= 0x7eu64 {
+            out.push_byte(cu.to_u8())
+        } else if cu >= 0x80u64 && cu <= 0x7ffu64 {
+            out.push_byte((0xc0u64 | (cu >> 6u64)).to_u8())
+            out.push_byte((0x80u64 | (cu & 0x3fu64)).to_u8())
+        } else if cu >= 0x800u64 && (cu < 0xd800u64 || cu > 0xdfffu64) {
+            out.push_byte((0xe0u64 | (cu >> 12u64)).to_u8())
+            out.push_byte((0x80u64 | ((cu >> 6u64) & 0x3fu64)).to_u8())
+            out.push_byte((0x80u64 | (cu & 0x3fu64)).to_u8())
+        } else {
+            out.push_byte(63u8)
+        }
+        chars += 1u64
+    }
+    (std.text.from_utf8_lossy(out.view_of()), p)
+}
+
+priv fn pe_is_version_key(k: str) -> bool {
+    k == "CompanyName" || k == "FileDescription" || k == "FileVersion"
+        || k == "InternalName" || k == "OriginalFilename"
+        || k == "ProductName" || k == "ProductVersion"
+}
+
+priv fn pe_res_find_child(b: [u8], rsrc_off: u64, dir_rel: u64, target_id: u32, any_id: bool) -> Option<(u32, bool)> {
+    let dir_off = rsrc_off + dir_rel
+    if !range_ok(b.len(), dir_off, 16u64) { return .None }
+    let n_named = (rd_u16_le(b, dir_off + 12u64) ?? 0u16).to_u64()
+    let n_id = (rd_u16_le(b, dir_off + 14u64) ?? 0u16).to_u64()
+    let total = n_named + n_id
+    let lim = if total < 128u64 { total } else { 128u64 }
+    for i in 0..lim {
+        let eo = dir_off + 16u64 + i * 8u64
+        if !range_ok(b.len(), eo, 8u64) { break }
+        let name_or_id = rd_u32_le(b, eo) ?? 0u32
+        let off_raw = rd_u32_le(b, eo + 4u64) ?? 0u32
+        let is_named_entry = i < n_named
+        let matched = if any_id { true } else { !is_named_entry && name_or_id == target_id }
+        if matched {
+            let is_dir = (off_raw & 0x80000000u32) != 0u32
+            return .Some((off_raw & 0x7fffffffu32, is_dir))
+        }
+    }
+    .None
+}
+
+pub fn pe_parse_version_info(b: [u8], rsrc_rva: u64, rsrc_sz: u64, hdr_sz: u64, mut info: BinaryInfo) -> u64 {
+    if rsrc_rva == 0u64 || rsrc_sz < 16u64 { return 0u64 }
+    let rsrc_off = pe_rva_to_offset(info.sections.view_of(), rsrc_rva, hdr_sz) ?? { return 0u64 }
+    let d1 = pe_res_find_child(b, rsrc_off, 0u64, 16u32, false) ?? { return 0u64 } // RT_VERSION = 16
+    if !d1.1 { return 0u64 }
+    let d2 = pe_res_find_child(b, rsrc_off, d1.0.to_u64(), 0u32, true) ?? { return 0u64 }
+    if !d2.1 { return 0u64 }
+    let d3 = pe_res_find_child(b, rsrc_off, d2.0.to_u64(), 0u32, true) ?? { return 0u64 }
+    if d3.1 { return 0u64 }
+    let data_ent = rsrc_off + d3.0.to_u64()
+    if !range_ok(b.len(), data_ent, 16u64) { return 0u64 }
+    let blob_rva = (rd_u32_le(b, data_ent) ?? 0u32).to_u64()
+    let blob_sz_raw = (rd_u32_le(b, data_ent + 4u64) ?? 0u32).to_u64()
+    if blob_rva == 0u64 || blob_sz_raw < 40u64 { return 0u64 }
+    let blob_sz = if blob_sz_raw > 65536u64 { 65536u64 } else { blob_sz_raw }
+    let blob_off = pe_rva_to_offset(info.sections.view_of(), blob_rva, hdr_sz) ?? { return 0u64 }
+    if !range_ok(b.len(), blob_off, 40u64) { return 0u64 }
+    let root_len = (rd_u16_le(b, blob_off) ?? 0u16).to_u64()
+    let root_vlen = (rd_u16_le(b, blob_off + 2u64) ?? 0u16).to_u64()
+    let max_end = if blob_off + blob_sz <= b.len() { blob_off + blob_sz } else { b.len() }
+    let end = if root_len >= 40u64 && blob_off + root_len <= max_end { blob_off + root_len } else { max_end }
+    let kr = pe_rd_utf16le_z(b, blob_off + 6u64, end, 32u64)
+    if kr.0 != "VS_VERSION_INFO" { return 0u64 }
+    let p = pe_align4(kr.1)
+    if p + root_vlen > end { return 0u64 }
+    p = pe_align4(p + root_vlen)
+
+    let added: u64 = 0u64
+    let outer_guard: u64 = 0u64
+    while (p + 6u64 <= end && outer_guard < 16u64 && added < 16u64) {
+        outer_guard += 1u64
+        let c_len = (rd_u16_le(b, p) ?? 0u16).to_u64()
+        let c_vlen = (rd_u16_le(b, p + 2u64) ?? 0u16).to_u64()
+        if c_len < 6u64 || p + c_len > end { break }
+        let c_end = p + c_len
+        let ck = pe_rd_utf16le_z(b, p + 6u64, c_end, 32u64)
+        if ck.0 == "StringFileInfo" {
+            let tp = pe_align4(pe_align4(ck.1) + c_vlen)
+            let tbl_guard: u64 = 0u64
+            while (tp + 6u64 <= c_end && tbl_guard < 8u64 && added < 16u64) {
+                tbl_guard += 1u64
+                let t_len = (rd_u16_le(b, tp) ?? 0u16).to_u64()
+                let t_vlen = (rd_u16_le(b, tp + 2u64) ?? 0u16).to_u64()
+                if t_len < 6u64 || tp + t_len > c_end { break }
+                let t_end = tp + t_len
+                let tk = pe_rd_utf16le_z(b, tp + 6u64, t_end, 32u64)
+                let sp = pe_align4(pe_align4(tk.1) + t_vlen)
+                let str_guard: u64 = 0u64
+                while (sp + 6u64 <= t_end && str_guard < 64u64 && added < 16u64) {
+                    str_guard += 1u64
+                    let s_len = (rd_u16_le(b, sp) ?? 0u16).to_u64()
+                    let s_vlen = (rd_u16_le(b, sp + 2u64) ?? 0u16).to_u64()
+                    let s_type = rd_u16_le(b, sp + 4u64) ?? 0u16
+                    if s_len < 6u64 || sp + s_len > t_end { break }
+                    let s_end = sp + s_len
+                    let sk = pe_rd_utf16le_z(b, sp + 6u64, s_end, 40u64)
+                    if s_type == 1u16 && s_vlen > 0u64 && pe_is_version_key(sk.0) {
+                        let vp = pe_align4(sk.1)
+                        let vr = pe_rd_utf16le_z(b, vp, s_end, 128u64)
+                        if vr.0.len() > 0u64 {
+                            info.warnings.push("PE version: ${sk.0}=${vr.0}")
+                            added += 1u64
+                        }
+                    }
+                    sp = pe_align4(s_end)
+                }
+                tp = pe_align4(t_end)
+            }
+        }
+        p = pe_align4(c_end)
+    }
+    added
+}
+
 priv fn pe_find_pdb_path(b: [u8], secs: [Section], dbg_rva: u64, dbg_sz: u64, hdr_sz: u64) -> str {
     if dbg_rva == 0u64 || dbg_sz < 28u64 { return "" }
     let off = pe_rva_to_offset(secs, dbg_rva, hdr_sz) ?? { return "" }
@@ -675,6 +806,8 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
         info.warnings.push("PE defines TLS directory (check TLS callbacks before execution)")
     }
 
+    let rsrc_dd = pe_data_dir(b, dd_base, num_rvas, 2u64)
+    let _ = pe_parse_version_info(b, rsrc_dd.0, rsrc_dd.1, size_of_headers, mut info)
     let lc_dd = pe_data_dir(b, dd_base, num_rvas, 10u64)
     let lc_flags = pe_parse_load_config(b, lc_dd.0, lc_dd.1, size_of_headers, is64, mut info)
 
