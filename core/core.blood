@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "3.8.0"
+pub const VERSION: str = "3.9.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -775,6 +775,8 @@ priv fn find_rodata_window(b: [u8], info: BinaryInfo) -> (u64, u64, u64) {
 priv fn run_emu_dispatch(arch: str, config: EmuConfig, rw_slice: [u8], ro_base: u64, ro_slice: [u8], insns: [Insn], seed_bytes: [u8]) -> EmuReport {
     if arch == "aarch64" {
         emulate_aarch64_ex(config, rw_slice, ro_base, ro_slice, insns, seed_bytes)
+    } else if arch == "riscv64" || arch == "riscv" {
+        emulate_riscv64_ex(config, rw_slice, ro_base, ro_slice, insns, seed_bytes)
     } else {
         emulate_x86_64_ex(config, rw_slice, ro_base, ro_slice, insns, seed_bytes)
     }
@@ -784,8 +786,8 @@ pub fn bray_emulate_sec_arch(b: [u8], path: str, target_section: str, max_steps:
     let lim_steps = if max_steps == 0u64 { 2048u64 } else if max_steps > EMU_MAX_STEPS { EMU_MAX_STEPS } else { max_steps }
     if target_section == "raw" {
         let ra = if arch_override.len() > 0u64 { norm_arch(arch_override) } else { "x86_64" }
-        if ra != "x86_64" && ra != "aarch64" {
-            let rep = EmuReport { path: path.clone(), arch: ra.clone(), name: "raw", steps: 0u64, stop_reason: "emulator supports x86_64|aarch64 (got $ra)", regs: [], recovered: [], trace: [] }
+        if ra != "x86_64" && ra != "aarch64" && ra != "riscv64" {
+            let rep = EmuReport { path: path.clone(), arch: ra.clone(), name: "raw", steps: 0u64, stop_reason: "emulator supports x86_64|aarch64|riscv64 (got $ra)", regs: [], recovered: [], trace: [] }
             return if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
         }
         let insns = disasm_by_arch(b, ra, 0u64, 0u64, b.len(), 1024u64)
@@ -793,9 +795,10 @@ pub fn bray_emulate_sec_arch(b: [u8], path: str, target_section: str, max_steps:
         return if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
     }
     let info = inspect_bytes(b, path)
-    if info.parse_error.len() > 0u64 || (info.arch != "x86_64" && info.arch != "aarch64") {
-        let reason = if info.parse_error.len() > 0u64 { info.parse_error } else { "emulator supports x86_64|aarch64 (got ${info.arch})" }
-        let rep = EmuReport { path: path.clone(), arch: info.arch, name: target_section.clone(), steps: 0u64, stop_reason: reason, regs: [], recovered: [], trace: [] }
+    let emu_arch = if info.arch == "riscv" { "riscv64" } else { info.arch.clone() }
+    if info.parse_error.len() > 0u64 || (emu_arch != "x86_64" && emu_arch != "aarch64" && emu_arch != "riscv64") {
+        let reason = if info.parse_error.len() > 0u64 { info.parse_error } else { "emulator supports x86_64|aarch64|riscv64 (got ${info.arch})" }
+        let rep = EmuReport { path: path.clone(), arch: emu_arch, name: target_section.clone(), steps: 0u64, stop_reason: reason, regs: [], recovered: [], trace: [] }
         return if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
     }
     let res = decode_code_insns(b, path, target_section, 1024u64)
@@ -806,7 +809,7 @@ pub fn bray_emulate_sec_arch(b: [u8], path: str, target_section: str, max_steps:
     let rw_slice = if rw_sz > 0u64 && range_ok(b.len(), rw_off, rw_sz) { b[rw_off..rw_off + rw_sz] } else { b[0..0] }
     let ro = find_rodata_window(b, res.0)
     let ro_slice = if ro.2 > 0u64 && range_ok(b.len(), ro.1, ro.2) { b[ro.1..ro.1 + ro.2] } else { b[0..0] }
-    let rep = run_emu_dispatch(res.0.arch, EmuConfig { path: path.clone(), arch: res.0.arch.clone(), name: res.2, rw_base: rw_base, entry_va: 0u64, max_steps: lim_steps }, rw_slice, ro.0, ro_slice, res.1.view_of(), b)
+    let rep = run_emu_dispatch(emu_arch, EmuConfig { path: path.clone(), arch: emu_arch.clone(), name: res.2, rw_base: rw_base, entry_va: 0u64, max_steps: lim_steps }, rw_slice, ro.0, ro_slice, res.1.view_of(), b)
     if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
 }
 
@@ -817,9 +820,10 @@ pub fn bray_emulate_sec(b: [u8], path: str, target_section: str, max_steps: u64,
 pub fn bray_emulate_func(b: [u8], path: str, func_q: str, max_steps: u64, as_json: bool) -> str {
     let lim_steps = if max_steps == 0u64 { 2048u64 } else if max_steps > EMU_MAX_STEPS { EMU_MAX_STEPS } else { max_steps }
     let info = inspect_bytes(b, path)
-    if info.parse_error.len() > 0u64 || (info.arch != "x86_64" && info.arch != "aarch64") {
-        let reason = if info.parse_error.len() > 0u64 { info.parse_error } else { "emulator supports x86_64|aarch64 (got ${info.arch})" }
-        let rep = EmuReport { path: path.clone(), arch: info.arch, name: func_q.clone(), steps: 0u64, stop_reason: reason, regs: [], recovered: [], trace: [] }
+    let emu_arch = if info.arch == "riscv" { "riscv64" } else { info.arch.clone() }
+    if info.parse_error.len() > 0u64 || (emu_arch != "x86_64" && emu_arch != "aarch64" && emu_arch != "riscv64") {
+        let reason = if info.parse_error.len() > 0u64 { info.parse_error } else { "emulator supports x86_64|aarch64|riscv64 (got ${info.arch})" }
+        let rep = EmuReport { path: path.clone(), arch: emu_arch, name: func_q.clone(), steps: 0u64, stop_reason: reason, regs: [], recovered: [], trace: [] }
         return if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
     }
     match resolve_symbol_range_bytes(b, info, func_q) {
@@ -837,17 +841,17 @@ pub fn bray_emulate_func(b: [u8], path: str, func_q: str, max_steps: u64, as_jso
                 let rw_avail = if rw_off < b.len() { b.len() - rw_off } else { 0u64 }
                 let rw_sz = if rw_avail < EMU_RW_CAP { rw_avail } else { EMU_RW_CAP }
                 let rw_slice = if rw_sz > 0u64 && range_ok(b.len(), rw_off, rw_sz) { b[rw_off..rw_off + rw_sz] } else { b[0..0] }
-                let rep = run_emu_dispatch(sec_res.0.arch, EmuConfig { path: path.clone(), arch: sec_res.0.arch.clone(), name: r.3, rw_base: rw_base, entry_va: r.0, max_steps: lim_steps }, rw_slice, ro.0, ro_slice, sec_res.1.view_of(), b)
+                let rep = run_emu_dispatch(emu_arch, EmuConfig { path: path.clone(), arch: emu_arch.clone(), name: r.3, rw_base: rw_base, entry_va: r.0, max_steps: lim_steps }, rw_slice, ro.0, ro_slice, sec_res.1.view_of(), b)
                 return if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
             }
-            let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, 1024u64)
+            let insns = disasm_by_arch(b, emu_arch, r.0, r.1, r.2, 1024u64)
             let rw_sz = if r.2 < EMU_RW_CAP { r.2 } else { EMU_RW_CAP }
             let rw_slice = if rw_sz > 0u64 && range_ok(b.len(), r.1, rw_sz) { b[r.1..r.1 + rw_sz] } else { b[0..0] }
-            let rep = run_emu_dispatch(info.arch, EmuConfig { path: path.clone(), arch: info.arch.clone(), name: r.3, rw_base: r.0, entry_va: r.0, max_steps: lim_steps }, rw_slice, ro.0, ro_slice, insns.view_of(), b)
+            let rep = run_emu_dispatch(emu_arch, EmuConfig { path: path.clone(), arch: emu_arch.clone(), name: r.3, rw_base: r.0, entry_va: r.0, max_steps: lim_steps }, rw_slice, ro.0, ro_slice, insns.view_of(), b)
             if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
         }
         .None => {
-            let rep = EmuReport { path: path.clone(), arch: info.arch, name: func_q.clone(), steps: 0u64, stop_reason: "function '$func_q' not found", regs: [], recovered: [], trace: [] }
+            let rep = EmuReport { path: path.clone(), arch: emu_arch, name: func_q.clone(), steps: 0u64, stop_reason: "function '$func_q' not found", regs: [], recovered: [], trace: [] }
             if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
         }
     }

@@ -1,0 +1,545 @@
+// Pure-Blood sandboxed RISC-V RV64IM+C micro-emulator & XOR/stack-string deobfuscator (caps: []).
+// Executes up to `max_steps` instructions inside an isolated 64 KB virtual stack,
+// up to 16 KB writable code/data mirror, and up to 64 KB read-only .rodata mirror
+// with zero host syscalls, zero FFI, and zero panics.
+
+priv struct Rv64State {
+    pub regs: Vec<u64> // 0 = zero (hardwired 0), 1 = ra, 2 = sp, 3..31 = gp..t6
+    pub stack: Vec<u8>
+    pub stack_dirty: Vec<bool>
+    pub rw_base: u64
+    pub rw: Vec<u8>
+    pub rw_dirty: Vec<bool>
+    pub ro_base: u64
+    pub ro: Vec<u8>
+    pub call_stack: Vec<u64>
+}
+
+priv fn rv64_reg_idx(raw: str) -> (bool, u64) {
+    let s = raw.trim()
+    match s {
+        "zero" => (true, 0u64), "ra" => (true, 1u64), "sp" => (true, 2u64), "gp" => (true, 3u64),
+        "tp" => (true, 4u64), "t0" => (true, 5u64), "t1" => (true, 6u64), "t2" => (true, 7u64),
+        "s0" => (true, 8u64), "fp" => (true, 8u64), "s1" => (true, 9u64),
+        "a0" => (true, 10u64), "a1" => (true, 11u64), "a2" => (true, 12u64), "a3" => (true, 13u64),
+        "a4" => (true, 14u64), "a5" => (true, 15u64), "a6" => (true, 16u64), "a7" => (true, 17u64),
+        "s2" => (true, 18u64), "s3" => (true, 19u64), "s4" => (true, 20u64), "s5" => (true, 21u64),
+        "s6" => (true, 22u64), "s7" => (true, 23u64), "s8" => (true, 24u64), "s9" => (true, 25u64),
+        "s10" => (true, 26u64), "s11" => (true, 27u64),
+        "t3" => (true, 28u64), "t4" => (true, 29u64), "t5" => (true, 30u64), "t6" => (true, 31u64),
+        _ => {
+            if s.len() >= 2u64 && s.starts_with("x") {
+                match parse_hex_or_dec(s[1..s.len()].clone()) {
+                    .Some(n) if n <= 31u64 => return (true, n)
+                    _ => {}
+                }
+            }
+            (false, 0u64)
+        }
+    }
+}
+
+priv fn rv64_rreg(st: Rv64State, idx: u64) -> u64 {
+    if idx == 0u64 || idx >= 32u64 { return 0u64 }
+    st.regs[idx]
+}
+
+priv fn rv64_wreg(mut st: Rv64State, idx: u64, val: u64) {
+    if idx == 0u64 || idx >= 32u64 { return }
+    st.regs[idx] = val
+}
+
+priv fn rv64_sext32(val: u64) -> u64 {
+    let v = val & 0xffffffffu64
+    if (v & 0x80000000u64) != 0u64 { v | 0xffffffff00000000u64 } else { v }
+}
+
+priv fn rv64_sext_width(val: u64, width: u64) -> u64 {
+    match width {
+        1u64 => {
+            let v = val & 0xffu64
+            if (v & 0x80u64) != 0u64 { v | 0xffffffffffffff00u64 } else { v }
+        }
+        2u64 => {
+            let v = val & 0xffffu64
+            if (v & 0x8000u64) != 0u64 { v | 0xffffffffffff0000u64 } else { v }
+        }
+        4u64 => rv64_sext32(val)
+        _ => val
+    }
+}
+
+priv fn rv64_read_byte(st: Rv64State, addr: u64) -> Option<u8> {
+    if addr >= EMU_STACK_BASE && (addr - EMU_STACK_BASE) < st.stack.len() {
+        return .Some(st.stack[addr - EMU_STACK_BASE])
+    }
+    if addr >= st.rw_base && (addr - st.rw_base) < st.rw.len() {
+        return .Some(st.rw[addr - st.rw_base])
+    }
+    if st.ro.len() > 0u64 && addr >= st.ro_base && (addr - st.ro_base) < st.ro.len() {
+        return .Some(st.ro[addr - st.ro_base])
+    }
+    .None
+}
+
+priv fn rv64_write_byte(mut st: Rv64State, addr: u64, val: u8) {
+    if addr >= EMU_STACK_BASE && (addr - EMU_STACK_BASE) < st.stack.len() {
+        let off = addr - EMU_STACK_BASE
+        st.stack[off] = val
+        st.stack_dirty[off] = true
+        return
+    }
+    if addr >= st.rw_base && (addr - st.rw_base) < st.rw.len() {
+        let off = addr - st.rw_base
+        st.rw[off] = val
+        st.rw_dirty[off] = true
+    }
+}
+
+priv fn rv64_rmem(st: Rv64State, addr: u64, width: u64) -> u64 {
+    let acc: u64 = 0u64
+    let w = if width == 0u64 || width > 8u64 { 8u64 } else { width }
+    for i in 0..w {
+        let bv = rv64_read_byte(st, std.u64.wrapping_add(addr, i)) ?? 0u8
+        acc = acc | (bv.to_u64() << (i * 8u64))
+    }
+    acc
+}
+
+priv fn rv64_wmem(mut st: Rv64State, addr: u64, width: u64, val: u64) {
+    let w = if width == 0u64 || width > 8u64 { 8u64 } else { width }
+    for i in 0..w {
+        let b = ((val >> (i * 8u64)) & 0xffu64).to_u8()
+        rv64_write_byte(mut st, std.u64.wrapping_add(addr, i), b)
+    }
+}
+
+priv fn rv64_parse_mem(op: str, st: Rv64State) -> (bool, u64) {
+    let s = op.trim()
+    let lp_opt: Option<u64> = try { .Some(s.find("(")?) } catch { std.NotFound { .. } => .None }
+    let rp_opt: Option<u64> = try { .Some(s.find(")")?) } catch { std.NotFound { .. } => .None }
+    let lp = match lp_opt { .Some(v) => v, .None => return (false, 0u64) }
+    let rp = match rp_opt { .Some(v) => v, .None => return (false, 0u64) }
+    if rp <= lp + 1u64 { return (false, 0u64) }
+    let off_s = s[0..lp].trim().clone()
+    let reg_s = s[lp + 1u64..rp].trim().clone()
+    let br = rv64_reg_idx(reg_s)
+    if !br.0 { return (false, 0u64) }
+    let off: u64 = if off_s.len() == 0u64 { 0u64 } else { emu_parse_signed_num(off_s) ?? 0u64 }
+    (true, std.u64.wrapping_add(rv64_rreg(st, br.1), off))
+}
+
+priv fn rv64_split3(ops: str) -> (str, str, str) {
+    let p1 = emu_split_ops(ops)
+    let p2 = emu_split_ops(p1.1)
+    (p1.0, p2.0, p2.1)
+}
+
+priv fn rv64_sra64(val: u64, sh: u64) -> u64 {
+    let s = sh & 63u64
+    if s == 0u64 { return val }
+    let r = val >> s
+    if (val & 0x8000000000000000u64) != 0u64 {
+        r | (0xffffffffffffffffu64 << (64u64 - s))
+    } else {
+        r
+    }
+}
+
+priv fn rv64_sra32(val: u64, sh: u64) -> u64 {
+    let s = sh & 31u64
+    let v = val & 0xffffffffu64
+    if s == 0u64 { return rv64_sext32(v) }
+    let r = v >> s
+    if (v & 0x80000000u64) != 0u64 {
+        rv64_sext32(r | (0xffffffffu64 << (32u64 - s)))
+    } else {
+        rv64_sext32(r)
+    }
+}
+
+priv fn rv64_div_s64(a: u64, b: u64) -> u64 {
+    if b == 0u64 { return 0xffffffffffffffffu64 }
+    let ai = a.to_i64()
+    let bi = b.to_i64()
+    if a == 0x8000000000000000u64 && b == 0xffffffffffffffffu64 { return a }
+    (ai / bi).to_u64()
+}
+
+priv fn rv64_rem_s64(a: u64, b: u64) -> u64 {
+    if b == 0u64 { return a }
+    if a == 0x8000000000000000u64 && b == 0xffffffffffffffffu64 { return 0u64 }
+    (a.to_i64() % b.to_i64()).to_u64()
+}
+
+priv fn rv64_div_s32(a: u64, b: u64) -> u64 {
+    let av = rv64_sext32(a)
+    let bv = rv64_sext32(b)
+    if bv == 0u64 { return 0xffffffffffffffffu64 }
+    if av == 0xffffffff80000000u64 && bv == 0xffffffffffffffffu64 { return av }
+    rv64_sext32((av.to_i64() / bv.to_i64()).to_u64())
+}
+
+priv fn rv64_rem_s32(a: u64, b: u64) -> u64 {
+    let av = rv64_sext32(a)
+    let bv = rv64_sext32(b)
+    if bv == 0u64 { return av }
+    if av == 0xffffffff80000000u64 && bv == 0xffffffffffffffffu64 { return 0u64 }
+    rv64_sext32((av.to_i64() % bv.to_i64()).to_u64())
+}
+
+pub fn emulate_riscv64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_init: [u8], insns: [Insn], seed_bytes: [u8]) -> EmuReport {
+    let regs: Vec<u64> = []
+    for _ in 0..32 { regs.push(0u64) }
+    regs[2] = EMU_STACK_BASE + 0xf000u64 // sp
+    regs[8] = EMU_STACK_BASE + 0xf000u64 // s0/fp
+    let stack: Vec<u8> = []
+    let stack_dirty: Vec<bool> = []
+    for _ in 0..EMU_STACK_SIZE { stack.push(0u8); stack_dirty.push(false) }
+
+    let rw_len = if rw_init.len() < EMU_RW_CAP { rw_init.len() } else { EMU_RW_CAP }
+    let rw: Vec<u8> = []
+    let rw_dirty: Vec<bool> = []
+    for i in 0..rw_len { rw.push(rw_init[i]); rw_dirty.push(false) }
+
+    let ro_len = if ro_init.len() < EMU_RO_CAP { ro_init.len() } else { EMU_RO_CAP }
+    let ro: Vec<u8> = []
+    for i in 0..ro_len { ro.push(ro_init[i]) }
+
+    let st = Rv64State {
+        regs: regs,
+        stack: stack, stack_dirty: stack_dirty,
+        rw_base: config.rw_base, rw: rw, rw_dirty: rw_dirty,
+        ro_base: ro_base, ro: ro, call_stack: []
+    }
+    let key = derive_sip_key_bytes("bloodray.emu.rv64", seed_bytes)
+    let addr_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    for i in 0..insns.len() {
+        let k = hex_u64(insns[i].addr)
+        if !addr_idx.contains_str(k) { addr_idx.insert(k, i) }
+    }
+
+    let step_cap = if config.max_steps == 0u64 { 2048u64 } else if config.max_steps > EMU_MAX_STEPS { EMU_MAX_STEPS } else { config.max_steps }
+    let pc: u64 = if config.entry_va != 0u64 {
+        addr_idx.get_cloned_str(hex_u64(config.entry_va)) ?? 0u64
+    } else {
+        0u64
+    }
+    let steps: u64 = 0u64
+    let stop_reason = "end_of_code"
+    let trace: Vec<str> = []
+
+    while (pc < insns.len() && steps < step_cap) {
+        let ins = insns[pc]
+        let mn = ins.mnemonic
+        steps += 1u64
+        if trace.len() < 32u64 { trace.push("${hex_u64(ins.addr)}: $mn ${ins.operands}") }
+
+        if ins.kind == .Nop || mn == "nop" || mn == "c.nop" || mn == "fence" || mn == "fence.i" {
+            pc += 1u64; continue
+        }
+        if ins.kind == .Syscall || mn == "ecall" { stop_reason = "syscall"; break }
+        if ins.kind == .Trap || mn == "ebreak" || mn == "c.ebreak" { stop_reason = "trap"; break }
+        if ins.kind == .Ret || mn == "ret" {
+            if st.call_stack.len() == 0u64 { stop_reason = "ret"; break }
+            pc = try { st.call_stack.pop()? } catch { std.NotFound { .. } => { stop_reason = "ret"; break } }
+            continue
+        }
+        if mn == "j" || mn == "c.j" {
+            match ins.target {
+                .Some(t) => match addr_idx.get_cloned_str(hex_u64(t)) {
+                    .Some(np) => { pc = np; continue }
+                    .None => { stop_reason = "branch_outside_slice"; break }
+                }
+                .None => { stop_reason = "indirect_jump"; break }
+            }
+        }
+        if mn == "jal" {
+            let tri = rv64_split3(ins.operands)
+            let dr = rv64_reg_idx(tri.0)
+            let step_len = if ins.bytes_len == 0u64 { 4u64 } else { ins.bytes_len }
+            if dr.0 { rv64_wreg(mut st, dr.1, std.u64.wrapping_add(ins.addr, step_len)) }
+            match ins.target {
+                .Some(t) => match addr_idx.get_cloned_str(hex_u64(t)) {
+                    .Some(np) => {
+                        if st.call_stack.len() < 32u64 {
+                            st.call_stack.push(pc + 1u64)
+                            pc = np; continue
+                        }
+                        stop_reason = "call_depth_limit"; break
+                    }
+                    .None => { pc += 1u64; continue }
+                }
+                .None => { pc += 1u64; continue }
+            }
+        }
+        if mn == "c.jr" || mn == "c.jalr" {
+            let rr = rv64_reg_idx(ins.operands)
+            let target = if rr.0 { rv64_rreg(st, rr.1) & 0xfffffffffffffffeu64 } else { 0u64 }
+            let step_len = if ins.bytes_len == 0u64 { 2u64 } else { ins.bytes_len }
+            if mn == "c.jalr" { rv64_wreg(mut st, 1u64, std.u64.wrapping_add(ins.addr, step_len)) }
+            match addr_idx.get_cloned_str(hex_u64(target)) {
+                .Some(np) => {
+                    if mn == "c.jalr" {
+                        if st.call_stack.len() < 32u64 { st.call_stack.push(pc + 1u64) }
+                        else { stop_reason = "call_depth_limit"; break }
+                    }
+                    pc = np; continue
+                }
+                .None => {
+                    if mn == "c.jr" && rr.0 && rr.1 == 1u64 && st.call_stack.len() == 0u64 { stop_reason = "ret" }
+                    else { stop_reason = "indirect_jump" }
+                    break
+                }
+            }
+        }
+        if mn == "jalr" {
+            let p = emu_split_ops(ins.operands)
+            let dr = rv64_reg_idx(p.0)
+            let mr = rv64_parse_mem(p.1, st)
+            let step_len = if ins.bytes_len == 0u64 { 4u64 } else { ins.bytes_len }
+            let target = if mr.0 { mr.1 & 0xfffffffffffffffeu64 } else { 0u64 }
+            if dr.0 { rv64_wreg(mut st, dr.1, std.u64.wrapping_add(ins.addr, step_len)) }
+            if mr.0 {
+                match addr_idx.get_cloned_str(hex_u64(target)) {
+                    .Some(np) => {
+                        if dr.0 && dr.1 != 0u64 {
+                            if st.call_stack.len() < 32u64 { st.call_stack.push(pc + 1u64) }
+                            else { stop_reason = "call_depth_limit"; break }
+                        }
+                        pc = np; continue
+                    }
+                    .None => { stop_reason = "indirect_jump"; break }
+                }
+            }
+            stop_reason = "indirect_jump"; break
+        }
+        if mn == "c.beqz" || mn == "c.bnez" {
+            let p = emu_split_ops(ins.operands)
+            let rr = rv64_reg_idx(p.0)
+            let rv = if rr.0 { rv64_rreg(st, rr.1) } else { 0u64 }
+            let taken = if mn == "c.beqz" { rv == 0u64 } else { rv != 0u64 }
+            if taken {
+                match ins.target {
+                    .Some(t) => match addr_idx.get_cloned_str(hex_u64(t)) {
+                        .Some(np) => { pc = np; continue }
+                        .None => { stop_reason = "branch_outside_slice"; break }
+                    }
+                    .None => {}
+                }
+            }
+            pc += 1u64; continue
+        }
+        if mn == "beq" || mn == "bne" || mn == "blt" || mn == "bge" || mn == "bltu" || mn == "bgeu" {
+            let tri = rv64_split3(ins.operands)
+            let r1 = rv64_reg_idx(tri.0)
+            let r2 = rv64_reg_idx(tri.1)
+            let a = if r1.0 { rv64_rreg(st, r1.1) } else { 0u64 }
+            let b = if r2.0 { rv64_rreg(st, r2.1) } else { 0u64 }
+            let taken = match mn {
+                "beq" => a == b
+                "bne" => a != b
+                "blt" => a.to_i64() < b.to_i64()
+                "bge" => a.to_i64() >= b.to_i64()
+                "bltu" => a < b
+                _ => a >= b
+            }
+            if taken {
+                match ins.target {
+                    .Some(t) => match addr_idx.get_cloned_str(hex_u64(t)) {
+                        .Some(np) => { pc = np; continue }
+                        .None => { stop_reason = "branch_outside_slice"; break }
+                    }
+                    .None => {}
+                }
+            }
+            pc += 1u64; continue
+        }
+
+        let tri = rv64_split3(ins.operands)
+        let d_rs = rv64_reg_idx(tri.0)
+
+        if mn == "auipc" && d_rs.0 {
+            match ins.rip_target {
+                .Some(tgt) => rv64_wreg(mut st, d_rs.1, tgt)
+                .None => {}
+            }
+            pc += 1u64; continue
+        }
+        if (mn == "lui" || mn == "c.lui") && d_rs.0 {
+            let imm = emu_parse_signed_num(tri.1) ?? 0u64
+            rv64_wreg(mut st, d_rs.1, rv64_sext32(imm << 12u64))
+            pc += 1u64; continue
+        }
+        if mn == "c.li" && d_rs.0 {
+            rv64_wreg(mut st, d_rs.1, emu_parse_signed_num(tri.1) ?? 0u64)
+            pc += 1u64; continue
+        }
+        if mn == "c.mv" && d_rs.0 {
+            let sr = rv64_reg_idx(tri.1)
+            if sr.0 { rv64_wreg(mut st, d_rs.1, rv64_rreg(st, sr.1)) }
+            pc += 1u64; continue
+        }
+        if (mn == "c.addi" || mn == "c.addiw" || mn == "c.addi16sp" || mn == "c.andi" || mn == "c.slli" || mn == "c.srli" || mn == "c.srai") && d_rs.0 {
+            let a = rv64_rreg(st, d_rs.1)
+            let imm = emu_parse_signed_num(tri.1) ?? 0u64
+            let res = match mn {
+                "c.addi" => std.u64.wrapping_add(a, imm)
+                "c.addi16sp" => std.u64.wrapping_add(a, imm)
+                "c.addiw" => rv64_sext32(std.u64.wrapping_add(a, imm))
+                "c.andi" => a & imm
+                "c.slli" => a << (imm & 63u64)
+                "c.srli" => a >> (imm & 63u64)
+                _ => rv64_sra64(a, imm)
+            }
+            rv64_wreg(mut st, d_rs.1, res)
+            pc += 1u64; continue
+        }
+        if mn == "c.addi4spn" && d_rs.0 {
+            let sr = rv64_reg_idx(tri.1)
+            let imm = emu_parse_signed_num(tri.2) ?? 0u64
+            if sr.0 { rv64_wreg(mut st, d_rs.1, std.u64.wrapping_add(rv64_rreg(st, sr.1), imm)) }
+            pc += 1u64; continue
+        }
+        if (mn == "c.add" || mn == "c.sub" || mn == "c.xor" || mn == "c.or" || mn == "c.and" || mn == "c.subw" || mn == "c.addw") && d_rs.0 {
+            let sr = rv64_reg_idx(tri.1)
+            if sr.0 {
+                let a = rv64_rreg(st, d_rs.1)
+                let b = rv64_rreg(st, sr.1)
+                let res = match mn {
+                    "c.add" => std.u64.wrapping_add(a, b)
+                    "c.sub" => std.u64.wrapping_sub(a, b)
+                    "c.xor" => a ^ b
+                    "c.or" => a | b
+                    "c.and" => a & b
+                    "c.subw" => rv64_sext32(std.u64.wrapping_sub(a, b))
+                    _ => rv64_sext32(std.u64.wrapping_add(a, b))
+                }
+                rv64_wreg(mut st, d_rs.1, res)
+            }
+            pc += 1u64; continue
+        }
+        if (mn == "addi" || mn == "addiw" || mn == "xori" || mn == "ori" || mn == "andi" || mn == "slti" || mn == "sltiu" || mn == "slli" || mn == "srli" || mn == "srai" || mn == "slliw" || mn == "srliw" || mn == "sraiw") && d_rs.0 {
+            let s1 = rv64_reg_idx(tri.1)
+            if s1.0 {
+                let a = rv64_rreg(st, s1.1)
+                let imm = emu_parse_signed_num(tri.2) ?? 0u64
+                let res = match mn {
+                    "addi" => std.u64.wrapping_add(a, imm)
+                    "addiw" => rv64_sext32(std.u64.wrapping_add(a, imm))
+                    "xori" => a ^ imm
+                    "ori" => a | imm
+                    "andi" => a & imm
+                    "slti" => if a.to_i64() < imm.to_i64() { 1u64 } else { 0u64 }
+                    "sltiu" => if a < imm { 1u64 } else { 0u64 }
+                    "slli" => a << (imm & 63u64)
+                    "srli" => a >> (imm & 63u64)
+                    "srai" => rv64_sra64(a, imm)
+                    "slliw" => rv64_sext32((a & 0xffffffffu64) << (imm & 31u64))
+                    "srliw" => rv64_sext32((a & 0xffffffffu64) >> (imm & 31u64))
+                    _ => rv64_sra32(a, imm)
+                }
+                rv64_wreg(mut st, d_rs.1, res)
+            }
+            pc += 1u64; continue
+        }
+        if (mn == "add" || mn == "sub" || mn == "addw" || mn == "subw" || mn == "xor" || mn == "or" || mn == "and" || mn == "slt" || mn == "sltu" || mn == "sll" || mn == "srl" || mn == "sra" || mn == "sllw" || mn == "srlw" || mn == "sraw" || mn == "mul" || mn == "mulw" || mn == "div" || mn == "divu" || mn == "divw" || mn == "divuw" || mn == "rem" || mn == "remu" || mn == "remw" || mn == "remuw") && d_rs.0 {
+            let s1 = rv64_reg_idx(tri.1)
+            let s2 = rv64_reg_idx(tri.2)
+            if s1.0 && s2.0 {
+                let a = rv64_rreg(st, s1.1)
+                let b = rv64_rreg(st, s2.1)
+                let res = match mn {
+                    "add" => std.u64.wrapping_add(a, b)
+                    "sub" => std.u64.wrapping_sub(a, b)
+                    "addw" => rv64_sext32(std.u64.wrapping_add(a, b))
+                    "subw" => rv64_sext32(std.u64.wrapping_sub(a, b))
+                    "xor" => a ^ b
+                    "or" => a | b
+                    "and" => a & b
+                    "slt" => if a.to_i64() < b.to_i64() { 1u64 } else { 0u64 }
+                    "sltu" => if a < b { 1u64 } else { 0u64 }
+                    "sll" => a << (b & 63u64)
+                    "srl" => a >> (b & 63u64)
+                    "sra" => rv64_sra64(a, b)
+                    "sllw" => rv64_sext32((a & 0xffffffffu64) << (b & 31u64))
+                    "srlw" => rv64_sext32((a & 0xffffffffu64) >> (b & 31u64))
+                    "sraw" => rv64_sra32(a, b)
+                    "mul" => std.u64.wrapping_mul(a, b)
+                    "mulw" => rv64_sext32(std.u64.wrapping_mul(a, b))
+                    "div" => rv64_div_s64(a, b)
+                    "divu" => if b == 0u64 { 0xffffffffffffffffu64 } else { a / b }
+                    "divw" => rv64_div_s32(a, b)
+                    "divuw" => {
+                        let av = a & 0xffffffffu64
+                        let bv = b & 0xffffffffu64
+                        if bv == 0u64 { 0xffffffffffffffffu64 } else { rv64_sext32(av / bv) }
+                    }
+                    "rem" => rv64_rem_s64(a, b)
+                    "remu" => if b == 0u64 { a } else { a % b }
+                    "remw" => rv64_rem_s32(a, b)
+                    _ => {
+                        let av = a & 0xffffffffu64
+                        let bv = b & 0xffffffffu64
+                        if bv == 0u64 { rv64_sext32(av) } else { rv64_sext32(av % bv) }
+                    }
+                }
+                rv64_wreg(mut st, d_rs.1, res)
+            }
+            pc += 1u64; continue
+        }
+        if (mn == "lb" || mn == "lbu" || mn == "lh" || mn == "lhu" || mn == "lw" || mn == "lwu" || mn == "ld" || mn == "c.lw" || mn == "c.ld" || mn == "c.lwsp" || mn == "c.ldsp") && d_rs.0 {
+            let mr = rv64_parse_mem(tri.1, st)
+            if mr.0 {
+                let w: u64 = if mn == "lb" || mn == "lbu" { 1u64 }
+                    else if mn == "lh" || mn == "lhu" { 2u64 }
+                    else if mn == "lw" || mn == "lwu" || mn == "c.lw" || mn == "c.lwsp" { 4u64 }
+                    else { 8u64 }
+                let raw = rv64_rmem(st, mr.1, w)
+                let val = if mn == "lb" || mn == "lh" || mn == "lw" || mn == "c.lw" || mn == "c.lwsp" {
+                    rv64_sext_width(raw, w)
+                } else {
+                    raw
+                }
+                rv64_wreg(mut st, d_rs.1, val)
+            }
+            pc += 1u64; continue
+        }
+        if (mn == "sb" || mn == "sh" || mn == "sw" || mn == "sd" || mn == "c.sw" || mn == "c.sd" || mn == "c.swsp" || mn == "c.sdsp") && d_rs.0 {
+            let mr = rv64_parse_mem(tri.1, st)
+            if mr.0 {
+                let w: u64 = if mn == "sb" { 1u64 }
+                    else if mn == "sh" { 2u64 }
+                    else if mn == "sw" || mn == "c.sw" || mn == "c.swsp" { 4u64 }
+                    else { 8u64 }
+                rv64_wmem(mut st, mr.1, w, rv64_rreg(st, d_rs.1))
+            }
+            pc += 1u64; continue
+        }
+        pc += 1u64
+    }
+    if steps >= step_cap && pc < insns.len() { stop_reason = "step_limit" }
+
+    let recovered: Vec<RecoveredStr> = []
+    emu_harvest_region(st.stack.view_of(), st.stack_dirty.view_of(), EMU_STACK_BASE, "stack", mut recovered)
+    emu_harvest_region(st.rw.view_of(), st.rw_dirty.view_of(), st.rw_base, "decoded", mut recovered)
+
+    // Pack 16 display registers: ra, sp, a0..a5, t0..t3, s0..s3
+    let packed: Vec<u64> = [
+        st.regs[1], st.regs[2],
+        st.regs[10], st.regs[11], st.regs[12], st.regs[13], st.regs[14], st.regs[15],
+        st.regs[5], st.regs[6], st.regs[7], st.regs[28],
+        st.regs[8], st.regs[9], st.regs[18], st.regs[19],
+    ]
+
+    EmuReport {
+        path: config.path.clone()
+        arch: config.arch.clone()
+        name: config.name.clone()
+        steps: steps
+        stop_reason: stop_reason
+        regs: packed
+        recovered: recovered
+        trace: trace
+    }
+}

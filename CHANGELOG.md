@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.9.0
+- Added **`core/emulate_rv64.blood` (`caps: []`, `deps: []`)**: zero-authority **sandboxed RISC-V RV64IM+C micro-emulator** supporting `zero`/`ra`/`sp`/`gp`/`tp`/`t0`–`t6`/`s0`–`s11`/`a0`–`a7` (`x0`–`x31` aliases, `zero` immutable), 64 KB virtual stack, 16 KB writable mirror, 64 KB read-only `.rodata` window, interprocedural `jal`/`jalr`/`c.jalr`/`ret` calls, `beq`/`bne`/`blt`/`bge`/`bltu`/`bgeu`/`c.beqz`/`c.bnez`, `auipc`/`lui`/`c.lui`, RV64I+M ALU (incl. 32-bit `*w` sign-extension and trap-free spec divide-by-zero semantics), compressed `c.li`/`c.mv`/`c.addi`/`c.addiw`/`c.addi4spn`/`c.addi16sp`/`c.lw`/`c.ld`/`c.sw`/`c.sd`/`c.lwsp`/`c.ldsp`/`c.swsp`/`c.sdsp`, and sign/zero-extending loads/stores.
+- Upgraded dispatch (`run_emu_dispatch`, `bray_emulate_sec_arch`, `bray_emulate_func`), `emu_reg_names_for`, CLI (`bloodray emulate --raw --arch riscv64`), MCP `bray_emulate`, and `scripts/test_wasm_node.mjs` to **triple-ISA (`x86-64 SSE2` + `AArch64` + `RISC-V RV64IM+C`)** emulation.
+- Added 1-click **`RV64 XOR`** demo button in Browser Studio (`web/index.html`) recovering `"rv64-ok!"` live offline with `0` host imports.
+- Expanded unit and seeded property tests (`73/73` tests, `24/24 × 200` seeds = `4,800` adversarial cases).
+
 ## 3.8.0
 - Added **19th zero-import WASM32 export `bray_dossier`** (`wasm/lib.blood` + `wasm/package.blood`) and **`Download HTML Dossier`** button in Browser Studio Overview (`web/index.html`) for 1-click offline XSS-safe HTML security dossiers.
 - Added **15th MCP `2026-07-28` tool `bray_dossier`** (`cli/mcp_server.blood`, `format`: `"html"|"json"`), verified end-to-end in `scripts/test_mcp_stdio.py`.

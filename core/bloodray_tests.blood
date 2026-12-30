@@ -1616,6 +1616,31 @@ test "property: dossier html_escape removes raw angle brackets and quotes" (seed
     assert !esc.contains("<") && !esc.contains(">") && !esc.contains("\"")
 }
 
+test "riscv64 sandbox emulator recovers XOR-decrypted payload via compressed loop" {
+    // auipc a0,0; addi a0,a0,0x24; c.li a1,8; addi a2,zero,0x5a;
+    // loop: lbu a3,0(a0); xor a3,a3,a2; sb a3,0(a0); c.addi a0,1; c.addi a1,-1; bne a1,zero,-16; ret
+    let sc: Vec<u8> = [
+        0x17u8, 0x05u8, 0x00u8, 0x00u8, 0x13u8, 0x05u8, 0x45u8, 0x02u8,
+        0xa1u8, 0x45u8, 0x13u8, 0x06u8, 0xa0u8, 0x05u8, 0x83u8, 0x46u8,
+        0x05u8, 0x00u8, 0xb3u8, 0xc6u8, 0xc6u8, 0x00u8, 0x23u8, 0x00u8,
+        0xd5u8, 0x00u8, 0x05u8, 0x05u8, 0xfdu8, 0x15u8, 0xe3u8, 0x98u8,
+        0x05u8, 0xfeu8, 0x82u8, 0x80u8,
+        0x28u8, 0x2cu8, 0x6cu8, 0x6eu8, 0x77u8, 0x35u8, 0x31u8, 0x7bu8,
+    ]
+    let out = bray_emulate_sec_arch(sc.view_of(), "rv64_xor.bin", "raw", 512u64, true, "riscv64")
+    assert out.contains("\"arch\":\"riscv64\"") && out.contains("\"source\":\"decoded\"") && out.contains("\"rv64-ok!\"")
+}
+
+test "property: riscv64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(96u64)
+    let insns = disasm_riscv64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)
+    let rep = emulate_riscv64_ex(
+        EmuConfig { path: "fuzz_rv64.bin", arch: "riscv64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: 64u64 },
+        raw.view_of(), 0u64, raw[0..0], insns.view_of(), raw.view_of()
+    )
+    assert rep.steps <= 64u64
+}
+
 test "property: x86_64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
     let raw = random.bytes(96u64)
     let insns = disasm_x86_64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)

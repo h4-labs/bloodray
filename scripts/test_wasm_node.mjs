@@ -301,6 +301,17 @@ if (a64Out.arch !== "aarch64" || !(a64Out.recovered_strings || []).some((s) => s
   throw new Error(`unexpected bray_emulate_arch output: ${JSON.stringify(a64Out)}`);
 }
 
+const rv64Stub = new Uint8Array([
+  0x17, 0x05, 0x00, 0x00, 0x13, 0x05, 0x45, 0x02, 0xa1, 0x45, 0x13, 0x06,
+  0xa0, 0x05, 0x83, 0x46, 0x05, 0x00, 0xb3, 0xc6, 0xc6, 0x00, 0x23, 0x00,
+  0xd5, 0x00, 0x05, 0x05, 0xfd, 0x15, 0xe3, 0x98, 0x05, 0xfe, 0x82, 0x80,
+  0x28, 0x2c, 0x6c, 0x6e, 0x77, 0x35, 0x31, 0x7b,
+]);
+const rv64Out = JSON.parse(callEmulateArch(rv64Stub, "rv64.bin", "raw", "riscv64", 512));
+if (rv64Out.arch !== "riscv64" || !(rv64Out.recovered_strings || []).some((s) => s.value === "rv64-ok!")) {
+  throw new Error(`unexpected bray_emulate_arch riscv64 output: ${JSON.stringify(rv64Out)}`);
+}
+
 const dosHtml = callBuf("bray_dossier", miniElf, "<xss>.elf", undefined, 0);
 if (dosHtml.toLowerCase().includes("<script") || !dosHtml.includes("&lt;xss&gt;.elf") || !dosHtml.includes("default-src 'none'")) {
   throw new Error(`unexpected bray_dossier HTML output: ${dosHtml.slice(0, 200)}`);
