@@ -74,6 +74,19 @@ pub fn extract_elf_notes(b: [u8], mut info: BinaryInfo) {
     for sec in info.sections {
         if sec.sec_type == "SHT_NOTE" && sec.size >= 12u64 {
             parse_note_region(b, sec.offset, sec.size, le, mut info)
+        } else if sec.name == ".gnu_debuglink" && sec.size >= 6u64 && sec.size <= 512u64 && info.pdb_path.len() == 0u64 {
+            if range_ok(b.len(), sec.offset, sec.size) {
+                let dname = rd_cstr(b, sec.offset, sec.size)
+                if dname.len() > 0u64 {
+                    let crc_off = sec.offset + ((dname.len() + 4u64) & 0xfffffffffffffffcu64)
+                    if range_ok(sec.offset + sec.size, crc_off, 4u64) {
+                        let crc = rd_u32(b, crc_off, le) ?? 0u32
+                        info.pdb_path = "$dname (crc32=${hex_u64_w(crc.to_u64(), 8u64)})"
+                    } else {
+                        info.pdb_path = dname
+                    }
+                }
+            }
         }
     }
 }

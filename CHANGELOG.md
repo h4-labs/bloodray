@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.9.0
+- Upgraded `core/macho.blood` with `LC_UUID` (canonical dashed UUID -> `build_id`), `LC_LOAD_DYLINKER` (`interp`), and `LC_BUILD_VERSION` (platform + `minos` -> `abi_tag`).
+- Upgraded `core/notes.blood` with ELF `.gnu_debuglink` recovery (debug file name + CRC32 -> `pdb_path`).
+- Upgraded `core/pe.blood` with PE `Subsystem` + COFF `TimeDateStamp` metadata (`abi_tag`).
+- Polished `core/decompile_cfg.blood` to summarize and omit unreachable padding/trap/data-only blocks after `return;`.
+- Added unit tests for Mach-O `LC_UUID`/`LC_LOAD_DYLINKER`/`LC_BUILD_VERSION` and ELF `.gnu_debuglink` (`46/46` tests, `17/17 × 200` seeds = `3,400` adversarial cases).
+
 ## 1.8.0
 - Added `core/decompile_cfg.blood`: pure-Blood (`caps: []`, `deps: []`) **Structured Control-Flow Decompiler** reconstructing indented `while`, `do-while`, `if`, and `if-else` C-like pseudocode directly from Dominators, Natural Loops (`core/cfg.blood`), and lifted Micro-IR (`core/ir.blood`), with clean condition inversion and redundant fallthrough suppression.
 - Upgraded `core/ir.blood` to lift `inc`/`dec` to `+= 1;`/`-= 1;`.

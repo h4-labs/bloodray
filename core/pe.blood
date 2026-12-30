@@ -119,6 +119,22 @@ priv fn pe_cert_type_name(ct: u16) -> str {
     }
 }
 
+priv fn pe_subsystem_name(sub: u16) -> str {
+    match sub {
+        1u16 => "Native"
+        2u16 => "Windows GUI"
+        3u16 => "Windows CUI"
+        7u16 => "POSIX CUI"
+        9u16 => "Windows CE"
+        10u16 => "EFI App"
+        11u16 => "EFI Boot Driver"
+        12u16 => "EFI Runtime Driver"
+        14u16 => "Xbox"
+        16u16 => "Windows Boot App"
+        _ => "Subsystem($sub)"
+    }
+}
+
 pub fn pe_parse_authenticode(b: [u8], cert_off: u64, cert_sz: u64, mut info: BinaryInfo) -> bool {
     if cert_off == 0u64 || cert_sz == 0u64 { return false }
     if !range_ok(b.len(), cert_off, 8u64) {
@@ -187,6 +203,9 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     info.image_base = image_base
     info.entry = std.u64.wrapping_add(image_base, entry_rva)
     let size_of_headers = (rd_u32_le(b, opt + 60u64) ?? 0u32).to_u64()
+    let subsys = rd_u16_le(b, opt + 68u64) ?? 0u16
+    let ts = rd_u32_le(b, coff + 4u64) ?? 0u32
+    info.abi_tag = "${pe_subsystem_name(subsys)} (ts=${hex_u64_w(ts.to_u64(), 8u64)})"
     let dll_chars = rd_u16_le(b, opt + 70u64) ?? 0u16
     let num_rvas_off = opt + (if is64 { 108u64 } else { 92u64 })
     let num_rvas_raw = (rd_u32_le(b, num_rvas_off) ?? 0u32).to_u64()

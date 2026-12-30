@@ -984,3 +984,55 @@ test "property: structured decompiler survives arbitrary raw x86_64 bytes" (seed
     let code = bray_decompile_out(raw.view_of(), "fuzz.bin", "raw", 48u64, false, "x86_64")
     assert code.contains("fn raw()")
 }
+
+test "macho64 LC_UUID, LC_LOAD_DYLINKER, and LC_BUILD_VERSION metadata" {
+    let b = std.bytes.Bytes.new()
+    // Mach-O 64-bit LE header (32 bytes): MH_MAGIC_64, x86_64, MH_EXECUTE, ncmds=3
+    b.push_u32_le(0xfeedfacfu32)
+    b.push_u32_le(0x01000007u32)
+    b.push_u32_le(3u32)
+    b.push_u32_le(2u32)
+    b.push_u32_le(3u32)
+    b.push_u32_le(24u32 + 32u32 + 24u32)
+    b.push_u32_le(0x00200000u32) // MH_PIE
+    b.push_u32_le(0u32)
+
+    // LC_UUID (cmd=0x1b, size=24)
+    b.push_u32_le(0x1bu32); b.push_u32_le(24u32)
+    for k in 0u8..16u8 { b.push_byte(k + 0x10u8) }
+
+    // LC_LOAD_DYLINKER (cmd=0x0e, size=32, str_off=12)
+    b.push_u32_le(0x0eu32); b.push_u32_le(32u32); b.push_u32_le(12u32)
+    b.push_str("/usr/lib/dyld"); b.push_byte(0u8)
+    while (b.len() < 32u64 + 24u64 + 32u64) { b.push_byte(0u8) }
+
+    // LC_BUILD_VERSION (cmd=0x32, size=24, platform=1 macOS, minos=14.2.0)
+    b.push_u32_le(0x32u32); b.push_u32_le(24u32); b.push_u32_le(1u32)
+    b.push_u32_le(0x000e0200u32); b.push_u32_le(0x000e0200u32); b.push_u32_le(0u32)
+
+    let raw: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { raw.push(v[i]) }
+    let info = inspect_bytes(raw.view_of(), "app.macho")
+    assert info.build_id == "10111213-1415-1617-1819-1a1b1c1d1e1f"
+    assert info.interp == "/usr/lib/dyld"
+    assert info.abi_tag == "macOS 14.2.0"
+}
+
+test "elf .gnu_debuglink extracts debug filename and crc32" {
+    let b = std.bytes.Bytes.new()
+    // "app.debug\0" = 10 bytes -> padded to 12 bytes -> crc32 at offset 12
+    b.push_str("app.debug"); b.push_byte(0u8); b.push_byte(0u8); b.push_byte(0u8)
+    b.push_u32_le(0xdeadbeefu32)
+    let raw: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { raw.push(v[i]) }
+    let info = empty_binary_info("app.elf", raw.len(), "", "elf64", "")
+    info.endian = "little"
+    info.sections.push(Section {
+        name: ".gnu_debuglink", sec_type: "SHT_PROGBITS", flags: 0u64, perms: "r--",
+        vaddr: 0u64, offset: 0u64, size: raw.len(), entsize: 0u64, entropy_milli: 0u64
+    })
+    extract_elf_notes(raw.view_of(), mut info)
+    assert info.pdb_path == "app.debug (crc32=0xdeadbeef)"
+}

@@ -224,6 +224,38 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
             // LC_MAIN
             entry_off = rd_u64(b, pos + 8u64, le) ?? 0u64
             has_entry = true
+        } else if cmd == 0x0eu32 && cmdsize >= 12u64 {
+            // LC_LOAD_DYLINKER
+            let doff = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()
+            if doff < cmdsize && info.interp.len() == 0u64 {
+                info.interp = rd_cstr(b, pos + doff, cmdsize - doff)
+            }
+        } else if cmd == 0x1bu32 && cmdsize >= 24u64 && info.build_id.len() == 0u64 {
+            // LC_UUID (16-byte canonical dashed UUID)
+            let u0 = hex_slice(b, pos + 8u64, 4u64)
+            let u1 = hex_slice(b, pos + 12u64, 2u64)
+            let u2 = hex_slice(b, pos + 14u64, 2u64)
+            let u3 = hex_slice(b, pos + 16u64, 2u64)
+            let u4 = hex_slice(b, pos + 18u64, 6u64)
+            info.build_id = "$u0-$u1-$u2-$u3-$u4"
+        } else if cmd == 0x32u32 && cmdsize >= 24u64 && info.abi_tag.len() == 0u64 {
+            // LC_BUILD_VERSION
+            let plat_id = rd_u32(b, pos + 8u32.to_u64(), le) ?? 0u32
+            let minos = rd_u32(b, pos + 12u64, le) ?? 0u32
+            let pname = match plat_id {
+                1u32 => "macOS"
+                2u32 => "iOS"
+                3u32 => "tvOS"
+                4u32 => "watchOS"
+                6u32 => "MacCatalyst"
+                7u32 => "iOS-Simulator"
+                11u32 => "visionOS"
+                _ => "Darwin($plat_id)"
+            }
+            let maj = (minos >> 16u32) & 0xffffu32
+            let min = (minos >> 8u32) & 0xffu32
+            let pat = minos & 0xffu32
+            info.abi_tag = "$pname $maj.$min.$pat"
         } else if cmd == 0x02u32 && cmdsize >= 24u64 {
             // LC_SYMTAB
             symoff = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()

@@ -305,6 +305,17 @@ priv fn decomp_emit_seq(
     }
 }
 
+priv fn decomp_has_real_code(stmts: [IrStmt], bb_stmts: [u64]) -> bool {
+    for si in bb_stmts {
+        let st = stmts[si]
+        if st.op == "trap" || (st.op == "asm" && st.pseudo.starts_with("/* db ")) {
+            continue
+        }
+        return true
+    }
+    false
+}
+
 pub fn decompile_structured_text(b: [u8], info: BinaryInfo, section_name: str, insns: [Insn]) -> str {
     let cfg = build_flow_graph(section_name, insns, b)
     let stmts = lift_to_ir(b, info, insns)
@@ -326,11 +337,20 @@ pub fn decompile_structured_text(b: [u8], info: BinaryInfo, section_name: str, i
     out.push_str("fn $section_name() {\n")
     if nbb > 0u64 {
         decomp_emit_seq(mut out, cfg, sv, bb_map.view_of(), mut emitted, 0u64, .None, 1u64, 512u64)
+        let skipped_data: u64 = 0u64
         for bi in 0..nbb {
             if !emitted[bi] {
+                if !decomp_has_real_code(sv, bb_map[bi].view_of()) {
+                    emitted[bi] = true
+                    skipped_data += 1u64
+                    continue
+                }
                 out.push_str("  // lbl_${hex_u64(cfg.blocks[bi].start_addr)}:\n")
                 decomp_emit_seq(mut out, cfg, sv, bb_map.view_of(), mut emitted, bi, .None, 1u64, 64u64)
             }
+        }
+        if skipped_data > 0u64 {
+            out.push_str("  // ($skipped_data unreachable padding/data blocks omitted)\n")
         }
     }
     out.push_str("}\n")
