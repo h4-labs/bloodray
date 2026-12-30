@@ -2084,3 +2084,45 @@ test "CFG taint lattice joins divergent branches without losing taint or flaggin
     ]
     assert analyze_taint_ir("x86_64", "branch_safe", safe_stmts.view_of(), []).len() == 0u64
 }
+
+test "interproc taint summaries propagate ret_source, tail-calls, and sink_params without FPs" {
+    let get_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x100u64, op: "addr", dst: "rdi", src: "[rip+0x10]", pseudo: "", note: "\"CMD\"" },
+        IrStmt { addr: 0x107u64, op: "call", dst: "getenv@plt", src: "\"CMD\"", pseudo: "", note: "tail_call" },
+    ]
+    let gsum = summarize_func_taint("x86_64", "get_cmd", get_stmts.view_of(), [])
+    assert gsum.ret_source == "ret:getenv" && gsum.sink_params.len() == 0u64
+
+    let run_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x200u64, op: "call", dst: "system@plt", src: "rdi", pseudo: "", note: "tail_call" },
+    ]
+    let rsum = summarize_func_taint("x86_64", "run_cmd", run_stmts.view_of(), [])
+    assert rsum.ret_source == "" && rsum.sink_params.len() == 1u64
+    assert rsum.sink_params[0].param_idx == 0u64 && rsum.sink_params[0].rule_id == "TAINT001" && rsum.sink_params[0].sink == "system"
+
+    let sums: Vec<TaintFuncSummary> = [gsum, rsum]
+    let sidx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", []))
+    sidx.insert("get_cmd", 0u64)
+    sidx.insert("run_cmd", 1u64)
+
+    let chain_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x300u64, op: "call", dst: "get_cmd", src: "", pseudo: "", note: "" },
+        IrStmt { addr: 0x305u64, op: "assign", dst: "rdi", src: "rax", pseudo: "", note: "" },
+        IrStmt { addr: 0x308u64, op: "call", dst: "run_cmd", src: "rdi", pseudo: "", note: "" },
+        IrStmt { addr: 0x30du64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+    ]
+    let cres = taint_analyze_core("x86_64", "interproc_chain", chain_stmts.view_of(), [], sums.view_of(), sidx, false)
+    assert cres.0.len() == 1u64
+    assert cres.0[0].rule_id == "TAINT001" && cres.0[0].sink == "run_cmd->system"
+    assert cres.0[0].source == "ret:get_cmd->ret:getenv"
+
+    let safe_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x400u64, op: "addr", dst: "rdi", src: "[rip+0x20]", pseudo: "", note: "\"echo ok\"" },
+        IrStmt { addr: 0x407u64, op: "call", dst: "run_cmd", src: "\"echo ok\"", pseudo: "", note: "" },
+        IrStmt { addr: 0x40cu64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+    ]
+    let sres = taint_analyze_core("x86_64", "interproc_safe", safe_stmts.view_of(), [], sums.view_of(), sidx, false)
+    assert sres.0.len() == 0u64
+    let js = emit_taint_json_with_summaries("t.elf", "x86_64", "interproc_chain", cres.0.view_of(), sums.view_of())
+    assert js.contains("\"summary_count\":2") && js.contains("run_cmd->system")
+}

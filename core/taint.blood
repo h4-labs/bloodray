@@ -3,6 +3,22 @@
 // x86-64, AArch64, and RISC-V RV64IM+C. Zero panics, zero host capabilities, zero FPs on
 // constant .rodata string literals.
 
+pub struct TaintSinkSummary {
+    pub param_idx: u64
+    pub rule_id: str
+    pub cwe: str
+    pub severity: str
+    pub title: str
+    pub sink: str
+    pub arg_index: u64
+}
+
+pub struct TaintFuncSummary {
+    pub func_name: str
+    pub ret_source: str
+    pub sink_params: Vec<TaintSinkSummary>
+}
+
 pub struct TaintFinding {
     pub rule_id: str
     pub cwe: str
@@ -70,6 +86,52 @@ priv fn taint_is_abi_param(arch: str, canon_reg: str) -> bool {
     }
     canon_reg == "rdi" || canon_reg == "rsi" || canon_reg == "rdx"
         || canon_reg == "rcx" || canon_reg == "r8" || canon_reg == "r9"
+}
+
+priv fn taint_param_reg_idx(arch: str, r: str) -> Option<u64> {
+    if arch == "aarch64" {
+        return match r {
+            "x0" => .Some(0u64), "x1" => .Some(1u64), "x2" => .Some(2u64), "x3" => .Some(3u64),
+            "x4" => .Some(4u64), "x5" => .Some(5u64), "x6" => .Some(6u64), "x7" => .Some(7u64),
+            _ => .None
+        }
+    }
+    if arch == "riscv" || arch == "riscv64" {
+        return match r {
+            "a0" => .Some(0u64), "a1" => .Some(1u64), "a2" => .Some(2u64), "a3" => .Some(3u64),
+            "a4" => .Some(4u64), "a5" => .Some(5u64), "a6" => .Some(6u64), "a7" => .Some(7u64),
+            _ => .None
+        }
+    }
+    match r {
+        "rdi" => .Some(0u64), "rsi" => .Some(1u64), "rdx" => .Some(2u64),
+        "rcx" => .Some(3u64), "r8" => .Some(4u64), "r9" => .Some(5u64),
+        _ => .None
+    }
+}
+
+priv fn taint_is_direct_sink(sym: str) -> bool {
+    match sym {
+        "gets" => true,
+        "system" => true, "popen" => true, "_popen" => true, "execve" => true,
+        "execl" => true, "execlp" => true, "execv" => true, "execvp" => true,
+        "WinExec" => true, "ShellExecuteA" => true, "ShellExecuteW" => true,
+        "CreateProcessA" => true, "CreateProcessW" => true,
+        "printf" => true, "vprintf" => true, "fprintf" => true, "sprintf" => true,
+        "syslog" => true, "snprintf" => true,
+        "strcpy" => true, "strcat" => true, "stpcpy" => true, "wcscpy" => true,
+        "lstrcpyA" => true, "lstrcpyW" => true,
+        "dlopen" => true, "LoadLibraryA" => true, "LoadLibraryW" => true,
+        "LoadLibraryExA" => true, "LoadLibraryExW" => true,
+        "memcpy" => true, "memmove" => true, "read" => true, "recv" => true,
+        "mprotect" => true, "VirtualProtect" => true, "VirtualAlloc" => true,
+        _ => false
+    }
+}
+
+priv fn taint_is_known_api(sym: str) -> bool {
+    if taint_is_ret_source_api(sym) || taint_is_direct_sink(sym) { return true }
+    match taint_out_param_index(sym) { .Some(_) => true, .None => false }
 }
 
 priv fn taint_ret_reg(arch: str) -> str {
@@ -373,6 +435,7 @@ priv fn taint_check_sink(
 }
 
 priv const MAX_TAINT_BLOCKS: u64 = 256u64
+priv const MAX_TAINT_SUMMARIES: u64 = 64u64
 
 priv fn taint_rank(st: str) -> u64 {
     if st.starts_with("taint:") { 4u64 }
@@ -481,6 +544,8 @@ priv fn taint_transfer_stmt(
     st: IrStmt,
     mut regs: std.SecureMap<str, str>,
     mut mems: std.SecureMap<str, str>,
+    summaries: [TaintFuncSummary],
+    sum_idx: std.SecureMap<str, u64>,
     emit: bool,
     mut out: Vec<TaintFinding>
 ) {
@@ -590,9 +655,39 @@ priv fn taint_transfer_stmt(
     }
     if st.op == "call" || st.op == "icall" {
         let sym = taint_norm_sym(st.dst)
+        let call_args = taint_split_call_args(st.src)
         if emit {
-            let call_args = taint_split_call_args(st.src)
             taint_check_sink(arch, cur_fn, st.addr, sym, regs, call_args.view_of(), mut out)
+        }
+        let sum_ret = ""
+        match sum_idx.get_cloned_str(sym) {
+            .Some(si) if si < summaries.len() => {
+                let sm = summaries[si]
+                if emit {
+                    for sp in sm.sink_params {
+                        if out.len() >= 128u64 { break }
+                        let cls = taint_classify_arg(arch, regs, call_args.view_of(), sp.param_idx)
+                        let hit = if sp.rule_id == "TAINT005" || sp.rule_id == "TAINT006" {
+                            cls.0 == "taint"
+                        } else {
+                            cls.0 == "taint" || cls.0 == "mem" || cls.0 == "dynamic"
+                        }
+                        if hit {
+                            out.push(TaintFinding {
+                                rule_id: sp.rule_id.clone(), cwe: sp.cwe.clone(),
+                                severity: sp.severity.clone(), title: sp.title.clone(),
+                                func_name: cur_fn.clone(), call_addr: st.addr,
+                                sink: "$sym->${sp.sink}", arg_index: sp.param_idx,
+                                provenance: cls.0, source: cls.1
+                            })
+                        }
+                    }
+                }
+                if sm.ret_source.len() > 0u64 {
+                    sum_ret = sm.ret_source.clone()
+                }
+            }
+            _ => {}
         }
         match taint_out_param_index(sym) {
             .Some(oidx) => taint_propagate_out_param(arch, sym, oidx, mut regs, mut mems),
@@ -600,6 +695,8 @@ priv fn taint_transfer_stmt(
         }
         if taint_is_ret_source_api(sym) {
             regs.insert(ret_r.clone(), "taint:ret:$sym")
+        } else if sum_ret.len() > 0u64 {
+            regs.insert(ret_r.clone(), "taint:ret:$sym->$sum_ret")
         } else {
             regs.insert(ret_r.clone(), "ret:$sym")
         }
@@ -653,14 +750,23 @@ priv fn taint_transfer_stmt(
     }
 }
 
-pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: [u8]) -> Vec<TaintFinding> {
+priv fn taint_analyze_core(
+    arch: str,
+    func_name: str,
+    stmts: [IrStmt],
+    seed_bytes: [u8],
+    summaries: [TaintFuncSummary],
+    sum_idx: std.SecureMap<str, u64>,
+    capture_ret: bool
+) -> (Vec<TaintFinding>, str) {
     let out: Vec<TaintFinding> = []
-    if stmts.len() == 0u64 { return out }
+    if stmts.len() == 0u64 { return (out, "") }
     let key = derive_sip_key_bytes("bloodray.taint.regs", seed_bytes)
     let mkey = derive_sip_key_bytes("bloodray.taint.mem", seed_bytes)
     let akey = derive_sip_key_bytes("bloodray.taint.addrs", seed_bytes)
     let ret_r = taint_ret_reg(arch)
     let cur_fn = func_name.clone()
+    let ret_src = ""
 
     // Build IR basic blocks and successor edges for conservative forward join.
     let addr_to_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(akey)
@@ -704,7 +810,7 @@ pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: 
         idx = j
     }
     let nbb = b_start.len()
-    if nbb == 0u64 { return out }
+    if nbb == 0u64 { return (out, "") }
     // If truncated at MAX_TAINT_BLOCKS, clamp trailing statements to last block.
     if idx < stmts.len() {
         b_end[nbb - 1u64] = stmts.len()
@@ -787,7 +893,7 @@ pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: 
         let regs = taint_clone_map(in_regs[bi], key)
         let mems = taint_clone_map(in_mems[bi], mkey)
         for si in b_start[bi]..b_end[bi] {
-            taint_transfer_stmt(arch, cur_fn, ret_r, stmts[si], mut regs, mut mems, false, mut out)
+            taint_transfer_stmt(arch, cur_fn, ret_r, stmts[si], mut regs, mut mems, summaries, sum_idx, false, mut out)
         }
         for sbi in succs[bi] {
             if !in_init[sbi] {
@@ -812,13 +918,125 @@ pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: 
         let regs = taint_clone_map(in_regs[bi], key)
         let mems = taint_clone_map(in_mems[bi], mkey)
         for si in b_start[bi]..b_end[bi] {
-            taint_transfer_stmt(arch, cur_fn, ret_r, stmts[si], mut regs, mut mems, true, mut out)
+            let st = stmts[si]
+            if capture_ret && st.op == "ret" && ret_src.len() == 0u64 {
+                match regs.get_cloned_str(ret_r) {
+                    .Some(rv) if rv.starts_with("taint:ret:") || rv.starts_with("taint:out:") => {
+                        ret_src = rv[6..rv.len()].clone()
+                    }
+                    _ => {}
+                }
+            }
+            taint_transfer_stmt(arch, cur_fn, ret_r, st, mut regs, mut mems, summaries, sum_idx, true, mut out)
+            if capture_ret && st.note == "tail_call" && ret_src.len() == 0u64 {
+                match regs.get_cloned_str(ret_r) {
+                    .Some(rv) if rv.starts_with("taint:ret:") || rv.starts_with("taint:out:") => {
+                        ret_src = rv[6..rv.len()].clone()
+                    }
+                    _ => {}
+                }
+            }
         }
     }
-    out
+    (out, ret_src)
+}
+
+pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: [u8]) -> Vec<TaintFinding> {
+    let empty_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", seed_bytes))
+    taint_analyze_core(arch, func_name, stmts, seed_bytes, [], empty_idx, false).0
+}
+
+pub fn summarize_func_taint(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: [u8]) -> TaintFuncSummary {
+    let empty_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", seed_bytes))
+    let res = taint_analyze_core(arch, func_name, stmts, seed_bytes, [], empty_idx, true)
+    let sink_params: Vec<TaintSinkSummary> = []
+    for f in res.0 {
+        if f.provenance == "taint" && f.source.starts_with("param:") {
+            let pname = f.source[6..f.source.len()].clone()
+            match taint_param_reg_idx(arch, pname) {
+                .Some(pidx) => {
+                    let dup = for ex in sink_params {
+                        if ex.param_idx == pidx && ex.rule_id == f.rule_id && ex.sink == f.sink {
+                            break true
+                        }
+                    } else { false }
+                    if !dup && sink_params.len() < 16u64 {
+                        sink_params.push(TaintSinkSummary {
+                            param_idx: pidx, rule_id: f.rule_id.clone(), cwe: f.cwe.clone(),
+                            severity: f.severity.clone(), title: f.title.clone(),
+                            sink: f.sink.clone(), arg_index: f.arg_index
+                        })
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+    TaintFuncSummary { func_name: func_name.clone(), ret_source: res.1, sink_params: sink_params }
+}
+
+pub fn analyze_taint_interproc(b: [u8], info: BinaryInfo, func_name: str, stmts: [IrStmt]) -> (Vec<TaintFinding>, Vec<TaintFuncSummary>) {
+    let summaries: Vec<TaintFuncSummary> = []
+    let sum_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", b))
+    let ok_arch = info.arch == "x86_64" || info.arch == "aarch64" || info.arch == "riscv" || info.arch == "riscv64"
+    if info.parse_error.len() == 0u64 && info.format != "wasm32" && ok_arch && stmts.len() > 0u64 {
+        let sym_map: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sym", b))
+        let sym_vas: Vec<u64> = []
+        let sym_szs: Vec<u64> = []
+        for sym in info.symbols {
+            if sym.vaddr == 0u64 || sym.is_import || sym.sym_type != "FUNC" { continue }
+            if sym.section == ".plt" || sym.section == ".plt.sec" || is_elf_mapping_symbol(sym.name) { continue }
+            let ns = taint_norm_sym(sym.name)
+            if ns.len() == 0u64 || ns.starts_with("sub_") || taint_is_known_api(ns) { continue }
+            if !sym_map.contains_str(ns) {
+                sym_map.insert(ns, sym_vas.len())
+                sym_vas.push(sym.vaddr)
+                sym_szs.push(sym.size)
+            }
+        }
+        let seen: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.seen", b))
+        let cur_norm = taint_norm_sym(func_name)
+        for st in stmts {
+            if summaries.len() >= MAX_TAINT_SUMMARIES { break }
+            if st.op != "call" && st.op != "icall" { continue }
+            let ns = taint_norm_sym(st.dst)
+            if ns.len() == 0u64 || ns == cur_norm || taint_is_known_api(ns) || seen.contains_str(ns) { continue }
+            match sym_map.get_cloned_str(ns) {
+                .Some(spos) if spos < sym_vas.len() => {
+                    seen.insert(ns.clone(), 1u64)
+                    let va = sym_vas[spos]
+                    let raw_sz = sym_szs[spos]
+                    match sym_vaddr_to_file_off(info, va, b.len()) {
+                        .Some(off) if off < b.len() => {
+                            let avail = b.len() - off
+                            let want = if raw_sz >= 2u64 {
+                                if raw_sz > 8192u64 { 8192u64 } else { raw_sz }
+                            } else { 512u64 }
+                            let sz = if want < avail { want } else { avail }
+                            let cinsns = disasm_by_arch(b, info.arch, va, off, sz, 256u64)
+                            let cstmts = lift_to_ir(b, info, cinsns.view_of())
+                            let sm = summarize_func_taint(info.arch, ns, cstmts.view_of(), b)
+                            if sm.ret_source.len() > 0u64 || sm.sink_params.len() > 0u64 {
+                                sum_idx.insert(ns, summaries.len())
+                                summaries.push(sm)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let res = taint_analyze_core(info.arch, func_name, stmts, b, summaries.view_of(), sum_idx, false)
+    (res.0, summaries)
 }
 
 pub fn emit_taint_json(path: str, arch: str, name: str, findings: [TaintFinding]) -> str {
+    emit_taint_json_with_summaries(path, arch, name, findings, [])
+}
+
+pub fn emit_taint_json_with_summaries(path: str, arch: str, name: str, findings: [TaintFinding], summaries: [TaintFuncSummary]) -> str {
     let out = std.bytes.Bytes.new()
     out.push_byte(123u8)
     push_kv_str(mut out, "schema", "bloodray-taint/v1", false)
@@ -827,6 +1045,7 @@ pub fn emit_taint_json(path: str, arch: str, name: str, findings: [TaintFinding]
     push_kv_str(mut out, "arch", arch, true)
     push_kv_str(mut out, "name", name, true)
     push_kv_u64(mut out, "count", findings.len(), true)
+    push_kv_u64(mut out, "summary_count", summaries.len(), true)
     push_kv_key(mut out, "findings", true)
     out.push_byte(91u8)
     for i in 0..findings.len() {
@@ -846,13 +1065,41 @@ pub fn emit_taint_json(path: str, arch: str, name: str, findings: [TaintFinding]
         out.push_byte(125u8)
     }
     out.push_byte(93u8)
+    push_kv_key(mut out, "summaries", true)
+    out.push_byte(91u8)
+    for i in 0..summaries.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let sm = summaries[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "func", sm.func_name, false)
+        push_kv_str(mut out, "ret_source", sm.ret_source, true)
+        push_kv_key(mut out, "sink_params", true)
+        out.push_byte(91u8)
+        for j in 0..sm.sink_params.len() {
+            if j > 0u64 { out.push_byte(44u8) }
+            let sp = sm.sink_params[j]
+            out.push_byte(123u8)
+            push_kv_u64(mut out, "param_idx", sp.param_idx, false)
+            push_kv_str(mut out, "rule_id", sp.rule_id, true)
+            push_kv_str(mut out, "cwe", sp.cwe, true)
+            push_kv_str(mut out, "sink", sp.sink, true)
+            out.push_byte(125u8)
+        }
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
     out.push_byte(125u8)
     std.text.from_utf8_lossy(out.view_of())
 }
 
 pub fn emit_taint_text(path: str, arch: str, name: str, findings: [TaintFinding]) -> str {
+    emit_taint_text_with_summaries(path, arch, name, findings, [])
+}
+
+pub fn emit_taint_text_with_summaries(path: str, arch: str, name: str, findings: [TaintFinding], summaries: [TaintFuncSummary]) -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("bloodray $VERSION taint — $path ($arch, $name, ${findings.len()} findings)\n")
+    out.push_str("bloodray $VERSION taint — $path ($arch, $name, ${findings.len()} findings, ${summaries.len()} summaries)\n")
     for f in findings {
         out.push_str("  [${f.severity}] ${f.rule_id} (${f.cwe}) ${f.func_name}@${hex_u64(f.call_addr)} -> ${f.sink}(arg${f.arg_index}) [${f.provenance}: ${f.source}]\n")
     }
