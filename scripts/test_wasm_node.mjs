@@ -138,7 +138,58 @@ const selfDiff = JSON.parse(callDiff(raw, raw));
 if (!selfDiff.identical || selfDiff.code_similarity_permille !== 1000) {
   throw new Error("unexpected self diff");
 }
-console.log("PASS [wasm-node 2]: all 10 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff)");
+
+function callDemangle(symStr) {
+  const sb = enc.encode(symStr);
+  const sP = w.blood_alloc(Math.max(1, sb.length), 16) >>> 0;
+  let outCap = 4096;
+  let outP = w.blood_alloc(outCap, 16) >>> 0;
+  try {
+    new Uint8Array(w.memory.buffer, sP, sb.length).set(sb);
+    const n = w.bray_demangle(sP, sb.length, outP, outCap);
+    if (n < 0) throw new Error(`bray_demangle failed ${n}`);
+    return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
+  } finally {
+    w.blood_free(sP, Math.max(1, sb.length));
+    w.blood_free(outP, outCap);
+  }
+}
+
+function callYara(inputBytes, fname, rulesStr) {
+  const fn = enc.encode(fname);
+  const rb = enc.encode(rulesStr);
+  const inP = w.blood_alloc(Math.max(1, inputBytes.length), 16) >>> 0;
+  const fnP = w.blood_alloc(Math.max(1, fn.length), 16) >>> 0;
+  const rbP = w.blood_alloc(Math.max(1, rb.length), 16) >>> 0;
+  let outCap = 65536;
+  let outP = w.blood_alloc(outCap, 16) >>> 0;
+  try {
+    new Uint8Array(w.memory.buffer, inP, inputBytes.length).set(inputBytes);
+    new Uint8Array(w.memory.buffer, fnP, fn.length).set(fn);
+    new Uint8Array(w.memory.buffer, rbP, rb.length).set(rb);
+    let n = w.bray_scan_yara(inP, inputBytes.length, fnP, fn.length, rbP, rb.length, outP, outCap);
+    if (n < 0) {
+      w.blood_free(outP, outCap);
+      outCap = -n + 128;
+      outP = w.blood_alloc(outCap, 16) >>> 0;
+      n = w.bray_scan_yara(inP, inputBytes.length, fnP, fn.length, rbP, rb.length, outP, outCap);
+    }
+    if (n < 0) throw new Error(`bray_scan_yara failed ${n}`);
+    return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
+  } finally {
+    w.blood_free(inP, Math.max(1, inputBytes.length));
+    w.blood_free(fnP, Math.max(1, fn.length));
+    w.blood_free(rbP, Math.max(1, rb.length));
+    w.blood_free(outP, outCap);
+  }
+}
+
+const demOut = callDemangle("_RNvCs123_4core3foo");
+if (demOut !== "core::foo") throw new Error(`unexpected bray_demangle: ${demOut}`);
+const yaraOut = JSON.parse(callYara(raw, "bloodray.wasm", "rule wasm_hdr { strings: $a = { 00 61 73 6D } condition: $a }"));
+if (yaraOut.rules_matched !== 1) throw new Error(`unexpected bray_scan_yara: ${JSON.stringify(yaraOut)}`);
+
+console.log("PASS [wasm-node 2]: all 12 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);

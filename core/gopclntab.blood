@@ -1,0 +1,236 @@
+// Pure-Blood Go pclntab symbol recovery (Go 1.2 through 1.20+, caps: []).
+// Recovers function names and virtual addresses from stripped Go binaries
+// (ELF .gopclntab, Mach-O __gopclntab, or embedded PE/static tables).
+// Strict bounds checking, overflow-safe address arithmetic, and HashDoS-safe dedup.
+
+pub const MAX_GOPCLNTAB_SYMS: u64 = 4096u64
+pub const MAX_GOPCLNTAB_NFUNC: u64 = 250000u64
+
+priv fn go_magic_version(m: u32) -> str {
+    match m {
+        0xfffffffbu32 => "Go 1.2-1.15"
+        0xfffffffau32 => "Go 1.16-1.17"
+        0xfffffff0u32 => "Go 1.18-1.19"
+        0xfffffff1u32 => "Go 1.20+"
+        _ => ""
+    }
+}
+
+priv fn rd_ptr(b: [u8], off: u64, ptr_size: u64, le: bool) -> Option<u64> {
+    if ptr_size == 8u64 {
+        rd_u64(b, off, le)
+    } else if ptr_size == 4u64 {
+        let v = rd_u32(b, off, le)?
+        .Some(v.to_u64())
+    } else {
+        .None
+    }
+}
+
+priv fn find_gopclntab_section(info: BinaryInfo, b: [u8]) -> Option<(u64, u64, bool)> {
+    // 1. Named section (.gopclntab in ELF, __TEXT.__gopclntab / __DATA.__gopclntab in Mach-O)
+    for sec in info.sections {
+        if (sec.name == ".gopclntab" || sec.name.ends_with(".__gopclntab"))
+            && sec.sec_type != "SHT_NOBITS"
+            && sec.size >= 8u64
+            && range_ok(b.len(), sec.offset, sec.size)
+        {
+            return .Some((sec.offset, sec.size, info.endian != "big"))
+        }
+    }
+    // 2. Bounded scan of .rodata / .rdata / .data for valid Go pclntab header magic
+    let le = info.endian != "big"
+    for sec in info.sections {
+        if (sec.name == ".rodata" || sec.name == ".rdata" || sec.name == ".data")
+            && sec.sec_type != "SHT_NOBITS"
+            && sec.size >= 64u64
+            && range_ok(b.len(), sec.offset, sec.size)
+        {
+            let scan_sz = if sec.size > 8388608u64 { 8388608u64 } else { sec.size }
+            let end = sec.offset + scan_sz
+            let p = sec.offset
+            // pclntab is pointer-aligned (at least 4-byte aligned)
+            while (range_ok(end, p, 8u64)) {
+                let m = rd_u32(b, p, le) ?? 0u32
+                if go_magic_version(m).len() > 0u64 {
+                    let pad1 = b[p + 4u64]
+                    let pad2 = b[p + 5u64]
+                    let min_lc = b[p + 6u64]
+                    let ptr_sz = b[p + 7u64]
+                    if pad1 == 0u8 && pad2 == 0u8
+                        && (min_lc == 1u8 || min_lc == 2u8 || min_lc == 4u8)
+                        && (ptr_sz == 4u8 || ptr_sz == 8u8)
+                    {
+                        return .Some((p, sec.offset + sec.size - p, le))
+                    }
+                }
+                p += 8u64
+            }
+        }
+    }
+    .None
+}
+
+priv fn find_text_vaddr(info: BinaryInfo) -> u64 {
+    for sec in info.sections {
+        if sec.name == ".text" || sec.name == "__TEXT.__text" {
+            return if info.format.starts_with("pe") {
+                std.u64.wrapping_add(info.image_base, sec.vaddr)
+            } else {
+                sec.vaddr
+            }
+        }
+    }
+    info.entry
+}
+
+priv fn push_go_sym(
+    mut info: BinaryInfo,
+    mut seen: std.SecureMap<str, bool>,
+    name: str,
+    addr: u64
+) -> bool {
+    if name.len() == 0u64 || name.len() > 512u64 { return false }
+    if seen.contains_str(name) { return false }
+    let key = name.clone()
+    seen.insert(move key, true)
+    info.symbols.push(Symbol {
+        name: name.clone()
+        vaddr: addr
+        size: 0u64
+        bind: "GO_PCLNTAB"
+        sym_type: "FUNC"
+        section: ".gopclntab"
+        is_import: false
+        is_export: false
+        is_dynamic: false
+    })
+    true
+}
+
+// Recovers Go function symbols directly into `info.symbols` and returns
+// (recovered_count, detected_version_label).
+pub fn recover_gopclntab(b: [u8], mut info: BinaryInfo) -> (u64, str) {
+    if info.format == "wasm32" || info.parse_error.len() > 0u64 {
+        return (0u64, "")
+    }
+    let loc = find_gopclntab_section(info, b) ?? { return (0u64, "") }
+    let base = loc.0
+    let tab_sz = loc.1
+    let le = loc.2
+    if tab_sz < 8u64 || !range_ok(b.len(), base, tab_sz) { return (0u64, "") }
+
+    let magic = rd_u32(b, base, le) ?? 0u32
+    let ver = go_magic_version(magic)
+    if ver.len() == 0u64 { return (0u64, "") }
+
+    let pad1 = b[base + 4u64]
+    let pad2 = b[base + 5u64]
+    let min_lc = b[base + 6u64]
+    let ptr_sz = b[base + 7u64].to_u64()
+    if pad1 != 0u8 || pad2 != 0u8 { return (0u64, "") }
+    if min_lc != 1u8 && min_lc != 2u8 && min_lc != 4u8 { return (0u64, "") }
+    if ptr_sz != 4u64 && ptr_sz != 8u64 { return (0u64, "") }
+
+    let tab_end = base + tab_sz
+    let sip_key = derive_sip_key_bytes("bloodray.gopclntab", b)
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(sip_key)
+    for sym in info.symbols {
+        let sk = sym.name.clone()
+        seen.insert(move sk, true)
+    }
+
+    let recovered: u64 = 0u64
+    let fallback_text = find_text_vaddr(info)
+
+    // Go 1.2 - 1.15 layout (0xfffffffb)
+    if magic == 0xfffffffbu32 {
+        let nfunc = rd_ptr(b, base + 8u64, ptr_sz, le) ?? 0u64
+        if nfunc == 0u64 || nfunc > MAX_GOPCLNTAB_NFUNC { return (0u64, "") }
+        let ftab_off = base + 8u64 + ptr_sz
+        let entry_sz = ptr_sz * 2u64
+        let lim = if nfunc < MAX_GOPCLNTAB_SYMS { nfunc } else { MAX_GOPCLNTAB_SYMS }
+        for i in 0..lim {
+            let eo = ftab_off + i * entry_sz
+            if !range_ok(tab_end, eo, entry_sz) { break }
+            let entry_va = rd_ptr(b, eo, ptr_sz, le) ?? 0u64
+            let func_rel = rd_ptr(b, eo + ptr_sz, ptr_sz, le) ?? 0u64
+            if func_rel >= tab_sz { continue }
+            let f_off = base + func_rel
+            if !range_ok(tab_end, f_off, ptr_sz + 4u64) { continue }
+            let name_off_i64 = rd_i32_as_i64(b, f_off + ptr_sz, le) ?? -1i64
+            if name_off_i64 <= 0i64 { continue }
+            let name_rel = name_off_i64.to_u64()
+            if name_rel >= tab_sz { continue }
+            let name = rd_cstr(b, base + name_rel, tab_end - (base + name_rel))
+            if push_go_sym(mut info, mut seen, name, entry_va) {
+                recovered += 1u64
+            }
+        }
+        return (recovered, ver)
+    }
+
+    // Go 1.16 - 1.17 layout (0xfffffffa)
+    if magic == 0xfffffffau32 {
+        if tab_sz < 8u64 + 7u64 * ptr_sz { return (0u64, "") }
+        let nfunc = rd_ptr(b, base + 8u64, ptr_sz, le) ?? 0u64
+        if nfunc == 0u64 || nfunc > MAX_GOPCLNTAB_NFUNC { return (0u64, "") }
+        let funcname_rel = rd_ptr(b, base + 8u64 + 2u64 * ptr_sz, ptr_sz, le) ?? 0u64
+        let pcln_rel = rd_ptr(b, base + 8u64 + 6u64 * ptr_sz, ptr_sz, le) ?? 0u64
+        if funcname_rel >= tab_sz || pcln_rel >= tab_sz { return (0u64, "") }
+        let fn_base = base + funcname_rel
+        let ftab_base = base + pcln_rel
+        let entry_sz = ptr_sz * 2u64
+        let lim = if nfunc < MAX_GOPCLNTAB_SYMS { nfunc } else { MAX_GOPCLNTAB_SYMS }
+        for i in 0..lim {
+            let eo = ftab_base + i * entry_sz
+            if !range_ok(tab_end, eo, entry_sz) { break }
+            let entry_va = rd_ptr(b, eo, ptr_sz, le) ?? 0u64
+            let func_rel = rd_ptr(b, eo + ptr_sz, ptr_sz, le) ?? 0u64
+            if func_rel >= tab_end - ftab_base { continue }
+            let f_off = ftab_base + func_rel
+            if !range_ok(tab_end, f_off, ptr_sz + 4u64) { continue }
+            let name_off_i64 = rd_i32_as_i64(b, f_off + ptr_sz, le) ?? -1i64
+            if name_off_i64 < 0i64 { continue }
+            let name_rel = name_off_i64.to_u64()
+            if name_rel >= tab_end - fn_base { continue }
+            let name = rd_cstr(b, fn_base + name_rel, tab_end - (fn_base + name_rel))
+            if push_go_sym(mut info, mut seen, name, entry_va) {
+                recovered += 1u64
+            }
+        }
+        return (recovered, ver)
+    }
+
+    // Go 1.18 - 1.19 (0xfffffff0) and Go 1.20+ (0xfffffff1) layout
+    if tab_sz < 8u64 + 8u64 * ptr_sz { return (0u64, "") }
+    let nfunc = rd_ptr(b, base + 8u64, ptr_sz, le) ?? 0u64
+    if nfunc == 0u64 || nfunc > MAX_GOPCLNTAB_NFUNC { return (0u64, "") }
+    let text_start_raw = rd_ptr(b, base + 8u64 + 2u64 * ptr_sz, ptr_sz, le) ?? 0u64
+    let text_start = if text_start_raw != 0u64 { text_start_raw } else { fallback_text }
+    let funcname_rel = rd_ptr(b, base + 8u64 + 3u64 * ptr_sz, ptr_sz, le) ?? 0u64
+    let pcln_rel = rd_ptr(b, base + 8u64 + 7u64 * ptr_sz, ptr_sz, le) ?? 0u64
+    if funcname_rel >= tab_sz || pcln_rel >= tab_sz { return (0u64, "") }
+    let fn_base = base + funcname_rel
+    let ftab_base = base + pcln_rel
+    let lim = if nfunc < MAX_GOPCLNTAB_SYMS { nfunc } else { MAX_GOPCLNTAB_SYMS }
+    for i in 0..lim {
+        let eo = ftab_base + i * 8u64
+        if !range_ok(tab_end, eo, 8u64) { break }
+        let entry_off = (rd_u32(b, eo, le) ?? 0u32).to_u64()
+        let func_rel = (rd_u32(b, eo + 4u64, le) ?? 0u32).to_u64()
+        if func_rel >= tab_end - ftab_base { continue }
+        let f_off = ftab_base + func_rel
+        if !range_ok(tab_end, f_off, 8u64) { continue }
+        let name_off_i64 = rd_i32_as_i64(b, f_off + 4u64, le) ?? -1i64
+        if name_off_i64 < 0i64 { continue }
+        let name_rel = name_off_i64.to_u64()
+        if name_rel >= tab_end - fn_base { continue }
+        let name = rd_cstr(b, fn_base + name_rel, tab_end - (fn_base + name_rel))
+        let entry_va = std.u64.wrapping_add(text_start, entry_off)
+        if push_go_sym(mut info, mut seen, name, entry_va) {
+            recovered += 1u64
+        }
+    }
+    (recovered, ver)
+}

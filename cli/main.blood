@@ -21,16 +21,16 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("bloodray ${VERSION} — Zero-authority binary analysis & disassembly in pure Blood\n\n")
     write_stdout("Usage:\n")
     write_stdout("  bloodray inspect <file> [--format json|text]\n")
-    write_stdout("  bloodray disasm <file> [--section NAME] [--addr HEX] [--count N] [--raw] [--format json|text]\n")
+    write_stdout("  bloodray disasm <file> [--section NAME] [--addr HEX] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray strings <file> [--min-len N] [--count N] [--format json|text]\n")
     write_stdout("  bloodray sigs <file> [--format json|text]\n")
-    write_stdout("  bloodray cfg <file> [--section NAME] [--count N] [--format json|dot|mermaid]\n")
-    write_stdout("  bloodray xrefs <file> [--section NAME] [--count N]\n")
-    write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--format json|mermaid]\n")
-    write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--format json|text]\n")
+    write_stdout("  bloodray cfg <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|dot|mermaid]\n")
+    write_stdout("  bloodray xrefs <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64]\n")
+    write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|mermaid]\n")
+    write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
-    write_stdout("  bloodray scan <file> --pattern \"4d 5a ?? ??\" [--count N]\n")
+    write_stdout("  bloodray scan <file> (--pattern \"4d 5a ?? ??\" | --rules <rules.yara>) [--count N]\n")
     write_stdout("  bloodray demangle <symbol>\n")
     write_stdout("  bloodray mcp\n")
     write_stdout("  bloodray mitigations <file> [--format json|text]\n")
@@ -69,6 +69,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let file_path = ""
     let file_b = ""
     let pattern = ""
+    let rules_path = ""
+    let arch_override = ""
     let fmt = "json"
     let section = ""
     let addr_opt: Option<u64> = .None
@@ -139,6 +141,25 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             }
             pattern = args[i + 1u64].clone()
             i += 2u64
+        } else if a == "--rules" || a == "-r" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("bloodray: --rules requires a path to a .yara file")
+                return 2u8
+            }
+            rules_path = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--arch" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("bloodray: --arch requires x86_64|aarch64|riscv64")
+                return 2u8
+            }
+            let av = args[i + 1u64].clone()
+            if av != "x86_64" && av != "amd64" && av != "aarch64" && av != "arm64" && av != "riscv64" && av != "riscv" && av != "rv64" {
+                std.sys.Stdio.eprintln("bloodray: unsupported arch '$av' (expected x86_64|aarch64|riscv64)")
+                return 2u8
+            }
+            arch_override = av
+            i += 2u64
         } else if a == "--raw" {
             raw_mode = true
             i += 1u64
@@ -168,7 +189,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             return 2u8
         }
         let sec_arg = if raw_mode { "raw" } else { section }
-        let out = bray_cfg_out(data.view_of(), file_path, sec_arg, max_insns, fmt)
+        let out = bray_cfg_out_arch(data.view_of(), file_path, sec_arg, max_insns, fmt, arch_override)
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8
@@ -237,8 +258,16 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         return 0u8
     }
     if cmd == "scan" {
+        if rules_path.len() > 0u64 {
+            let rbytes = read_file_bytes(rules_path) ?? { return 1u8 }
+            let rsrc = std.text.from_utf8_lossy(rbytes.view_of())
+            let out = bray_scan_rules(data.view_of(), file_path, rsrc, max_insns)
+            write_stdout(out)
+            if !out.ends_with("\n") { write_stdout("\n") }
+            return 0u8
+        }
         if pattern.len() == 0u64 {
-            std.sys.Stdio.eprintln("bloodray: scan requires --pattern \"XX ?? YY\"")
+            std.sys.Stdio.eprintln("bloodray: scan requires --pattern \"XX ?? YY\" or --rules <file.yara>")
             return 2u8
         }
         let out = bray_scan_pattern(data.view_of(), file_path, "rule", pattern, max_insns)
@@ -318,7 +347,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     }
     if cmd == "disasm" {
         let sec_arg = if raw_mode { "raw" } else { section }
-        let out = bray_disasm_section(data.view_of(), file_path, sec_arg, addr_opt, max_insns, as_json)
+        let out = bray_disasm_section_arch(data.view_of(), file_path, sec_arg, addr_opt, max_insns, as_json, arch_override)
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8

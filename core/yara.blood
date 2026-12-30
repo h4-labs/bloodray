@@ -1,8 +1,13 @@
-// Embedded YARA-subset hex pattern rule engine (caps: []).
-// Supports exact bytes ("4d 5a") and single-byte wildcards ("??") with bounded
-// scan windows, zero regex backtracking, and zero-capability purity.
+// Embedded YARA-subset hex & literal multi-rule engine (caps: []).
+// Supports:
+//   - Single hex pattern ("4d 5a ?? ??") with single-byte wildcards
+//   - Multi-rule .yara/.yar files with `strings:` ($id = { hex } | "text" [ascii|wide|nocase])
+//     and `condition:` (any of them | all of them | none of them | N of them | $a and/or/not $b)
+// Bounded scan windows (16 MiB cap), zero regex backtracking, zero-capability purity.
 
 pub const MAX_YARA_HITS: u64 = 256u64
+pub const MAX_YARA_RULES: u64 = 64u64
+pub const MAX_YARA_STRINGS: u64 = 32u64
 
 pub struct YaraHit {
     pub rule_name: str
@@ -13,6 +18,31 @@ pub struct YaraHit {
 pub struct YaraByte {
     pub val: u8
     pub wildcard: bool
+}
+
+pub struct YaraPattern {
+    pub id: str
+    pub bytes: Vec<YaraByte>
+    pub nocase: bool
+    pub wide: bool
+}
+
+pub struct YaraRule {
+    pub name: str
+    pub patterns: Vec<YaraPattern>
+    pub condition: str
+}
+
+pub struct YaraRuleResult {
+    pub name: str
+    pub matched: bool
+    pub matched_strings: u64
+    pub total_strings: u64
+    pub hits: Vec<YaraHit>
+}
+
+priv fn ascii_lower(c: u8) -> u8 {
+    if c >= 65u8 && c <= 90u8 { c + 32u8 } else { c }
 }
 
 priv fn parse_hex_pattern(pat: str) -> Vec<YaraByte> {
@@ -39,9 +69,49 @@ priv fn parse_hex_pattern(pat: str) -> Vec<YaraByte> {
     out
 }
 
-pub fn scan_hex_pattern(b: [u8], rule_name: str, hex_pat: str, max_hits: u64) -> Vec<YaraHit> {
+priv fn unescape_yara_str(raw: str) -> Vec<YaraByte> {
+    let out: Vec<YaraByte> = []
+    let i: u64 = 0u64
+    while (i < raw.len() && out.len() < 128u64) {
+        let c = raw.byte(i)
+        if c == 92u8 && i + 1u64 < raw.len() {
+            let nxt = raw.byte(i + 1u64)
+            if nxt == 110u8 { out.push(YaraByte { val: 10u8, wildcard: false }); i += 2u64 }
+            else if nxt == 114u8 { out.push(YaraByte { val: 13u8, wildcard: false }); i += 2u64 }
+            else if nxt == 116u8 { out.push(YaraByte { val: 9u8, wildcard: false }); i += 2u64 }
+            else if nxt == 48u8 { out.push(YaraByte { val: 0u8, wildcard: false }); i += 2u64 }
+            else if nxt == 120u8 && i + 3u64 < raw.len() {
+                match (std.enc.hex_nibble(raw.byte(i + 2u64)), std.enc.hex_nibble(raw.byte(i + 3u64))) {
+                    (.Some(hi), .Some(lo)) => {
+                        out.push(YaraByte { val: (hi << 4u8) | lo, wildcard: false })
+                        i += 4u64
+                    }
+                    _ => { out.push(YaraByte { val: nxt, wildcard: false }); i += 2u64 }
+                }
+            } else {
+                out.push(YaraByte { val: nxt, wildcard: false })
+                i += 2u64
+            }
+        } else {
+            out.push(YaraByte { val: c, wildcard: false })
+            i += 1u64
+        }
+    }
+    out
+}
+
+priv fn expand_wide(bytes: [YaraByte]) -> Vec<YaraByte> {
+    let out: Vec<YaraByte> = []
+    for yb in bytes {
+        if out.len() >= 254u64 { break }
+        out.push(YaraByte { val: yb.val, wildcard: yb.wildcard })
+        out.push(YaraByte { val: 0u8, wildcard: false })
+    }
+    out
+}
+
+priv fn scan_compiled_pattern(b: [u8], label: str, parsed: [YaraByte], nocase: bool, max_hits: u64) -> Vec<YaraHit> {
     let hits: Vec<YaraHit> = []
-    let parsed = parse_hex_pattern(hex_pat)
     if parsed.len() == 0u64 || parsed.len() > b.len() { return hits }
     let lim = if max_hits == 0u64 || max_hits > MAX_YARA_HITS { MAX_YARA_HITS } else { max_hits }
     let scan_cap = if b.len() > 16777216u64 { 16777216u64 } else { b.len() }
@@ -51,13 +121,20 @@ pub fn scan_hex_pattern(b: [u8], rule_name: str, hex_pat: str, max_hits: u64) ->
     while (i <= last && hits.len() < lim) {
         let ok = for k in 0..parsed.len() {
             let pb = parsed[k]
-            if !pb.wildcard && b[i + k] != pb.val { break false }
+            if !pb.wildcard {
+                let bv = b[i + k]
+                if nocase {
+                    if ascii_lower(bv) != ascii_lower(pb.val) { break false }
+                } else if bv != pb.val {
+                    break false
+                }
+            }
         } else {
             true
         }
         if ok {
             hits.push(YaraHit {
-                rule_name: rule_name.clone()
+                rule_name: label.clone()
                 offset: i
                 matched_len: parsed.len()
             })
@@ -67,6 +144,293 @@ pub fn scan_hex_pattern(b: [u8], rule_name: str, hex_pat: str, max_hits: u64) ->
         }
     }
     hits
+}
+
+pub fn scan_hex_pattern(b: [u8], rule_name: str, hex_pat: str, max_hits: u64) -> Vec<YaraHit> {
+    let parsed = parse_hex_pattern(hex_pat)
+    scan_compiled_pattern(b, rule_name, parsed.view_of(), false, max_hits)
+}
+
+priv fn strip_yara_comments(src: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n = src.len()
+    let in_str = false
+    while (i < n) {
+        let c = src.byte(i)
+        if in_str {
+            out.push_byte(c)
+            if c == 92u8 && i + 1u64 < n {
+                out.push_byte(src.byte(i + 1u64))
+                i += 2u64
+            } else {
+                if c == 34u8 { in_str = false }
+                i += 1u64
+            }
+        } else if c == 34u8 {
+            in_str = true
+            out.push_byte(c)
+            i += 1u64
+        } else if c == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 47u8 {
+            while (i < n && src.byte(i) != 10u8) { i += 1u64 }
+        } else if c == 47u8 && i + 1u64 < n && src.byte(i + 1u64) == 42u8 {
+            i += 2u64
+            while (i + 1u64 < n && !(src.byte(i) == 42u8 && src.byte(i + 1u64) == 47u8)) { i += 1u64 }
+            i = if i + 2u64 <= n { i + 2u64 } else { n }
+        } else {
+            out.push_byte(c)
+            i += 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn parse_rule_string_line(line: str) -> Option<YaraPattern> {
+    let t = line.trim()
+    if !t.starts_with("$") { return .None }
+    let eq_idx = try { t.find("=")? } catch { std.NotFound { .. } => return .None }
+    let id = t[0..eq_idx].trim().clone()
+    let rhs = t[eq_idx + 1u64..t.len()].trim()
+    if id.len() < 2u64 || rhs.len() < 2u64 { return .None }
+
+    if rhs.starts_with("{") {
+        let end_b = try { rhs.find("}")? } catch { std.NotFound { .. } => return .None }
+        let hex_body = rhs[1..end_b].trim()
+        let bytes = parse_hex_pattern(hex_body)
+        if bytes.len() == 0u64 { return .None }
+        return .Some(YaraPattern { id: id, bytes: bytes, nocase: false, wide: false })
+    }
+    if rhs.starts_with("\"") {
+        let j: u64 = 1u64
+        while (j < rhs.len()) {
+            let c = rhs.byte(j)
+            if c == 92u8 && j + 1u64 < rhs.len() { j += 2u64 }
+            else if c == 34u8 { break }
+            else { j += 1u64 }
+        }
+        if j >= rhs.len() { return .None }
+        let inner = rhs[1..j].clone()
+        let mods = rhs[j + 1u64..rhs.len()].trim()
+        let nocase = mods.contains("nocase")
+        let wide = mods.contains("wide")
+        let bytes = unescape_yara_str(inner)
+        if bytes.len() == 0u64 { return .None }
+        return .Some(YaraPattern { id: id, bytes: bytes, nocase: nocase, wide: wide })
+    }
+    .None
+}
+
+priv fn normalize_yara_lines(src: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    let n = src.len()
+    let in_str = false
+    let brace_depth: u64 = 0u64
+    while (i < n) {
+        let c = src.byte(i)
+        if in_str {
+            out.push_byte(c)
+            if c == 92u8 && i + 1u64 < n {
+                out.push_byte(src.byte(i + 1u64))
+                i += 2u64
+            } else {
+                if c == 34u8 { in_str = false }
+                i += 1u64
+            }
+            continue
+        }
+        if c == 34u8 {
+            in_str = true
+            out.push_byte(c)
+            i += 1u64
+            continue
+        }
+        if c == 123u8 { // '{'
+            brace_depth += 1u64
+            out.push_byte(c)
+            if brace_depth == 1u64 { out.push_byte(10u8) }
+            i += 1u64
+            continue
+        }
+        if c == 125u8 { // '}'
+            if brace_depth == 1u64 {
+                out.push_byte(10u8)
+                out.push_byte(c)
+                out.push_byte(10u8)
+                brace_depth = 0u64
+            } else {
+                out.push_byte(c)
+                if brace_depth > 0u64 { brace_depth -= 1u64 }
+            }
+            i += 1u64
+            continue
+        }
+        if brace_depth == 1u64 {
+            let rem = src[i..n]
+            if rem.starts_with("meta:") {
+                out.push_byte(10u8); out.push_str("meta:"); out.push_byte(10u8); i += 5u64; continue
+            }
+            if rem.starts_with("strings:") {
+                out.push_byte(10u8); out.push_str("strings:"); out.push_byte(10u8); i += 8u64; continue
+            }
+            if rem.starts_with("condition:") {
+                out.push_byte(10u8); out.push_str("condition:"); out.push_byte(10u8); i += 10u64; continue
+            }
+            if c == 36u8 { // '$' starts a new string assignment in strings section cleanly if after whitespace
+                out.push_byte(c); i += 1u64; continue
+            }
+        }
+        out.push_byte(c)
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn parse_yara_rules(src: str) -> Vec<YaraRule> {
+    let rules: Vec<YaraRule> = []
+    let clean = normalize_yara_lines(strip_yara_comments(src))
+    let lines = clean.split("\n")
+    let in_rule = false
+    let section = ""
+    let cur_name = ""
+    let cur_pats: Vec<YaraPattern> = []
+    let cur_cond = std.bytes.Bytes.new()
+
+    for raw_line in lines {
+        let line = raw_line.trim()
+        if line.len() == 0u64 { continue }
+        if !in_rule {
+            if line.starts_with("rule ") && rules.len() < MAX_YARA_RULES {
+                let rest = line[5..line.len()].trim()
+                let nend: u64 = 0u64
+                while (nend < rest.len()) {
+                    let c = rest.byte(nend)
+                    if c == 32u8 || c == 9u8 || c == 123u8 || c == 58u8 { break }
+                    nend += 1u64
+                }
+                if nend > 0u64 {
+                    cur_name = rest[0..nend].clone()
+                    cur_pats = []
+                    cur_cond.clear()
+                    section = ""
+                    in_rule = true
+                }
+            }
+            continue
+        }
+        if line == "}" {
+            if cur_name.len() > 0u64 {
+                let cond_s = std.text.from_utf8_lossy(cur_cond.view_of()).trim().clone()
+                rules.push(YaraRule {
+                    name: cur_name.clone()
+                    patterns: cur_pats
+                    condition: if cond_s.len() == 0u64 { "any of them" } else { cond_s }
+                })
+            }
+            in_rule = false
+            cur_name = ""
+            cur_pats = []
+            cur_cond.clear()
+            section = ""
+            continue
+        }
+        if line == "meta:" || line.starts_with("meta:") { section = "meta"; continue }
+        if line == "strings:" || line.starts_with("strings:") { section = "strings"; continue }
+        if line == "condition:" || line.starts_with("condition:") {
+            section = "condition"
+            let after = line[10..line.len()].trim()
+            if after.len() > 0u64 {
+                cur_cond.push_str(after)
+                cur_cond.push_byte(32u8)
+            }
+            continue
+        }
+        if section == "strings" && cur_pats.len() < MAX_YARA_STRINGS {
+            match parse_rule_string_line(line) {
+                .Some(p) => cur_pats.push(p)
+                .None => {}
+            }
+        } else if section == "condition" {
+            cur_cond.push_str(line)
+            cur_cond.push_byte(32u8)
+        }
+    }
+    rules
+}
+
+priv fn eval_yara_atom(tok: str, hit_map: std.SecureMap<str, bool>, matched_cnt: u64, total_cnt: u64) -> bool {
+    let t = tok.trim()
+    if t.starts_with("not ") {
+        let rest = t[4..t.len()].trim()
+        return !eval_yara_atom(rest, hit_map, matched_cnt, total_cnt)
+    }
+    if t == "any of them" || t == "true" { return matched_cnt > 0u64 }
+    if t == "all of them" { return total_cnt > 0u64 && matched_cnt == total_cnt }
+    if t == "none of them" { return matched_cnt == 0u64 }
+    if t.ends_with(" of them") {
+        let num_s = t[0..t.len() - 8u64].trim()
+        match parse_hex_or_dec(num_s) {
+            .Some(req) => return matched_cnt >= req
+            .None => return false
+        }
+    }
+    if t.starts_with("$") {
+        return hit_map.get_cloned_str(t) ?? false
+    }
+    false
+}
+
+priv fn eval_yara_condition(cond: str, hit_map: std.SecureMap<str, bool>, matched_cnt: u64, total_cnt: u64) -> bool {
+    let or_parts = cond.split(" or ")
+    for op in or_parts {
+        let and_parts = op.split(" and ")
+        let all_ok = true
+        for ap in and_parts {
+            if !eval_yara_atom(ap, hit_map, matched_cnt, total_cnt) {
+                all_ok = false
+                break
+            }
+        }
+        if all_ok { return true }
+    }
+    false
+}
+
+pub fn scan_yara_rules(b: [u8], rules: [YaraRule], max_hits_per_str: u64) -> Vec<YaraRuleResult> {
+    let results: Vec<YaraRuleResult> = []
+    let per_lim = if max_hits_per_str == 0u64 || max_hits_per_str > 32u64 { 16u64 } else { max_hits_per_str }
+    let sip_key = derive_sip_key_bytes("bloodray.yara", b)
+    for rule in rules {
+        let hit_map: std.SecureMap<str, bool> = std.SecureMap.with_key(sip_key)
+        let all_hits: Vec<YaraHit> = []
+        let matched_cnt: u64 = 0u64
+        for pat in rule.patterns {
+            let label = "${rule.name}:${pat.id}"
+            let hits = scan_compiled_pattern(b, label, pat.bytes.view_of(), pat.nocase, per_lim)
+            if pat.wide && hits.len() == 0u64 {
+                let wide_b = expand_wide(pat.bytes.view_of())
+                hits = scan_compiled_pattern(b, label, wide_b.view_of(), pat.nocase, per_lim)
+            }
+            let did = hits.len() > 0u64
+            let pk = pat.id.clone()
+            hit_map.insert(move pk, did)
+            if did { matched_cnt += 1u64 }
+            for h in hits {
+                if all_hits.len() < MAX_YARA_HITS {
+                    all_hits.push(YaraHit { rule_name: h.rule_name.clone(), offset: h.offset, matched_len: h.matched_len })
+                }
+            }
+        }
+        let ok = eval_yara_condition(rule.condition, hit_map, matched_cnt, rule.patterns.len())
+        results.push(YaraRuleResult {
+            name: rule.name.clone()
+            matched: ok
+            matched_strings: matched_cnt
+            total_strings: rule.patterns.len()
+            hits: all_hits
+        })
+    }
+    results
 }
 
 pub fn emit_yara_hits_json(path: str, pattern: str, hits: [YaraHit]) -> str {
@@ -86,6 +450,45 @@ pub fn emit_yara_hits_json(path: str, pattern: str, hits: [YaraHit]) -> str {
         push_kv_str(mut out, "rule", h.rule_name, false)
         push_kv_str(mut out, "offset", hex_u64(h.offset), true)
         push_kv_u64(mut out, "len", h.matched_len, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_yara_rules_json(path: str, results: [YaraRuleResult]) -> str {
+    let matched_rules: u64 = 0u64
+    for r in results { if r.matched { matched_rules += 1u64 } }
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-yara/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", path, true)
+    push_kv_u64(mut out, "rules_evaluated", results.len(), true)
+    push_kv_u64(mut out, "rules_matched", matched_rules, true)
+    push_kv_key(mut out, "rules", true)
+    out.push_byte(91u8)
+    for i in 0..results.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let r = results[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", r.name, false)
+        push_kv_bool(mut out, "matched", r.matched)
+        push_kv_u64(mut out, "matched_strings", r.matched_strings, true)
+        push_kv_u64(mut out, "total_strings", r.total_strings, true)
+        push_kv_key(mut out, "hits", true)
+        out.push_byte(91u8)
+        for j in 0..r.hits.len() {
+            if j > 0u64 { out.push_byte(44u8) }
+            let h = r.hits[j]
+            out.push_byte(123u8)
+            push_kv_str(mut out, "rule", h.rule_name, false)
+            push_kv_str(mut out, "offset", hex_u64(h.offset), true)
+            push_kv_u64(mut out, "len", h.matched_len, true)
+            out.push_byte(125u8)
+        }
+        out.push_byte(93u8)
         out.push_byte(125u8)
     }
     out.push_byte(93u8)

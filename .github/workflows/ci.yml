@@ -14,10 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install clang, lld, and binutils oracle
+      - name: Install clang, lld, and multi-arch binutils oracles
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld gcc binutils
+          sudo apt-get install -y -qq clang lld gcc binutils binutils-aarch64-linux-gnu binutils-riscv64-linux-gnu
 
       - name: Install Blood 0.0.28
         run: |
@@ -49,8 +49,10 @@ jobs:
           test "$H1" = "$H2"
           echo "reproducible wasm sha256: $H1"
 
-      - name: Differential x86-64 oracle against GNU objdump
-        run: python3 scripts/oracle_x86_64.py ./bloodray
+      - name: Differential x86-64 (+AVX2) and cross-arch (AArch64/RV64) oracles
+        run: |
+          python3 scripts/oracle_x86_64.py ./bloodray
+          python3 scripts/oracle_cross_arch.py ./bloodray
 
       - name: MCP stdio JSON-RPC server end-to-end check
         run: python3 scripts/test_mcp_stdio.py ./bloodray

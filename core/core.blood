@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "1.0.1"
+pub const VERSION: str = "1.1.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -27,13 +27,28 @@ pub fn inspect_bytes(b: [u8], path: str) -> BinaryInfo {
     let sha = sha256_hex(b)
     let fmt = detect_format(b)
     if fmt == "elf64" || fmt == "elf32" || fmt == "elf" {
-        return parse_elf(b, path, sha)
+        let info = parse_elf(b, path, sha)
+        let go_res = recover_gopclntab(b, mut info)
+        if go_res.0 > 0u64 {
+            info.warnings.push("recovered ${go_res.0} Go symbols from pclntab (${go_res.1})")
+        }
+        return info
     }
     if fmt == "pe" {
-        return parse_pe(b, path, sha)
+        let info = parse_pe(b, path, sha)
+        let go_res = recover_gopclntab(b, mut info)
+        if go_res.0 > 0u64 {
+            info.warnings.push("recovered ${go_res.0} Go symbols from pclntab (${go_res.1})")
+        }
+        return info
     }
     if fmt == "macho" {
-        return parse_macho(b, path, sha)
+        let info = parse_macho(b, path, sha)
+        let go_res = recover_gopclntab(b, mut info)
+        if go_res.0 > 0u64 {
+            info.warnings.push("recovered ${go_res.0} Go symbols from pclntab (${go_res.1})")
+        }
+        return info
     }
     if fmt == "wasm" {
         return parse_wasm(b, path, sha)
@@ -56,12 +71,34 @@ pub fn bray_sigs_json(b: [u8], path: str) -> str {
     emit_sigs_json(path, sha, matches.view_of())
 }
 
+priv fn disasm_by_arch(b: [u8], arch: str, va: u64, off: u64, sz: u64, lim: u64) -> Vec<Insn> {
+    if arch == "aarch64" || arch == "arm64" {
+        disasm_aarch64(b, va, off, sz, lim)
+    } else if arch == "riscv" || arch == "riscv64" {
+        disasm_riscv64(b, va, off, sz, lim)
+    } else {
+        disasm_x86_64(b, va, off, sz, lim)
+    }
+}
+
+priv fn norm_arch(a: str) -> str {
+    if a == "arm64" || a == "aarch64" { return "aarch64" }
+    if a == "riscv" || a == "riscv64" || a == "rv64" { return "riscv64" }
+    if a == "amd64" || a == "x86-64" || a == "x86_64" { return "x86_64" }
+    "x86_64"
+}
+
 priv fn decode_code_insns(b: [u8], path: str, target_section: str, max_insns: u64) -> (BinaryInfo, Vec<Insn>, str, str) {
+    decode_code_insns_arch(b, path, target_section, max_insns, "")
+}
+
+priv fn decode_code_insns_arch(b: [u8], path: str, target_section: str, max_insns: u64, arch_override: str) -> (BinaryInfo, Vec<Insn>, str, str) {
     let info = inspect_bytes(b, path)
     let lim = if max_insns == 0u64 { 2048u64 } else if max_insns > 16384u64 { 16384u64 } else { max_insns }
     if target_section == "raw" {
-        info.arch = "x86_64"
-        let insns = disasm_x86_64(b, 0u64, 0u64, b.len(), lim)
+        let ra = if arch_override.len() > 0u64 { norm_arch(arch_override) } else { "x86_64" }
+        info.arch = ra.clone()
+        let insns = disasm_by_arch(b, ra, 0u64, 0u64, b.len(), lim)
         return (info, insns, "raw", "")
     }
     if info.parse_error.len() > 0u64 {
@@ -238,7 +275,29 @@ pub fn bray_disasm_section(
     max_insns: u64,
     as_json: bool
 ) -> str {
+    bray_disasm_section_arch(b, path, target_section, explicit_addr, max_insns, as_json, "")
+}
+
+pub fn bray_disasm_section_arch(
+    b: [u8],
+    path: str,
+    target_section: str,
+    explicit_addr: Option<u64>,
+    max_insns: u64,
+    as_json: bool,
+    arch_override: str
+) -> str {
     let lim = if max_insns == 0u64 { 256u64 } else if max_insns > 65536u64 { 65536u64 } else { max_insns }
+    if target_section == "raw" {
+        let ra = if arch_override.len() > 0u64 { norm_arch(arch_override) } else { "x86_64" }
+        let va = explicit_addr ?? 0u64
+        let insns = disasm_by_arch(b, ra, va, 0u64, b.len(), lim)
+        return if as_json {
+            emit_disasm_json(path, ra, "raw", va, insns.view_of(), "")
+        } else {
+            emit_disasm_text(path, ra, "raw", insns.view_of(), "")
+        }
+    }
     let fmt = detect_format(b)
     if fmt == "elf64" || fmt == "elf32" || fmt == "elf" {
         let info = inspect_bytes(b, path)
@@ -426,14 +485,15 @@ pub fn bray_disasm_section(
         }
     }
 
-    // Raw x86-64 flat buffer fallback (useful for shellcode/snippet disassembly & oracle checks)
+    // Raw flat buffer fallback (useful for shellcode/snippet disassembly & oracle checks)
     if target_section == "raw" || fmt == "unknown" {
+        let ra = if arch_override.len() > 0u64 { norm_arch(arch_override) } else { "x86_64" }
         let va = explicit_addr ?? 0u64
-        let insns = disasm_x86_64(b, va, 0u64, b.len(), lim)
+        let insns = disasm_by_arch(b, ra, va, 0u64, b.len(), lim)
         return if as_json {
-            emit_disasm_json(path, "x86_64", "raw", va, insns.view_of(), "")
+            emit_disasm_json(path, ra, "raw", va, insns.view_of(), "")
         } else {
-            emit_disasm_text(path, "x86_64", "raw", insns.view_of(), "")
+            emit_disasm_text(path, ra, "raw", insns.view_of(), "")
         }
     }
     let msg = "disassembler for format '$fmt' not supported"
@@ -487,7 +547,32 @@ pub fn bray_diff_out(a: [u8], b: [u8], name_a: str, name_b: str, as_json: bool) 
     if as_json { emit_diff_json(rep) } else { emit_diff_text(rep) }
 }
 
+pub fn bray_cfg_out_arch(b: [u8], path: str, target_section: str, max_insns: u64, fmt: str, arch_override: str) -> str {
+    let res = decode_code_insns_arch(b, path, target_section, max_insns, arch_override)
+    if res.3.len() > 0u64 && fmt == "json" {
+        let out = std.bytes.Bytes.new()
+        out.push_byte(123u8)
+        push_kv_str(mut out, "schema", "bloodray-cfg/v1", false)
+        push_kv_str(mut out, "version", VERSION, true)
+        push_kv_str(mut out, "path", path, true)
+        push_kv_str(mut out, "error", res.3, true)
+        out.push_byte(125u8)
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    if res.3.len() > 0u64 { return "bloodray cfg error: ${res.3}\n" }
+    let cfg = build_flow_graph(res.2, res.1.view_of(), b)
+    if fmt == "dot" { return emit_cfg_dot(cfg) }
+    if fmt == "mermaid" { return emit_cfg_mermaid(cfg) }
+    emit_cfg_json(path, res.0.arch, cfg)
+}
+
 pub fn bray_scan_pattern(b: [u8], path: str, rule_name: str, hex_pat: str, max_hits: u64) -> str {
     let hits = scan_hex_pattern(b, rule_name, hex_pat, max_hits)
     emit_yara_hits_json(path, hex_pat, hits.view_of())
+}
+
+pub fn bray_scan_rules(b: [u8], path: str, rules_src: str, max_hits_per_str: u64) -> str {
+    let rules = parse_yara_rules(rules_src)
+    let results = scan_yara_rules(b, rules.view_of(), max_hits_per_str)
+    emit_yara_rules_json(path, results.view_of())
 }
