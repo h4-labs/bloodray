@@ -82,6 +82,73 @@ priv fn pe_find_rich_key(b: [u8], pe_off: u64) -> str {
     ""
 }
 
+priv const MAX_PDATA_ENTRIES: u64 = 16384u64
+priv const MAX_PDATA_FUNCS: u64 = 2048u64
+
+priv fn pe_rva_is_exec(secs: [Section], rva: u64) -> bool {
+    for sec in secs {
+        if !sec.perms.contains("x") { continue }
+        let vsz = if sec.entsize > sec.size { sec.entsize } else { sec.size }
+        if vsz > 0u64 && rva >= sec.vaddr && (rva - sec.vaddr) < vsz {
+            return true
+        }
+    }
+    false
+}
+
+pub fn pe_parse_pdata_funcs(b: [u8], exc_rva: u64, exc_sz: u64, hdr_sz: u64, mut info: BinaryInfo) -> u64 {
+    if exc_rva == 0u64 || exc_sz < 12u64 { return 0u64 }
+    let tbl_off = pe_rva_to_offset(info.sections.view_of(), exc_rva, hdr_sz) ?? { return 0u64 }
+    let total = exc_sz / 12u64
+    let lim = if total < MAX_PDATA_ENTRIES { total } else { MAX_PDATA_ENTRIES }
+    let seen_key = derive_sip_key_bytes("bloodray.pe.pdata", b)
+    let seen_va: std.SecureMap<str, bool> = std.SecureMap.with_key(seen_key)
+    for sym in info.symbols {
+        if sym.vaddr > 0u64 {
+            let k = hex_u64(sym.vaddr)
+            if !seen_va.contains_str(k) { seen_va.insert(k, true) }
+        }
+    }
+    let recovered: u64 = 0u64
+    for i in 0..lim {
+        if recovered >= MAX_PDATA_FUNCS || info.symbols.len() >= MAX_SYMBOLS { break }
+        let eo = tbl_off + i * 12u64
+        if !range_ok(b.len(), eo, 12u64) { break }
+        let begin_rva = (rd_u32_le(b, eo) ?? 0u32).to_u64()
+        let end_rva = (rd_u32_le(b, eo + 4u64) ?? 0u32).to_u64()
+        let unwind_rva = (rd_u32_le(b, eo + 8u64) ?? 0u32).to_u64()
+        if begin_rva == 0u64 || end_rva <= begin_rva || (end_rva - begin_rva) > 16777216u64 { continue }
+        if (unwind_rva & 1u64) != 0u64 { continue }
+        if !pe_rva_is_exec(info.sections.view_of(), begin_rva) { continue }
+        if unwind_rva > 0u64 {
+            let uw_off = pe_rva_to_offset(info.sections.view_of(), unwind_rva, hdr_sz) ?? { continue }
+            if uw_off >= b.len() { continue }
+            let u0 = b[uw_off]
+            let ver = u0 & 0x07u8
+            let flags = (u0 >> 3u8) & 0x1fu8
+            if (ver != 1u8 && ver != 2u8) || (flags & 0x04u8) != 0u8 { continue }
+        }
+        let va = std.u64.wrapping_add(info.image_base, begin_rva)
+        let pk = hex_u64(va)
+        if !seen_va.contains_str(pk) {
+            seen_va.insert(pk.clone(), true)
+            info.symbols.push(Symbol {
+                name: "sub_$pk"
+                vaddr: va
+                size: end_rva - begin_rva
+                bind: "PDATA"
+                sym_type: "FUNC"
+                section: ".pdata"
+                is_import: false
+                is_export: false
+                is_dynamic: false
+            })
+            recovered += 1u64
+        }
+    }
+    recovered
+}
+
 priv fn pe_find_pdb_path(b: [u8], secs: [Section], dbg_rva: u64, dbg_sz: u64, hdr_sz: u64) -> str {
     if dbg_rva == 0u64 || dbg_sz < 28u64 { return "" }
     let off = pe_rva_to_offset(secs, dbg_rva, hdr_sz) ?? { return "" }
@@ -427,6 +494,13 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     info.pdb_path = pe_find_pdb_path(b, info.sections.view_of(), dbg_dd.0, dbg_dd.1, size_of_headers)
     info.rich_xor_key = pe_find_rich_key(b, pe_off)
     info.imphash_sha256 = pe_compute_imphash_sha256(info.imports.view_of())
+    if is64 && info.arch == "x86_64" {
+        let exc_dd = pe_data_dir(b, dd_base, num_rvas, 3u64)
+        let n_pdata = pe_parse_pdata_funcs(b, exc_dd.0, exc_dd.1, size_of_headers, mut info)
+        if n_pdata > 0u64 {
+            info.warnings.push("recovered $n_pdata function boundaries from PE32+ .pdata")
+        }
+    }
     let tls_dd = pe_data_dir(b, dd_base, num_rvas, 9u64)
     if tls_dd.0 > 0u64 && tls_dd.1 >= 24u64 {
         info.warnings.push("PE defines TLS directory (check TLS callbacks before execution)")
