@@ -201,8 +201,36 @@ const decompRaw = JSON.parse(callBuf("bray_decompile", loopCode, "loop.bin", "ra
 if (decompRaw.schema !== "bloodray-decompile/v1" || !decompRaw.code.includes("while (") || !decompRaw.code.includes("eax += 1;")) {
   throw new Error(`unexpected bray_decompile output: ${JSON.stringify(decompRaw)}`);
 }
+const fdisMiss = JSON.parse(callBuf("bray_func_disasm", raw, "bloodray.wasm", "missing_sym", 16));
+if (!fdisMiss.error || !fdisMiss.error.includes("not found")) {
+  throw new Error(`unexpected bray_func_disasm miss: ${JSON.stringify(fdisMiss)}`);
+}
+const fdecMiss = JSON.parse(callBuf("bray_func_decompile", raw, "bloodray.wasm", "missing_sym", 16));
+if (fdecMiss.schema !== "bloodray-decompile/v1" || !fdecMiss.code.includes("not found")) {
+  throw new Error(`unexpected bray_func_decompile miss: ${JSON.stringify(fdecMiss)}`);
+}
+// Minimal valid ELF64 x86-64 containing loopCode at 0x400100 (offset 0x100)
+const miniElf = new Uint8Array(0x200);
+miniElf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0], 0);
+const mdv = new DataView(miniElf.buffer);
+mdv.setUint16(16, 2, true); mdv.setUint16(18, 62, true); mdv.setUint32(20, 1, true);
+mdv.setBigUint64(24, 0x400100n, true); mdv.setBigUint64(32, 64n, true);
+mdv.setUint16(52, 64, true); mdv.setUint16(54, 56, true); mdv.setUint16(56, 1, true);
+mdv.setUint32(64, 1, true); mdv.setUint32(68, 5, true);
+mdv.setBigUint64(72, 0x100n, true); mdv.setBigUint64(80, 0x400100n, true);
+mdv.setBigUint64(88, 0x400100n, true); mdv.setBigUint64(96, 0x80n, true);
+mdv.setBigUint64(104, 0x80n, true); mdv.setBigUint64(112, 0x1000n, true);
+miniElf.set(loopCode, 0x100);
+const fdisHit = JSON.parse(callBuf("bray_func_disasm", miniElf, "mini.elf", "0x400100", 16));
+if (!fdisHit.instructions.length || fdisHit.instructions[0].mnemonic !== "endbr64") {
+  throw new Error(`unexpected bray_func_disasm hit: ${JSON.stringify(fdisHit)}`);
+}
+const fdecHit = JSON.parse(callBuf("bray_func_decompile", miniElf, "mini.elf", "0x400100", 32));
+if (!fdecHit.code.includes("while (") || !fdecHit.code.includes("eax += 1;")) {
+  throw new Error(`unexpected bray_func_decompile hit: ${JSON.stringify(fdecHit)}`);
+}
 
-console.log("PASS [wasm-node 2]: all 14 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile)");
+console.log("PASS [wasm-node 2]: all 16 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);
@@ -245,6 +273,25 @@ if (cliPath && fs.existsSync(cliPath)) {
     throw new Error(`CLI !== WASM capa parity mismatch (wasm=${wasmCapa.length}, cli=${cliCapa.length})`);
   }
   console.log(`PASS [wasm-node 6]: CLI === WASM byte-for-byte capa parity (${cliCapa.length} bytes)`);
+
+  const entryVa = JSON.parse(cliInsJson).entry;
+  const wasmFDis = callBuf("bray_func_disasm", cliBytes, cliPath, entryVa, 64);
+  const cliFDis = execFileSync(cliPath, ["disasm", cliPath, "--func", entryVa, "--count", "64", "--format", "json"], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  }).trim();
+  if (wasmFDis !== cliFDis) {
+    throw new Error(`CLI !== WASM func_disasm parity mismatch (wasm=${wasmFDis.length}, cli=${cliFDis.length})`);
+  }
+  const wasmFDec = callBuf("bray_func_decompile", cliBytes, cliPath, entryVa, 64);
+  const cliFDec = execFileSync(cliPath, ["decompile", cliPath, "--func", entryVa, "--count", "64", "--format", "json"], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  }).trim();
+  if (wasmFDec !== cliFDec) {
+    throw new Error(`CLI !== WASM func_decompile parity mismatch (wasm=${wasmFDec.length}, cli=${cliFDec.length})`);
+  }
+  console.log(`PASS [wasm-node 7]: CLI === WASM byte-for-byte func_disasm+func_decompile parity (${entryVa})`);
 }
 
 console.log("ALL BLOODRAY WASM32 NODE TESTS PASSED");

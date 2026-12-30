@@ -253,6 +253,21 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
         capa_push(mut out, CapaSpec { id: "CAPA012", technique_id: "T1140", tactic: "defense-evasion", name: "Dynamic runtime library and API resolution", confidence: "medium" }, ev12)
     }
 
+    // CAPA013 — Process Discovery (T1057)
+    let ev13: Vec<str> = []
+    capa_match_apis(av, [
+        "CreateToolhelp32Snapshot", "Process32First", "Process32Next",
+        "Process32FirstW", "Process32NextW", "EnumProcesses", "NtQuerySystemInformation"
+    ], "import", mut ev13)
+    capa_push(mut out, CapaSpec { id: "CAPA013", technique_id: "T1057", tactic: "discovery", name: "Process enumeration and discovery APIs", confidence: if ev13.len() >= 2u64 { "high" } else { "medium" } }, ev13)
+
+    // CAPA014 — Ingress Tool Transfer (T1105)
+    let ev14: Vec<str> = []
+    capa_match_apis(av, [
+        "URLDownloadToFileA", "URLDownloadToFileW", "InternetReadFile", "WinHttpReadData"
+    ], "import", mut ev14)
+    capa_push(mut out, CapaSpec { id: "CAPA014", technique_id: "T1105", tactic: "command-and-control", name: "Remote file or payload download APIs", confidence: "medium" }, ev14)
+
     out
 }
 

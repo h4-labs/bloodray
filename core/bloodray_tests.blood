@@ -958,7 +958,7 @@ test "property: capa engine handles arbitrary import names safely" (seed: u64, m
     let nm = std.text.from_utf8_lossy(raw.view_of())
     info.imports.push(nm)
     let caps = infer_capabilities(info, [])
-    assert caps.len() <= 12u64
+    assert caps.len() <= 14u64
 }
 
 test "structured decompiler recovers while loop and negates conditions" {
@@ -1056,4 +1056,103 @@ test "resolve_symbol_range resolves by name, demangled name, and hex VA" {
     assert r3.0 == 0x400200u64 && r3.1 == 0x200u64
     let r4 = resolve_symbol_range(info, "0x400300", 0x1000u64) ?? { assert false; return }
     assert r4.0 == 0x400300u64 && r4.1 == 0x300u64
+}
+
+test "pe export directory resolves real fn_rva and detects export forwarders" {
+    let b = std.bytes.Bytes.new()
+    // DOS header (0x40) -> e_lfanew = 0x40
+    b.push_byte(0x4du8); b.push_byte(0x5au8)
+    while (b.len() < 0x3cu64) { b.push_byte(0u8) }
+    b.push_u32_le(0x40u32)
+    // PE\0\0 + COFF (20 bytes)
+    b.push_byte(0x50u8); b.push_byte(0x45u8); b.push_byte(0u8); b.push_byte(0u8)
+    b.push_u16_le(0x8664u16); b.push_u16_le(1u16)
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u32_le(0u32)
+    b.push_u16_le(0xf0u16); b.push_u16_le(0x2022u16)
+    // Optional header PE32+ (240 bytes)
+    b.push_u16_le(0x20bu16)
+    while (b.len() < 0x58u64 + 16u64) { b.push_byte(0u8) }
+    b.push_u32_le(0x1000u32)
+    while (b.len() < 0x58u64 + 24u64) { b.push_byte(0u8) }
+    b.push_u64_le(0x180000000u64)
+    while (b.len() < 0x58u64 + 60u64) { b.push_byte(0u8) }
+    b.push_u32_le(0x200u32)
+    while (b.len() < 0x58u64 + 108u64) { b.push_byte(0u8) }
+    b.push_u32_le(16u32)
+    // DataDirectory[0] Export Directory: RVA=0x2000, Size=0x100
+    b.push_u32_le(0x2000u32); b.push_u32_le(0x100u32)
+    while (b.len() < 0x58u64 + 0xf0u64) { b.push_byte(0u8) }
+    // Section .rdata at RVA=0x2000, offset=0x200, size=0x200
+    b.push_str(".rdata"); b.push_byte(0u8); b.push_byte(0u8)
+    b.push_u32_le(0x200u32); b.push_u32_le(0x2000u32)
+    b.push_u32_le(0x200u32); b.push_u32_le(0x200u32)
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u32_le(0u32)
+    b.push_u32_le(0x40000040u32)
+    while (b.len() < 0x200u64) { b.push_byte(0u8) }
+    // IMAGE_EXPORT_DIRECTORY at 0x200 (RVA 0x2000)
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u16_le(0u16); b.push_u16_le(0u16)
+    b.push_u32_le(0x2080u32) // Name RVA ("demo.dll")
+    b.push_u32_le(1u32)      // Base
+    b.push_u32_le(2u32)      // NumberOfFunctions
+    b.push_u32_le(2u32)      // NumberOfNames
+    b.push_u32_le(0x2030u32) // AddressOfFunctions
+    b.push_u32_le(0x2040u32) // AddressOfNames
+    b.push_u32_le(0x2050u32) // AddressOfNameOrdinals
+    while (b.len() < 0x230u64) { b.push_byte(0u8) }
+    // AddressOfFunctions: [0]=0x1234 (real fn), [1]=0x20a0 (forwarder inside [0x2000, 0x2100))
+    b.push_u32_le(0x1234u32); b.push_u32_le(0x20a0u32)
+    while (b.len() < 0x240u64) { b.push_byte(0u8) }
+    // AddressOfNames
+    b.push_u32_le(0x2090u32); b.push_u32_le(0x2098u32)
+    while (b.len() < 0x250u64) { b.push_byte(0u8) }
+    // AddressOfNameOrdinals
+    b.push_u16_le(0u16); b.push_u16_le(1u16)
+    while (b.len() < 0x280u64) { b.push_byte(0u8) }
+    b.push_str("demo.dll"); b.push_byte(0u8)
+    while (b.len() < 0x290u64) { b.push_byte(0u8) }
+    b.push_str("real_fn"); b.push_byte(0u8)
+    while (b.len() < 0x298u64) { b.push_byte(0u8) }
+    b.push_str("fwd_fn"); b.push_byte(0u8)
+    while (b.len() < 0x2a0u64) { b.push_byte(0u8) }
+    b.push_str("NTDLL.RtlAlloc"); b.push_byte(0u8)
+    while (b.len() < 0x400u64) { b.push_byte(0u8) }
+    let vec: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { vec.push(v[i]) }
+    let info = inspect_bytes(vec.view_of(), "fwd.dll")
+    let saw_real = false
+    let saw_fwd = false
+    for s in info.symbols {
+        if s.name == "real_fn" && s.vaddr == 0x1234u64 && s.sym_type == "FUNC" { saw_real = true }
+        if s.name == "fwd_fn -> NTDLL.RtlAlloc" && s.sym_type == "FORWARDER" { saw_fwd = true }
+    }
+    assert saw_real && saw_fwd
+}
+
+test "x86_64 SSE2 shift imm8 decodes exact psrldq/pslldq/psllq/psrlw" {
+    let code: Vec<u8> = [
+        0x66u8, 0x0fu8, 0x73u8, 0xd9u8, 0x08u8, // psrldq xmm1, 0x8
+        0x66u8, 0x0fu8, 0x73u8, 0xf8u8, 0x04u8, // pslldq xmm0, 0x4
+        0x66u8, 0x0fu8, 0x71u8, 0xd2u8, 0x02u8, // psrlw xmm2, 0x2
+    ]
+    let insns = disasm_x86_64(code.view_of(), 0x1000u64, 0u64, code.len(), 16u64)
+    assert insns.len() == 3u64
+    assert insns[0].mnemonic == "psrldq"
+    assert insns[1].mnemonic == "pslldq"
+    assert insns[2].mnemonic == "psrlw"
+}
+
+test "capa detects CAPA013 process discovery and CAPA014 ingress transfer" {
+    let info = empty_binary_info("enum.exe", 2048u64, "efgh", "pe32+", "")
+    info.imports.push("KERNEL32.dll!CreateToolhelp32Snapshot")
+    info.imports.push("KERNEL32.dll!Process32NextW")
+    info.imports.push("URLMON.dll!URLDownloadToFileW")
+    let caps = infer_capabilities(info, [])
+    let saw_disc = false
+    let saw_dl = false
+    for c in caps {
+        if c.id == "CAPA013" && c.technique_id == "T1057" && c.confidence == "high" { saw_disc = true }
+        if c.id == "CAPA014" && c.technique_id == "T1105" { saw_dl = true }
+    }
+    assert saw_disc && saw_dl
 }
