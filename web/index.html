@@ -1524,13 +1524,20 @@
       loadBinaryA(makeSyntheticElf(0x400100, 3, 6, true), "demo-pie.elf64");
     }
 
-    document.getElementById("demoPie").onclick = () => loadBinaryA(makeSyntheticElf(0x400100, 3, 6, true), "demo-pie.elf64");
-    document.getElementById("demoWeak").onclick = () => loadBinaryA(makeSyntheticElf(0x400100, 2, 7, false), "demo-weak.elf64");
-    document.getElementById("demoArm64").onclick = () => loadBinaryA(makeDemoArm64(), "demo-bti.aarch64.elf64");
-    document.getElementById("demoRv64").onclick = () => loadBinaryA(makeDemoRv64(), "demo-loop.rv64imc.elf64");
-    document.getElementById("demoWasm").onclick = () => loadBinaryA(makeDemoWasm(), "demo-add.wasm");
-    document.getElementById("demoXor").onclick = () => { loadBinaryA(makeDemoXor(), "demo-xor-shellcode.bin"); activeTab = "emulate"; renderActive(); };
-    document.getElementById("demoSelf").onclick = () => wasmRaw && loadBinaryA(wasmRaw, "bloodray.wasm");
+    const demoBtnIds = ["demoPie", "demoWeak", "demoArm64", "demoRv64", "demoWasm", "demoXor", "demoSelf"];
+    function setDemoActive(id) {
+      for (const k of demoBtnIds) {
+        const elBtn = document.getElementById(k);
+        if (elBtn) elBtn.classList.toggle("active", k === id);
+      }
+    }
+    document.getElementById("demoPie").onclick = () => { setDemoActive("demoPie"); loadBinaryA(makeSyntheticElf(0x400100, 3, 6, true), "demo-pie.elf64"); };
+    document.getElementById("demoWeak").onclick = () => { setDemoActive("demoWeak"); loadBinaryA(makeSyntheticElf(0x400100, 2, 7, false), "demo-weak.elf64"); };
+    document.getElementById("demoArm64").onclick = () => { setDemoActive("demoArm64"); loadBinaryA(makeDemoArm64(), "demo-bti.aarch64.elf64"); };
+    document.getElementById("demoRv64").onclick = () => { setDemoActive("demoRv64"); loadBinaryA(makeDemoRv64(), "demo-loop.rv64imc.elf64"); };
+    document.getElementById("demoWasm").onclick = () => { setDemoActive("demoWasm"); loadBinaryA(makeDemoWasm(), "demo-add.wasm"); };
+    document.getElementById("demoXor").onclick = () => { setDemoActive("demoXor"); loadBinaryA(makeDemoXor(), "demo-xor-shellcode.bin"); activeTab = "emulate"; renderActive(); };
+    document.getElementById("demoSelf").onclick = () => { if (wasmRaw) { setDemoActive("demoSelf"); loadBinaryA(wasmRaw, "bloodray.wasm"); } };
     document.getElementById("btnDemoDiff").onclick = () => {
       binB = makeSyntheticElf(0x400100, 2, 7, false); nameB = "demo-weak.elf64";
       loadBinaryA(makeSyntheticElf(0x400100, 3, 6, true), "demo-pie.elf64");

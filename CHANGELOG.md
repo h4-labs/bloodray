@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.2.0
+- Added **Mach-O `__TEXT.__stubs` symbol resolution** (`core/macho.blood` `resolve_macho_stubs`): parses `LC_DYSYMTAB` `indirectsymoff`/`nindirectsyms` and `S_SYMBOL_STUBS` (`flags & 0xff == 0x08`) `reserved1`/`reserved2` tables while preserving `nlist_64` indices and skipping `INDIRECT_SYMBOL_LOCAL`/`ABS`, emitting `<sym>@stub` `FUNC` symbols with HashDoS-safe `std.SecureMap` dedup.
+- Upgraded `core/xrefs.blood` `preview_ro_string` to use `sym_vaddr_to_file_off`, unlocking **PE and Mach-O RO string previews** across `xrefs`, `ir`, `decompile`, and inline `disasm` annotations.
+- Added **AArch64 `ADRP + ADD` page+offset xref pairing** (`parse_a64_adrp_add`) in `core/xrefs.blood` and `core/core.blood` (`annotate_insns`), emitting `adrp_data` xrefs with resolved symbols and RO string previews (cleared across calls/returns).
+- Fixed Browser Studio demo button active-pill highlighting (`web/index.html` `setDemoActive`).
+- Expanded unit and seeded property tests (`65/65` tests, `21/21 × 200` seeds = `4,200` adversarial cases).
+
 ## 3.1.0
 - Added **interprocedural `.text` call execution**, **read-only `.rodata`/`.rdata`/`__TEXT.__const` virtual window** (`EMU_RO_CAP = 64 KB`), and **128-bit SSE2/AVX2 XMM vector emulation** (`movdqa`/`movdqu`/`movaps`/`movups`/`movapd`/`movupd`/`vmovdqa`/`vmovdqu`, `movd`/`movq`, `pshufd`, `pxor`, `vpxor`) to `core/emulate.blood` (`caps: []`, `deps: []`).
 - Switched `bray_emulate_sec` to `sym_vaddr_to_file_off` so PE and Mach-O x86-64 binaries resolve code and `.rdata`/`__TEXT.__const` offsets uniformly alongside ELF.

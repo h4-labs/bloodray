@@ -1413,6 +1413,100 @@ test "sandbox emulator executes SSE2 pxor/pshufd and .rodata loads" {
     assert hit && insns.len() >= 6u64
 }
 
+test "macho64 __TEXT.__stubs resolves @stub FUNC symbols via LC_DYSYMTAB" {
+    let b = std.bytes.Bytes.new()
+    // Mach-O 64-bit LE header (32 bytes), ncmds=3: LC_SEGMENT_64 (152 B), LC_SYMTAB (24 B), LC_DYSYMTAB (80 B)
+    let lc_sz = 152u32 + 24u32 + 80u32
+    b.push_u32_le(0xfeedfacfu32); b.push_u32_le(0x01000007u32); b.push_u32_le(3u32)
+    b.push_u32_le(2u32); b.push_u32_le(3u32); b.push_u32_le(lc_sz)
+    b.push_u32_le(0x00200000u32); b.push_u32_le(0u32)
+    // LC_SEGMENT_64 (72 + 80 = 152 bytes)
+    b.push_u32_le(0x19u32); b.push_u32_le(152u32)
+    b.push_str("__TEXT"); while (b.len() < 32u64 + 24u64) { b.push_byte(0u8) }
+    b.push_u64_le(0x100000000u64); b.push_u64_le(0x2000u64)
+    b.push_u64_le(0u64); b.push_u64_le(0x400u64)
+    b.push_u32_le(5u32); b.push_u32_le(5u32); b.push_u32_le(1u32); b.push_u32_le(0u32)
+    // section_64 "__stubs" (80 bytes)
+    let sec_start = b.len()
+    b.push_str("__stubs"); while (b.len() < sec_start + 16u64) { b.push_byte(0u8) }
+    b.push_str("__TEXT"); while (b.len() < sec_start + 32u64) { b.push_byte(0u8) }
+    b.push_u64_le(0x100000500u64) // addr
+    b.push_u64_le(12u64)          // size (2 x 6-byte stubs)
+    b.push_u32_le(0x300u32)       // offset
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u32_le(0u32)
+    b.push_u32_le(0x80000408u32)  // S_SYMBOL_STUBS (0x08)
+    b.push_u32_le(0u32)           // reserved1 = indirect sym index 0
+    b.push_u32_le(6u32)           // reserved2 = stride 6
+    b.push_u32_le(0u32)
+    // LC_SYMTAB (24 bytes): 2 nlist_64 at 0x200, strtab at 0x240 (len 32)
+    b.push_u32_le(0x02u32); b.push_u32_le(24u32)
+    b.push_u32_le(0x200u32); b.push_u32_le(2u32)
+    b.push_u32_le(0x240u32); b.push_u32_le(32u32)
+    // LC_DYSYMTAB (80 bytes): indirectsymoff=0x280, nindirectsyms=3 (third is LOCAL sentinel)
+    let dys_start = b.len()
+    b.push_u32_le(0x0bu32); b.push_u32_le(80u32)
+    while (b.len() < dys_start + 56u64) { b.push_byte(0u8) }
+    b.push_u32_le(0x280u32); b.push_u32_le(3u32)
+    while (b.len() < dys_start + 80u64) { b.push_byte(0u8) }
+    // Pad to 0x200: nlist_64[0] = "_printf", nlist_64[1] = "_puts"
+    while (b.len() < 0x200u64) { b.push_byte(0u8) }
+    b.push_u32_le(1u32); b.push_byte(0x01u8); b.push_byte(0u8); b.push_u16_le(0u16); b.push_u64_le(0u64)
+    b.push_u32_le(9u32); b.push_byte(0x01u8); b.push_byte(0u8); b.push_u16_le(0u16); b.push_u64_le(0u64)
+    // Strtab at 0x240
+    while (b.len() < 0x240u64) { b.push_byte(0u8) }
+    b.push_byte(0u8); b.push_str("_printf"); b.push_byte(0u8); b.push_str("_puts"); b.push_byte(0u8)
+    while (b.len() < 0x280u64) { b.push_byte(0u8) }
+    // Indirect sym table: [1, 0, INDIRECT_SYMBOL_LOCAL]
+    b.push_u32_le(1u32); b.push_u32_le(0u32); b.push_u32_le(0x80000000u32)
+    while (b.len() < 0x400u64) { b.push_byte(0u8) }
+    let raw: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { raw.push(v[i]) }
+    let info = inspect_bytes(raw.view_of(), "stubs.macho")
+    let saw_puts = false
+    let saw_printf = false
+    for s in info.symbols {
+        if s.name == "_puts@stub" && s.vaddr == 0x100000500u64 && s.sym_type == "FUNC" { saw_puts = true }
+        if s.name == "_printf@stub" && s.vaddr == 0x100000506u64 && s.sym_type == "FUNC" { saw_printf = true }
+    }
+    assert saw_puts && saw_printf
+}
+
+test "property: macho stub resolver survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(128u64)
+    let info = empty_binary_info("fuzz.macho", raw.len(), "seed", "macho64", "")
+    let secs: Vec<MachoStubSec> = [MachoStubSec { vaddr: 0x1000u64, size: 64u64, reserved1: 0u64, stride: 6u64 }]
+    let names: Vec<str> = ["_foo", "_bar"]
+    let n = resolve_macho_stubs(raw.view_of(), 0u64, 32u64, raw.len(), true, secs.view_of(), names.view_of(), mut info)
+    assert n <= 11u64
+}
+
+test "aarch64 ADRP + ADD pairs recover RO string xrefs across non-ELF binaries" {
+    let b = std.bytes.Bytes.new()
+    while (b.len() < 0x120u64) { b.push_byte(0u8) }
+    b.push_str("hello-arm64"); b.push_byte(0u8)
+    while (b.len() < 0x200u64) { b.push_byte(0u8) }
+    let raw: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { raw.push(v[i]) }
+    let info = empty_binary_info("arm.macho", raw.len(), "a64", "macho64", "")
+    info.arch = "aarch64"
+    info.sections.push(Section {
+        name: "__TEXT.__cstring", sec_type: "MACHO_SEC", flags: 4u64, perms: "r--",
+        vaddr: 0x100001120u64, offset: 0x120u64, size: 0x40u64, entsize: 0u64, entropy_milli: 0u64
+    })
+    let insns: Vec<Insn> = [
+        Insn { addr: 0x100000400u64, bytes_len: 4u64, raw_hex: "", mnemonic: "adrp", operands: "x0, 0x100001000", kind: .Normal, target: .None, rip_target: .Some(0x100001000u64), comment: "", valid: true },
+        Insn { addr: 0x100000404u64, bytes_len: 4u64, raw_hex: "", mnemonic: "add", operands: "x0, x0, #0x120", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let xrefs = extract_xrefs(raw.view_of(), info, insns.view_of())
+    let hit = false
+    for x in xrefs {
+        if x.kind == "adrp_data" && x.to_addr == 0x100001120u64 && x.preview == "hello-arm64" { hit = true }
+    }
+    assert hit
+}
+
 test "property: x86_64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
     let raw = random.bytes(96u64)
     let insns = disasm_x86_64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)

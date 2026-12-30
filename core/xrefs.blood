@@ -12,7 +12,7 @@ pub struct Xref {
 }
 
 pub fn preview_ro_string(b: [u8], info: BinaryInfo, vaddr: u64) -> str {
-    let off_opt = elf_vaddr_to_offset(info, vaddr)
+    let off_opt = sym_vaddr_to_file_off(info, vaddr, b.len())
     match off_opt {
         .Some(off) => {
             if off >= b.len() { return "" }
@@ -38,6 +38,57 @@ pub fn preview_ro_string(b: [u8], info: BinaryInfo, vaddr: u64) -> str {
     }
 }
 
+pub fn parse_a64_adrp_add(ins: Insn, mut adrp_map: std.SecureMap<str, u64>) -> Option<u64> {
+    if ins.kind == .Call || ins.kind == .Ret {
+        adrp_map.clear()
+        return .None
+    }
+    if ins.mnemonic == "adrp" {
+        match ins.rip_target {
+            .Some(pg) => {
+                let comma_opt: Option<u64> = try { .Some(ins.operands.find(",")?) } catch { std.NotFound { .. } => .None }
+                match comma_opt {
+                    .Some(ci) => {
+                        let rd = ins.operands[0..ci].trim().clone()
+                        if rd.len() > 0u64 { adrp_map.insert(rd, pg) }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+        return .None
+    }
+    if ins.mnemonic == "add" {
+        let c1_opt: Option<u64> = try { .Some(ins.operands.find(",")?) } catch { std.NotFound { .. } => .None }
+        let c1 = match c1_opt { .Some(v) => v, .None => return .None }
+        let rest = ins.operands[c1 + 1u64..ins.operands.len()].clone()
+        let c2_opt: Option<u64> = try { .Some(rest.find(",")?) } catch { std.NotFound { .. } => .None }
+        let c2 = match c2_opt { .Some(v) => v, .None => return .None }
+        let rn = rest[0..c2].trim().clone()
+        let imm_part = rest[c2 + 1u64..rest.len()].trim().clone()
+        let has_lsl12 = imm_part.contains("lsl #12")
+        let imm_tok = if has_lsl12 {
+            let co: Option<u64> = try { .Some(imm_part.find(",")?) } catch { std.NotFound { .. } => .None }
+            match co { .Some(k) => imm_part[0..k].trim().clone(), .None => imm_part }
+        } else {
+            imm_part
+        }
+        let clean = if imm_tok.starts_with("#") { imm_tok[1..imm_tok.len()].trim().clone() } else { imm_tok }
+        match adrp_map.get_cloned_str(rn) {
+            .Some(pg) => match parse_hex_or_dec(clean) {
+                .Some(off) => {
+                    let delta = if has_lsl12 { off << 12u64 } else { off }
+                    return .Some(std.u64.wrapping_add(pg, delta))
+                }
+                .None => return .None
+            }
+            .None => return .None
+        }
+    }
+    .None
+}
+
 pub fn extract_xrefs(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<Xref> {
     let out: Vec<Xref> = []
     let key = derive_sip_key_bytes("bloodray.xrefs.syms", b)
@@ -51,9 +102,29 @@ pub fn extract_xrefs(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<Xref> {
         }
     }
     add_got_relocs_to_sym_map(info, mut sym_map)
+    let adrp_key = derive_sip_key_bytes("bloodray.xrefs.adrp", b)
+    let adrp_map: std.SecureMap<str, u64> = std.SecureMap.with_key(adrp_key)
+    let is_a64 = info.arch == "aarch64"
 
     for ins in insns {
         if out.len() >= MAX_XREFS { break }
+        if is_a64 {
+            match parse_a64_adrp_add(ins, mut adrp_map) {
+                .Some(eff) => {
+                    let sn = sym_map.get_cloned_str(hex_u64(eff)) ?? ""
+                    let prev = preview_ro_string(b, info, eff)
+                    out.push(Xref {
+                        from_addr: ins.addr
+                        to_addr: eff
+                        kind: "adrp_data"
+                        sym_name: sn
+                        preview: prev
+                    })
+                }
+                .None => {}
+            }
+            if out.len() >= MAX_XREFS { break }
+        }
         match ins.target {
             .Some(t) => {
                 let sn = sym_map.get_cloned_str(hex_u64(t)) ?? ""
@@ -70,6 +141,7 @@ pub fn extract_xrefs(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<Xref> {
         if out.len() >= MAX_XREFS { break }
         match ins.rip_target {
             .Some(rt) => {
+                if is_a64 && ins.mnemonic == "adrp" { continue }
                 let sn = sym_map.get_cloned_str(hex_u64(rt)) ?? ""
                 let prev = preview_ro_string(b, info, rt)
                 out.push(Xref {

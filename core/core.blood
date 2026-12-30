@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "3.1.0"
+pub const VERSION: str = "3.2.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -351,7 +351,25 @@ priv fn annotate_insns(b: [u8], info: BinaryInfo, mut insns: Vec<Insn>) {
         }
     }
     add_got_relocs_to_sym_map(info, mut sym_map)
+    let adrp_key = derive_sip_key_bytes("bloodray.disasm.adrp", b)
+    let adrp_map: std.SecureMap<str, u64> = std.SecureMap.with_key(adrp_key)
+    let is_a64 = info.arch == "aarch64"
     for i in 0..insns.len() {
+        if is_a64 {
+            match parse_a64_adrp_add(insns[i], mut adrp_map) {
+                .Some(eff) => {
+                    match sym_map.get_cloned_str(hex_u64(eff)) {
+                        .Some(sn) => { insns[i].comment = "-> $sn" }
+                        .None => {
+                            let prev = preview_ro_string(b, info, eff)
+                            if prev.len() > 0u64 { insns[i].comment = "\"$prev\"" }
+                        }
+                    }
+                    continue
+                }
+                .None => {}
+            }
+        }
         let tgt_note = match insns[i].target {
             .Some(t) => sym_map.get_cloned_str(hex_u64(t)) ?? ""
             .None => ""
@@ -362,14 +380,13 @@ priv fn annotate_insns(b: [u8], info: BinaryInfo, mut insns: Vec<Insn>) {
         }
         match insns[i].rip_target {
             .Some(rt) => {
+                if is_a64 && insns[i].mnemonic == "adrp" { continue }
                 match sym_map.get_cloned_str(hex_u64(rt)) {
                     .Some(sn) => { insns[i].comment = "-> $sn" }
                     .None => {
-                        if info.format == "elf64" || info.format == "elf32" {
-                            let prev = preview_ro_string(b, info, rt)
-                            if prev.len() > 0u64 {
-                                insns[i].comment = "\"$prev\""
-                            }
+                        let prev = preview_ro_string(b, info, rt)
+                        if prev.len() > 0u64 {
+                            insns[i].comment = "\"$prev\""
                         }
                     }
                 }
