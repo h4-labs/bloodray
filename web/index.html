@@ -1550,6 +1550,21 @@
               ]))),
             ])
           : el("div", { class: "muted", text: "No non-constant tainted arguments reached monitored command/format/copy/memory sinks in the active slice." }),
+        taint.summaries && taint.summaries.length
+          ? el("div", { style: "margin-top:10px" }, [
+              el("div", { class: "muted", style: "margin-bottom:4px;font-size:12px", text: `Callee Summaries (${taint.summaries.length})` }),
+              el("table", null, [
+                el("thead", null, [el("tr", null, ["Function", "Ret Source", "Sink Params", "Out Params", "Pass-Through"].map((h) => el("th", { text: h })))]),
+                el("tbody", null, taint.summaries.map((sm) => el("tr", null, [
+                  el("td", { text: sm.func }),
+                  el("td", { class: "muted", text: sm.ret_source || "—" }),
+                  el("td", { text: (sm.sink_params || []).map((sp) => `arg${sp.param_idx}→${sp.sink}`).join(", ") || "—" }),
+                  el("td", { text: (sm.out_params || []).map((op) => `arg${op.param_idx}:${op.source}`).join(", ") || "—" }),
+                  el("td", { text: (sm.pass_through_params || []).map((p) => `arg${p}`).join(", ") || "—" }),
+                ]))),
+              ]),
+            ])
+          : el("span"),
       ]));
       const capa = ensureCapa();
       const dlCapa = el("button", { class: "btn", text: "Download CAPA JSON", onclick: () => {

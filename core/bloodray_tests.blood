@@ -2126,3 +2126,47 @@ test "interproc taint summaries propagate ret_source, tail-calls, and sink_param
     let js = emit_taint_json_with_summaries("t.elf", "x86_64", "interproc_chain", cres.0.view_of(), sums.view_of())
     assert js.contains("\"summary_count\":2") && js.contains("run_cmd->system")
 }
+
+test "parametric taint summaries track out_params and pass_through_params without FPs" {
+    let rd_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x100u64, op: "assign", dst: "rsi", src: "rdi", pseudo: "", note: "" },
+        IrStmt { addr: 0x103u64, op: "assign", dst: "edi", src: "0", pseudo: "", note: "" },
+        IrStmt { addr: 0x108u64, op: "call", dst: "read@plt", src: "edi, rsi, 64", pseudo: "", note: "tail_call" },
+    ]
+    let rd_sum = summarize_func_taint("x86_64", "read_input", rd_stmts.view_of(), [])
+    assert rd_sum.out_params.len() == 1u64 && rd_sum.out_params[0].param_idx == 0u64 && rd_sum.out_params[0].source == "out:read"
+
+    let pk_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x200u64, op: "select", dst: "rax", src: "rdi, \"ok\"", pseudo: "", note: "" },
+        IrStmt { addr: 0x204u64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+    ]
+    let pk_sum = summarize_func_taint("x86_64", "pick", pk_stmts.view_of(), [])
+    assert pk_sum.pass_through_params.len() == 1u64 && pk_sum.pass_through_params[0] == 0u64
+
+    let sums: Vec<TaintFuncSummary> = [rd_sum, pk_sum]
+    let sidx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", []))
+    sidx.insert("read_input", 0u64)
+    sidx.insert("pick", 1u64)
+
+    let caller_bad: Vec<IrStmt> = [
+        IrStmt { addr: 0x300u64, op: "addr", dst: "rdi", src: "[rbp-0x40]", pseudo: "", note: "" },
+        IrStmt { addr: 0x304u64, op: "call", dst: "read_input", src: "rdi", pseudo: "", note: "" },
+        IrStmt { addr: 0x309u64, op: "addr", dst: "rdi", src: "[rbp-0x40]", pseudo: "", note: "" },
+        IrStmt { addr: 0x30du64, op: "call", dst: "pick", src: "rdi", pseudo: "", note: "" },
+        IrStmt { addr: 0x312u64, op: "assign", dst: "rdi", src: "rax", pseudo: "", note: "" },
+        IrStmt { addr: 0x315u64, op: "call", dst: "system", src: "rdi", pseudo: "", note: "" },
+        IrStmt { addr: 0x31au64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+    ]
+    let bres = taint_analyze_core("x86_64", "interproc_full", caller_bad.view_of(), [], sums.view_of(), sidx, false)
+    assert bres.0.len() == 1u64 && bres.0[0].rule_id == "TAINT001" && bres.0[0].source == "out:read_input->out:read"
+
+    let caller_safe: Vec<IrStmt> = [
+        IrStmt { addr: 0x400u64, op: "addr", dst: "rdi", src: "[rip+0x10]", pseudo: "", note: "\"echo ok\"" },
+        IrStmt { addr: 0x407u64, op: "call", dst: "pick", src: "\"echo ok\"", pseudo: "", note: "" },
+        IrStmt { addr: 0x40cu64, op: "assign", dst: "rdi", src: "rax", pseudo: "", note: "" },
+        IrStmt { addr: 0x40fu64, op: "call", dst: "system", src: "rdi", pseudo: "", note: "" },
+        IrStmt { addr: 0x414u64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+    ]
+    let sres = taint_analyze_core("x86_64", "interproc_pass_safe", caller_safe.view_of(), [], sums.view_of(), sidx, false)
+    assert sres.0.len() == 0u64
+}
