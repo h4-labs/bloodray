@@ -111,6 +111,7 @@ priv fn tools_list_json() -> str {
     let p_diff = "{\"type\":\"object\",\"properties\":{\"path_a\":{\"type\":\"string\"},\"path_b\":{\"type\":\"string\"}},\"required\":[\"path_a\",\"path_b\"]}"
     let p_dem = "{\"type\":\"object\",\"properties\":{\"symbol\":{\"type\":\"string\",\"description\":\"Itanium C++, Rust legacy (_ZN), or Rust v0 (_R) symbol\"}},\"required\":[\"symbol\"]}"
     let p_yara = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\",\"description\":\"Hex pattern e.g. 4d 5a ?? 00\"},\"rules_path\":{\"type\":\"string\",\"description\":\"Optional path to multi-rule .yara file\"},\"count\":{\"type\":\"integer\"}},\"required\":[\"path\"]}"
+    let p_dos = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to binary\"},\"format\":{\"type\":\"string\",\"description\":\"json|html (default html)\"}},\"required\":[\"path\"]}"
     let out = std.bytes.Bytes.new()
     out.push_str("{\"tools\":[")
     out.push_str("{\"name\":\"bray_inspect\",\"description\":\"Parse ELF/PE/Mach-O/WASM headers, sections, symbols (incl. Go pclntab recovery), imports, exports, entropy, and mitigations.\",\"inputSchema\":$p_file},")
@@ -126,7 +127,8 @@ priv fn tools_list_json() -> str {
     out.push_str("{\"name\":\"bray_demangle\",\"description\":\"Demangle Itanium C++ (_Z), Rust legacy (_ZN), and Rust v0 (_R) symbols.\",\"inputSchema\":$p_dem},")
     out.push_str("{\"name\":\"bray_scan_yara\",\"description\":\"Scan binary using hex+wildcard patterns or a multi-rule YARA-subset file.\",\"inputSchema\":$p_yara},")
     out.push_str("{\"name\":\"bray_capa\",\"description\":\"Infer behavioral capabilities mapped to MITRE ATT&CK techniques from parsed imports, metadata, entropy, and signatures.\",\"inputSchema\":$p_file},")
-    out.push_str("{\"name\":\"bray_emulate\",\"description\":\"Run zero-authority sandboxed dual-ISA (x86-64 SSE2 + AArch64) micro-emulation to decrypt stack strings and XOR/ADD/ROL-obfuscated payloads.\",\"inputSchema\":$p_code}")
+    out.push_str("{\"name\":\"bray_emulate\",\"description\":\"Run zero-authority sandboxed dual-ISA (x86-64 SSE2 + AArch64) micro-emulation to decrypt stack strings and XOR/ADD/ROL-obfuscated payloads.\",\"inputSchema\":$p_code},")
+    out.push_str("{\"name\":\"bray_dossier\",\"description\":\"Generate a self-contained zero-script XSS-escaped HTML or JSON binary intelligence dossier.\",\"inputSchema\":$p_dos}")
     out.push_str("]}")
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -203,6 +205,10 @@ priv fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.F
         "bray_sigs" => mcp_tool_text(id_raw, bray_sigs_json(data.view_of(), path), false)
         "bray_audit" => mcp_tool_text(id_raw, bray_audit_sarif(data.view_of(), path), false)
         "bray_capa" => mcp_tool_text(id_raw, bray_capa_json(data.view_of(), path), false)
+        "bray_dossier" => {
+            let dfmt = json_str_or(args, "format", "html")
+            mcp_tool_text(id_raw, bray_dossier_out(data.view_of(), path, dfmt == "json"), false)
+        }
         "bray_emulate" => {
             let steps = json_u64_or(args, "count", 2048u64)
             let emu_arch = json_str_or(args, "arch", "")

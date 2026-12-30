@@ -748,6 +748,12 @@
         const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "binary"}.inspect.json` });
         a.click();
       }});
+      const dlDossier = el("button", { class: "btn", style: "margin-top:8px;margin-left:8px", text: "Download HTML Dossier", onclick: () => {
+        const html = callWasm("bray_dossier", binA, nameA, undefined, 0);
+        const blob = new Blob([html], { type: "text/html" });
+        const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "binary"}.dossier.html` });
+        a.click();
+      }});
       const metaCard = el("div", { class: "card" }, [
         el("h3", { text: "Binary Header" }),
         el("div", { class: "kv" }, [
@@ -776,7 +782,7 @@
           info.wasm_producers ? el("span", { class: "k", text: "wasm_producers" }) : null,
           info.wasm_producers ? el("span", { class: "v", text: info.wasm_producers }) : null,
         ]),
-        dlInsp,
+        dlInsp, dlDossier,
       ]);
 
       const mitCard = el("div", { class: "card" }, [

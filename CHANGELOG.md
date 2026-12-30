@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.8.0
+- Added **19th zero-import WASM32 export `bray_dossier`** (`wasm/lib.blood` + `wasm/package.blood`) and **`Download HTML Dossier`** button in Browser Studio Overview (`web/index.html`) for 1-click offline XSS-safe HTML security dossiers.
+- Added **15th MCP `2026-07-28` tool `bray_dossier`** (`cli/mcp_server.blood`, `format`: `"html"|"json"`), verified end-to-end in `scripts/test_mcp_stdio.py`.
+- Expanded `scripts/test_wasm_node.mjs` to assert all **19 zero-import exports** including XSS-escaping checks on `bray_dossier`.
+
 ## 3.7.0
 - Added **`core/dossier.blood` (`caps: []`, `deps: []`)** and CLI **`bloodray dossier <file> [--format html|json]`**: emits a single self-contained, zero-script, zero-CDN offline HTML binary intelligence dossier (strict `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'`, full HTML-entity escaping on every binary-derived string, inline 64-bin SVG entropy sparkline, mitigation scorecard, SARIF audit findings, ATT&CK `capa`, signatures, symbols, and dual-ISA sandbox-recovered strings).
 - Expanded unit and seeded property tests (`71/71` tests, `23/23 × 200` seeds = `4,600` adversarial cases), including XSS-escape verification and fuzzing.

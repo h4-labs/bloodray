@@ -301,7 +301,16 @@ if (a64Out.arch !== "aarch64" || !(a64Out.recovered_strings || []).some((s) => s
   throw new Error(`unexpected bray_emulate_arch output: ${JSON.stringify(a64Out)}`);
 }
 
-console.log("PASS [wasm-node 2]: all 18 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch)");
+const dosHtml = callBuf("bray_dossier", miniElf, "<xss>.elf", undefined, 0);
+if (dosHtml.toLowerCase().includes("<script") || !dosHtml.includes("&lt;xss&gt;.elf") || !dosHtml.includes("default-src 'none'")) {
+  throw new Error(`unexpected bray_dossier HTML output: ${dosHtml.slice(0, 200)}`);
+}
+const dosJson = JSON.parse(callBuf("bray_dossier", miniElf, "mini.elf", undefined, 1));
+if (dosJson.schema !== "bloodray-dossier/v1" || dosJson.format !== "elf64") {
+  throw new Error(`unexpected bray_dossier JSON output: ${JSON.stringify(dosJson)}`);
+}
+
+console.log("PASS [wasm-node 2]: all 19 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch/dossier)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);
