@@ -331,7 +331,7 @@
       dv.setUint16(16, 3, true); // ET_DYN (PIE)
       dv.setUint16(18, eMachine, true);
       dv.setUint32(20, 1, true);
-      dv.setBigUint64(24, 0x400100n, true);
+      dv.setBigUint64(24, 0x400140n, true);
       dv.setBigUint64(32, 64n, true);
       dv.setUint16(52, 64, true);
       dv.setUint16(54, 56, true);
@@ -366,7 +366,7 @@
         dv.setUint32(0x1d0, 0xc0000000, true); dv.setUint32(0x1d4, 4, true); dv.setUint32(0x1d8, 3, true);
       }
 
-      buf.set(codeBytes, 0x100);
+      buf.set(codeBytes, 0x140);
       return buf;
     }
 
