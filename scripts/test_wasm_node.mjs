@@ -130,6 +130,9 @@ const selfStr = JSON.parse(callBuf("bray_strings", raw, "bloodray.wasm", undefin
 if (!selfStr.count) throw new Error("self WASM strings empty");
 const selfSig = JSON.parse(callBuf("bray_sigs", raw, "bloodray.wasm"));
 if (selfSig.schema !== "bloodray-signatures/v1") throw new Error("unexpected sigs schema");
+if ((selfSig.matches || []).some((m) => m.name === "Amazon-LC LibCrypto" || m.name === "TLS-OpenSSL-Banner")) {
+  throw new Error(`self-scan signature false positive: ${JSON.stringify(selfSig.matches)}`);
+}
 const selfSarif = JSON.parse(callBuf("bray_audit", raw, "bloodray.wasm"));
 if (selfSarif.version !== "2.1.0" || selfSarif.runs[0].tool.driver.rules.length !== 18) {
   throw new Error("unexpected SARIF audit");

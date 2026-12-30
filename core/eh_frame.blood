@@ -142,16 +142,23 @@ priv fn eh_parse_cie_fde_enc(b: [u8], rec_start: u64, rec_end: u64, le: bool, is
     0u8
 }
 
+@derive(Copy)
+pub struct EhFrameAbi {
+    pub little_endian: bool
+    pub is_64bit: bool
+}
+
 pub fn parse_eh_frame_region(
     b: [u8],
     sec_off: u64,
     sec_va: u64,
     sec_sz: u64,
     sec_name: str,
-    le: bool,
-    is64: bool,
+    abi: EhFrameAbi,
     mut info: BinaryInfo
 ) -> u64 {
+    let le = abi.little_endian
+    let is64 = abi.is_64bit
     if sec_sz < 8u64 || !range_ok(b.len(), sec_off, sec_sz) { return 0u64 }
     let cap = if sec_sz < MAX_EH_FRAME_SCAN { sec_sz } else { MAX_EH_FRAME_SCAN }
     let sec_end = sec_off + cap
@@ -234,7 +241,8 @@ pub fn extract_eh_frame_funcs(b: [u8], mut info: BinaryInfo) -> u64 {
     let is64 = info.bits == 64u64
     for sec in info.sections {
         if (sec.name == ".eh_frame" || sec.name == "__TEXT.__eh_frame") && sec.sec_type != "SHT_NOBITS" && sec.size >= 8u64 {
-            let n = parse_eh_frame_region(b, sec.offset, sec.vaddr, sec.size, sec.name, le, is64, mut info)
+            let abi = EhFrameAbi { little_endian: le, is_64bit: is64 }
+            let n = parse_eh_frame_region(b, sec.offset, sec.vaddr, sec.size, sec.name, abi, mut info)
             if n > 0u64 {
                 info.warnings.push("recovered $n function boundaries from ${sec.name}")
             }

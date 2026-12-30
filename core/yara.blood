@@ -15,6 +15,7 @@ pub struct YaraHit {
     pub matched_len: u64
 }
 
+@derive(Copy)
 pub struct YaraByte {
     pub val: u8
     pub wildcard: bool
@@ -384,12 +385,12 @@ priv fn eval_yara_condition(cond: str, hit_map: std.SecureMap<str, bool>, matche
     let or_parts = cond.split(" or ")
     for op in or_parts {
         let and_parts = op.split(" and ")
-        let all_ok = true
-        for ap in and_parts {
+        let all_ok = for ap in and_parts {
             if !eval_yara_atom(ap, hit_map, matched_cnt, total_cnt) {
-                all_ok = false
-                break
+                break false
             }
+        } else {
+            true
         }
         if all_ok { return true }
     }

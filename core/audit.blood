@@ -152,7 +152,7 @@ pub fn emit_sarif_json(info: BinaryInfo, findings: [AuditFinding]) -> str {
     push_sarif_rule(mut out, "BRAY015", "Hardware CFI absent", "No CET IBT/SHSTK or ARM64 BTI/PAC note found.", true)
     push_sarif_rule(mut out, "BRAY016", "Non-freestanding WASM", "WebAssembly module imports host functions.", true)
     push_sarif_rule(mut out, "BRAY017", "Stripped binary", "Local symbol table absent.", true)
-    push_sarif_rule(mut out, "BRAY018", "Legacy/TLS crypto marker", "OpenSSL or SHA-1/MD5 constant marker detected.", true)
+    push_sarif_rule(mut out, "BRAY018", "Legacy/TLS crypto marker", "Legacy TLS-library or SHA-1/MD5 constant marker detected.", true)
     out.push_byte(93u8)
     out.push_byte(125u8)
     out.push_byte(125u8)

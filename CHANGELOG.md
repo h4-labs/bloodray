@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1
+- Fixed two self-scan false positives where `AWS-LC` (`core/signatures.blood`) and `OpenSSL ` (`core/audit.blood` `BRAY018` description) matched BloodRay's own `.rodata`; renamed labels/descriptions and added a regression check in `scripts/test_wasm_node.mjs`.
+- Resolved all remaining `blood lint` advice notices (`@derive(Copy)` on `YaraByte`, `for ... else` in `eval_yara_condition`, `EhFrameAbi` struct in `core/eh_frame.blood`, `CapaSpec` struct in `core/capa.blood`) — **`0` errors, `0` warnings, `0` advice**.
+
 ## 1.7.0
 - Added `core/capa.blood`: pure-Blood (`caps: []`, `deps: []`) MITRE ATT&CK behavioral capability inference engine (`CAPA001`–`CAPA012`: `T1055`, `T1620`, `T1059`, `T1071`, `T1562.001`, `T1027`, `T1547`, `T1555`, `T1082`, `T1573`, `T1036`, `T1140`) matching parsed imports, symbols, structured warnings/entitlements, entropy, and XOR-masked signatures with zero self-match false positives.
 - Added `bloodray capa <file> [--format json|text]`, 13th MCP `2026-07-28` tool `bray_capa`, and 13th zero-import WASM32 export `bray_capa` (with byte-for-byte `CLI === WASM` parity gate in `scripts/test_wasm_node.mjs`).

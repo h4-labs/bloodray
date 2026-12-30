@@ -910,7 +910,8 @@ test "eh_frame CIE zR sdata4|pcrel recovers exact stripped function ranges" {
     let info = empty_binary_info("stripped.elf", raw.len(), "", "elf64", "")
     info.bits = 64u64
     info.endian = "little"
-    let n = parse_eh_frame_region(raw.view_of(), 0u64, 0x2000u64, raw.len(), ".eh_frame", true, true, mut info)
+    let abi = EhFrameAbi { little_endian: true, is_64bit: true }
+    let n = parse_eh_frame_region(raw.view_of(), 0u64, 0x2000u64, raw.len(), ".eh_frame", abi, mut info)
     assert n == 2u64
     assert info.symbols.len() == 2u64
     assert info.symbols[0].vaddr == 0x211cu64 && info.symbols[0].size == 0x40u64
@@ -922,7 +923,8 @@ test "property: eh_frame parser survives arbitrary bytes" (seed: u64, mut random
     let info = empty_binary_info("fuzz.elf", raw.len(), "", "elf64", "")
     info.bits = 64u64
     info.endian = "little"
-    let _ = parse_eh_frame_region(raw.view_of(), 0u64, 0x4000u64, raw.len(), ".eh_frame", true, true, mut info)
+    let abi = EhFrameAbi { little_endian: true, is_64bit: true }
+    let _ = parse_eh_frame_region(raw.view_of(), 0u64, 0x4000u64, raw.len(), ".eh_frame", abi, mut info)
     assert info.symbols.len() <= MAX_SYMBOLS
 }
 
