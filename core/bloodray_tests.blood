@@ -2060,3 +2060,27 @@ test "taint propagates out-param buffers across stack spills and width prefixes"
     assert fs.len() == 1u64 && fs[0].rule_id == "TAINT001" && fs[0].provenance == "taint" && fs[0].source == "out:read"
     assert rv_norm_mem("-96(s0)") == "[s0-96]" && rv_norm_mem("88(sp)") == "[sp+88]"
 }
+
+test "CFG taint lattice joins divergent branches without losing taint or flagging constants" {
+    let stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x100u64, op: "br", dst: "0x120", src: "edi == 0", pseudo: "", note: "" },
+        IrStmt { addr: 0x104u64, op: "call", dst: "getenv", src: "\"CMD\"", pseudo: "", note: "" },
+        IrStmt { addr: 0x109u64, op: "assign", dst: "[rbp-0x8]", src: "rax", pseudo: "", note: "" },
+        IrStmt { addr: 0x10du64, op: "jmp", dst: "0x130", src: "", pseudo: "", note: "" },
+        IrStmt { addr: 0x120u64, op: "assign", dst: "[rbp-0x8]", src: "\"ok\"", pseudo: "", note: "\"ok\"" },
+        IrStmt { addr: 0x130u64, op: "assign", dst: "rdi", src: "[rbp-0x8]", pseudo: "", note: "" },
+        IrStmt { addr: 0x134u64, op: "call", dst: "system", src: "rdi", pseudo: "", note: "" },
+        IrStmt { addr: 0x139u64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+    ]
+    let fs = analyze_taint_ir("x86_64", "branch_taint", stmts.view_of(), [])
+    assert fs.len() == 1u64 && fs[0].rule_id == "TAINT001" && fs[0].provenance == "taint" && fs[0].source == "ret:getenv"
+    let safe_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x200u64, op: "br", dst: "0x220", src: "edi == 0", pseudo: "", note: "" },
+        IrStmt { addr: 0x204u64, op: "assign", dst: "rdi", src: "\"a\"", pseudo: "", note: "\"a\"" },
+        IrStmt { addr: 0x208u64, op: "jmp", dst: "0x230", src: "", pseudo: "", note: "" },
+        IrStmt { addr: 0x220u64, op: "assign", dst: "rdi", src: "\"b\"", pseudo: "", note: "\"b\"" },
+        IrStmt { addr: 0x230u64, op: "call", dst: "system", src: "rdi", pseudo: "", note: "" },
+        IrStmt { addr: 0x235u64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+    ]
+    assert analyze_taint_ir("x86_64", "branch_safe", safe_stmts.view_of(), []).len() == 0u64
+}

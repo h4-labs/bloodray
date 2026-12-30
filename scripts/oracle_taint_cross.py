@@ -28,7 +28,18 @@ int unsafe_fmt(char *user) { return printf(user); }
 int safe_fmt(char *user) { return printf("hi %s\n", user); }
 int unsafe_fgets(void *fp) { char buf[64]; fgets(buf, 64, fp); return system(buf); }
 int unsafe_read(int fd) { char buf[64]; read(fd, buf, 64); return system(buf); }
-int entry_fn(void) { return safe_cmd() + unsafe_env() + unsafe_fmt("x") + safe_fmt("y") + unsafe_fgets(0) + unsafe_read(0); }
+int branch_taint(int c) {
+    const char *p;
+    if (c) { p = getenv("BRAY_TEST"); goto run; }
+    p = "echo ok";
+run:
+    return system(p);
+}
+int branch_safe(int c) {
+    const char *p = c ? "echo a" : "echo b";
+    return system(p);
+}
+int entry_fn(void) { return safe_cmd() + unsafe_env() + unsafe_fmt("x") + safe_fmt("y") + unsafe_fgets(0) + unsafe_read(0) + branch_taint(1) + branch_safe(1); }
 """
 
 STUB_SRC = r"""
@@ -102,6 +113,8 @@ def main():
                 check_case(bray, elf, "x86_64", opt, "safe_fmt", None, None)
                 check_case(bray, elf, "x86_64", opt, "unsafe_fgets", "TAINT001", "out:fgets")
                 check_case(bray, elf, "x86_64", opt, "unsafe_read", "TAINT001", "out:read")
+                check_case(bray, elf, "x86_64", opt, "branch_taint", "TAINT001", "ret:getenv")
+                check_case(bray, elf, "x86_64", opt, "branch_safe", None, None)
 
         if clang and lld:
             for opt in ["-O0", "-O1"]:
@@ -130,6 +143,8 @@ def main():
                     check_case(bray, ex, arch, opt, "safe_fmt", None, None)
                     check_case(bray, ex, arch, opt, "unsafe_fgets", "TAINT001", "out:fgets")
                     check_case(bray, ex, arch, opt, "unsafe_read", "TAINT001", "out:read")
+                    check_case(bray, ex, arch, opt, "branch_taint", "TAINT001", "ret:getenv")
+                    check_case(bray, ex, arch, opt, "branch_safe", None, None)
 
 
 if __name__ == "__main__":
