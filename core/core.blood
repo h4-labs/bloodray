@@ -1,0 +1,195 @@
+// Public zero-capability facade for bloodray_core (caps: [], deps: []).
+
+pub const VERSION: str = "0.1.0"
+
+pub fn detect_format(b: [u8]) -> str {
+    if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
+        if b.len() >= 5u64 && b[4] == 1u8 { return "elf32" }
+        if b.len() >= 5u64 && b[4] == 2u8 { return "elf64" }
+        return "elf"
+    }
+    if b.len() >= 2u64 && b[0] == 0x4du8 && b[1] == 0x5au8 {
+        return "pe"
+    }
+    if b.len() >= 4u64 {
+        let m = rd_u32_be(b, 0u64) ?? 0u32
+        if m == 0xcffaedfeu32 || m == 0xfeedfacfu32 || m == 0xcafebabeu32 {
+            return "macho"
+        }
+        if m == 0x0061736du32 {
+            return "wasm"
+        }
+    }
+    "unknown"
+}
+
+pub fn inspect_bytes(b: [u8], path: str) -> BinaryInfo {
+    let sha = sha256_hex(b)
+    let fmt = detect_format(b)
+    if fmt == "elf64" || fmt == "elf32" || fmt == "elf" {
+        return parse_elf(b, path, sha)
+    }
+    let info = empty_binary_info(path, b.len(), sha, fmt, "format '$fmt' parser scheduled for v0.2.0")
+    info.entropy_milli = entropy_milli(b, 0u64, b.len())
+    info.entropy_bins = entropy_bins(b, 0u64, b.len(), 64u64)
+    info
+}
+
+pub fn bray_inspect_json(b: [u8], path: str) -> str {
+    let info = inspect_bytes(b, path)
+    emit_inspect_json(info)
+}
+
+pub fn bray_inspect_text(b: [u8], path: str) -> str {
+    let info = inspect_bytes(b, path)
+    emit_inspect_text(info)
+}
+
+pub fn bray_mitigations_json(b: [u8], path: str) -> str {
+    let info = inspect_bytes(b, path)
+    emit_mitigations_json(info)
+}
+
+pub fn bray_hash_json(b: [u8], path: str) -> str {
+    let sha = sha256_hex(b)
+    let ent = entropy_milli(b, 0u64, b.len())
+    emit_hash_json(path, b.len(), sha, ent)
+}
+
+pub fn bray_disasm_section(
+    b: [u8],
+    path: str,
+    target_section: str,
+    explicit_addr: Option<u64>,
+    max_insns: u64,
+    as_json: bool
+) -> str {
+    let lim = if max_insns == 0u64 { 256u64 } else if max_insns > 65536u64 { 65536u64 } else { max_insns }
+    let fmt = detect_format(b)
+    if fmt == "elf64" || fmt == "elf32" || fmt == "elf" {
+        let info = inspect_bytes(b, path)
+        if info.parse_error.len() > 0u64 {
+            return if as_json {
+                emit_disasm_json(path, info.arch, "", 0u64, [], info.parse_error)
+            } else {
+                emit_disasm_text(path, info.arch, "", [], info.parse_error)
+            }
+        }
+        if info.arch != "x86_64" {
+            let msg = "arch '${info.arch}' disassembler scheduled for v0.4.0 (x86_64 supported in v0.1.0)"
+            return if as_json {
+                emit_disasm_json(path, info.arch, "", 0u64, [], msg)
+            } else {
+                emit_disasm_text(path, info.arch, "", [], msg)
+            }
+        }
+        let sec_name = ""
+        let va: u64 = 0u64
+        let off: u64 = 0u64
+        let sz: u64 = 0u64
+        let found = false
+        match explicit_addr {
+            .Some(ea) => {
+                match elf_vaddr_to_offset(info, ea) {
+                    .Some(eo) => {
+                        va = ea
+                        off = eo
+                        sz = if eo < b.len() { b.len() - eo } else { 0u64 }
+                        sec_name = "vaddr:${hex_u64(ea)}"
+                        found = true
+                    }
+                    .None => {
+                        let msg = "virtual address ${hex_u64(ea)} is not mapped"
+                        return if as_json {
+                            emit_disasm_json(path, info.arch, "", ea, [], msg)
+                        } else {
+                            emit_disasm_text(path, info.arch, "", [], msg)
+                        }
+                    }
+                }
+            }
+            .None => {
+                if target_section.len() > 0u64 {
+                    for sec in info.sections {
+                        if sec.name == target_section && sec.sec_type != "SHT_NOBITS" && sec.offset < b.len() {
+                            va = sec.vaddr
+                            off = sec.offset
+                            let avail = b.len() - sec.offset
+                            sz = if sec.size < avail { sec.size } else { avail }
+                            sec_name = sec.name.clone()
+                            found = true
+                            break
+                        }
+                    }
+                    if !found {
+                        let msg = "section '$target_section' not found"
+                        return if as_json {
+                            emit_disasm_json(path, info.arch, target_section, 0u64, [], msg)
+                        } else {
+                            emit_disasm_text(path, info.arch, target_section, [], msg)
+                        }
+                    }
+                } else {
+                    match find_default_code_range(info, b.len()) {
+                        .Some(r) => {
+                            va = r.0
+                            off = r.1
+                            sz = r.2
+                            sec_name = r.3
+                            found = true
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+        if !found {
+            let msg = "no executable code section found"
+            return if as_json {
+                emit_disasm_json(path, info.arch, "", 0u64, [], msg)
+            } else {
+                emit_disasm_text(path, info.arch, "", [], msg)
+            }
+        }
+        let insns = disasm_x86_64(b, va, off, sz, lim)
+        return if as_json {
+            emit_disasm_json(path, info.arch, sec_name, va, insns.view_of(), "")
+        } else {
+            emit_disasm_text(path, info.arch, sec_name, insns.view_of(), "")
+        }
+    }
+
+    // Raw x86-64 flat buffer fallback (useful for shellcode/snippet disassembly & oracle checks)
+    if target_section == "raw" || fmt == "unknown" {
+        let va = explicit_addr ?? 0u64
+        let insns = disasm_x86_64(b, va, 0u64, b.len(), lim)
+        return if as_json {
+            emit_disasm_json(path, "x86_64", "raw", va, insns.view_of(), "")
+        } else {
+            emit_disasm_text(path, "x86_64", "raw", insns.view_of(), "")
+        }
+    }
+    let msg = "disassembler for format '$fmt' scheduled for v0.2.0"
+    if as_json {
+        emit_disasm_json(path, "unknown", "", 0u64, [], msg)
+    } else {
+        emit_disasm_text(path, "unknown", "", [], msg)
+    }
+}
+
+pub fn bray_audit_placeholder(b: [u8], path: str) -> str {
+    let info = inspect_bytes(b, path)
+    emit_mitigations_json(info)
+}
+
+pub fn bray_diff_placeholder(a: [u8], b: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-diff/v0", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "sha256_a", sha256_hex(a), true)
+    push_kv_str(mut out, "sha256_b", sha256_hex(b), true)
+    push_kv_str(mut out, "status", "full BinDiff engine scheduled for v0.6.0", true)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}

@@ -1,0 +1,256 @@
+// Unified multi-format, multi-architecture binary analysis model (caps: []).
+
+pub const MAX_SEGMENTS: u64 = 128u64
+pub const MAX_SECTIONS: u64 = 512u64
+pub const MAX_SYMBOLS: u64 = 8192u64
+pub const MAX_DYNAMIC: u64 = 512u64
+pub const MAX_RELOCS: u64 = 4096u64
+pub const MAX_ENTRIES: u64 = 4096u64
+
+pub struct Segment {
+    pub seg_type: str
+    pub flags: u32
+    pub perms: str
+    pub offset: u64
+    pub vaddr: u64
+    pub filesz: u64
+    pub memsz: u64
+    pub align: u64
+}
+
+pub struct Section {
+    pub name: str
+    pub sec_type: str
+    pub flags: u64
+    pub perms: str
+    pub vaddr: u64
+    pub offset: u64
+    pub size: u64
+    pub entsize: u64
+    pub entropy_milli: u64
+}
+
+pub struct Symbol {
+    pub name: str
+    pub vaddr: u64
+    pub size: u64
+    pub bind: str
+    pub sym_type: str
+    pub section: str
+    pub is_import: bool
+    pub is_export: bool
+    pub is_dynamic: bool
+}
+
+pub struct DynamicTag {
+    pub tag: u64
+    pub tag_name: str
+    pub val: u64
+    pub str_val: str
+}
+
+pub struct Reloc {
+    pub offset: u64
+    pub r_type: u32
+    pub sym_name: str
+    pub addend: i64
+    pub section: str
+}
+
+pub struct Mitigations {
+    pub pie: bool
+    pub nx: bool
+    pub relro: str
+    pub bind_now: bool
+    pub canary: bool
+    pub fortify: bool
+    pub cet_ibt: bool
+    pub cet_shstk: bool
+    pub rwx_segments: bool
+    pub unsafe_rpath: bool
+    pub stripped: bool
+    pub gnu_stack_present: bool
+    pub isa_level: str
+    pub score: u64
+    pub grade: str
+    pub notes: Vec<str>
+}
+
+pub struct BinaryInfo {
+    pub path: str
+    pub format: str
+    pub bits: u64
+    pub endian: str
+    pub arch: str
+    pub file_type: str
+    pub entry: u64
+    pub image_base: u64
+    pub size_bytes: u64
+    pub sha256: str
+    pub entropy_milli: u64
+    pub interp: str
+    pub soname: str
+    pub min_glibc: str
+    pub needed: Vec<str>
+    pub rpaths: Vec<str>
+    pub segments: Vec<Segment>
+    pub sections: Vec<Section>
+    pub symbols: Vec<Symbol>
+    pub imports: Vec<str>
+    pub exports: Vec<str>
+    pub dynamic_tags: Vec<DynamicTag>
+    pub relocs: Vec<Reloc>
+    pub entropy_bins: Vec<u64>
+    pub mitigations: Mitigations
+    pub warnings: Vec<str>
+    pub parse_error: str
+}
+
+@derive(Copy, std.Eq)
+pub enum InsnKind {
+    Normal
+    Jump
+    CondJump
+    Call
+    Ret
+    IndirectJump
+    IndirectCall
+    Syscall
+    Trap
+    Nop
+    Invalid
+}
+
+pub fn insn_kind_str(k: InsnKind) -> str {
+    match k {
+        .Normal => "normal"
+        .Jump => "jmp"
+        .CondJump => "jcc"
+        .Call => "call"
+        .Ret => "ret"
+        .IndirectJump => "ijmp"
+        .IndirectCall => "icall"
+        .Syscall => "syscall"
+        .Trap => "trap"
+        .Nop => "nop"
+        .Invalid => "invalid"
+    }
+}
+
+pub struct Insn {
+    pub addr: u64
+    pub bytes_len: u64
+    pub raw_hex: str
+    pub mnemonic: str
+    pub operands: str
+    pub kind: InsnKind
+    pub target: Option<u64>
+    pub rip_target: Option<u64>
+    pub comment: str
+    pub valid: bool
+}
+
+pub fn empty_mitigations() -> Mitigations {
+    Mitigations {
+        pie: false
+        nx: false
+        relro: "unknown"
+        bind_now: false
+        canary: false
+        fortify: false
+        cet_ibt: false
+        cet_shstk: false
+        rwx_segments: false
+        unsafe_rpath: false
+        stripped: true
+        gnu_stack_present: false
+        isa_level: ""
+        score: 0u64
+        grade: "F"
+        notes: []
+    }
+}
+
+pub fn empty_binary_info(path: str, size_bytes: u64, sha: str, fmt: str, err: str) -> BinaryInfo {
+    BinaryInfo {
+        path: path.clone()
+        format: fmt.clone()
+        bits: 0u64
+        endian: "unknown"
+        arch: "unknown"
+        file_type: "unknown"
+        entry: 0u64
+        image_base: 0u64
+        size_bytes: size_bytes
+        sha256: sha.clone()
+        entropy_milli: 0u64
+        interp: ""
+        soname: ""
+        min_glibc: ""
+        needed: []
+        rpaths: []
+        segments: []
+        sections: []
+        symbols: []
+        imports: []
+        exports: []
+        dynamic_tags: []
+        relocs: []
+        entropy_bins: []
+        mitigations: empty_mitigations()
+        warnings: []
+        parse_error: err.clone()
+    }
+}
+
+pub fn compute_mitigation_score(mut m: Mitigations, is_exec_or_dyn: bool) {
+    if !is_exec_or_dyn {
+        m.score = 100u64
+        m.grade = "A"
+        return
+    }
+    let s: u64 = 100u64
+    if !m.pie {
+        if s >= 25u64 { s -= 25u64 } else { s = 0u64 }
+        m.notes.push("missing PIE/ASLR")
+    }
+    if !m.nx {
+        if s >= 25u64 { s -= 25u64 } else { s = 0u64 }
+        m.notes.push("NX disabled or indeterminate")
+    }
+    if m.relro == "none" {
+        if s >= 20u64 { s -= 20u64 } else { s = 0u64 }
+        m.notes.push("no RELRO")
+    } else if m.relro == "partial" {
+        if s >= 10u64 { s -= 10u64 } else { s = 0u64 }
+        m.notes.push("partial RELRO (missing BIND_NOW)")
+    }
+    if !m.canary {
+        if s >= 10u64 { s -= 10u64 } else { s = 0u64 }
+        m.notes.push("no stack canary symbol observed")
+    }
+    if !m.fortify {
+        if s >= 5u64 { s -= 5u64 } else { s = 0u64 }
+        m.notes.push("no _FORTIFY_SOURCE *_chk symbol observed")
+    }
+    if m.rwx_segments {
+        if s >= 25u64 { s -= 25u64 } else { s = 0u64 }
+        m.notes.push("RWX segment present")
+    }
+    if m.unsafe_rpath {
+        if s >= 15u64 { s -= 15u64 } else { s = 0u64 }
+        m.notes.push("unsafe RPATH/RUNPATH entry")
+    }
+    m.score = s
+    m.grade = if s >= 90u64 {
+        "A"
+    } else if s >= 75u64 {
+        "B"
+    } else if s >= 60u64 {
+        "C"
+    } else if s >= 40u64 {
+        "D"
+    } else {
+        "F"
+    }
+}

@@ -1,0 +1,272 @@
+// Bounds-checked binary readers, LEB128 decoders, hex/JSON emitters, and
+// deterministic SipKey derivation for zero-capability pure-Blood analysis (caps: []).
+
+pub fn range_ok(buf_len: u64, off: u64, size: u64) -> bool {
+    if off > buf_len { return false }
+    size <= buf_len - off
+}
+
+pub fn rd_u8(b: [u8], off: u64) -> Option<u8> {
+    if off >= b.len() { return .None }
+    .Some(b[off])
+}
+
+pub fn rd_i8_as_i64(b: [u8], off: u64) -> Option<i64> {
+    let v = rd_u8(b, off)?
+    if (v & 0x80u8) != 0u8 {
+        .Some(v.to_i64() - 256i64)
+    } else {
+        .Some(v.to_i64())
+    }
+}
+
+pub fn rd_u16_le(b: [u8], off: u64) -> Option<u16> {
+    if !range_ok(b.len(), off, 2u64) { return .None }
+    .Some(b[off].to_u16() | (b[off + 1u64].to_u16() << 8u16))
+}
+
+pub fn rd_u16_be(b: [u8], off: u64) -> Option<u16> {
+    if !range_ok(b.len(), off, 2u64) { return .None }
+    .Some((b[off].to_u16() << 8u16) | b[off + 1u64].to_u16())
+}
+
+pub fn rd_u16(b: [u8], off: u64, le: bool) -> Option<u16> {
+    if le { rd_u16_le(b, off) } else { rd_u16_be(b, off) }
+}
+
+pub fn rd_i16_as_i64(b: [u8], off: u64, le: bool) -> Option<i64> {
+    let v = rd_u16(b, off, le)?
+    if (v & 0x8000u16) != 0u16 {
+        .Some(v.to_i64() - 65536i64)
+    } else {
+        .Some(v.to_i64())
+    }
+}
+
+pub fn rd_u32_le(b: [u8], off: u64) -> Option<u32> {
+    if !range_ok(b.len(), off, 4u64) { return .None }
+    let v: u32 = b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8u32)
+        | (b[off + 2u64].to_u32() << 16u32)
+        | (b[off + 3u64].to_u32() << 24u32)
+    .Some(v)
+}
+
+pub fn rd_u32_be(b: [u8], off: u64) -> Option<u32> {
+    if !range_ok(b.len(), off, 4u64) { return .None }
+    let v: u32 = (b[off].to_u32() << 24u32)
+        | (b[off + 1u64].to_u32() << 16u32)
+        | (b[off + 2u64].to_u32() << 8u32)
+        | b[off + 3u64].to_u32()
+    .Some(v)
+}
+
+pub fn rd_u32(b: [u8], off: u64, le: bool) -> Option<u32> {
+    if le { rd_u32_le(b, off) } else { rd_u32_be(b, off) }
+}
+
+pub fn rd_i32_as_i64(b: [u8], off: u64, le: bool) -> Option<i64> {
+    let v = rd_u32(b, off, le)?
+    if (v & 0x80000000u32) != 0u32 {
+        .Some(v.to_i64() - 4294967296i64)
+    } else {
+        .Some(v.to_i64())
+    }
+}
+
+pub fn rd_u64_le(b: [u8], off: u64) -> Option<u64> {
+    if !range_ok(b.len(), off, 8u64) { return .None }
+    let lo = rd_u32_le(b, off)?.to_u64()
+    let hi = rd_u32_le(b, off + 4u64)?.to_u64()
+    .Some(lo | (hi << 32u64))
+}
+
+pub fn rd_u64_be(b: [u8], off: u64) -> Option<u64> {
+    if !range_ok(b.len(), off, 8u64) { return .None }
+    let hi = rd_u32_be(b, off)?.to_u64()
+    let lo = rd_u32_be(b, off + 4u64)?.to_u64()
+    .Some((hi << 32u64) | lo)
+}
+
+pub fn rd_u64(b: [u8], off: u64, le: bool) -> Option<u64> {
+    if le { rd_u64_le(b, off) } else { rd_u64_be(b, off) }
+}
+
+pub fn rd_cstr(b: [u8], off: u64, max_len: u64) -> str {
+    if off >= b.len() || max_len == 0u64 { return "" }
+    let avail = b.len() - off
+    let take = if max_len < avail { max_len } else { avail }
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while (i < take && b[off + i] != 0u8) {
+        buf.push_byte(b[off + i])
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+pub fn rd_uleb128(b: [u8], pos: u64) -> Option<(u64, u64)> {
+    loop (result: u64 = 0u64, shift: u64 = 0u64, i: u64 = pos) {
+        if i >= b.len() || shift >= 64u64 { return .None }
+        let byte = b[i]
+        let payload = (byte & 0x7fu8).to_u64()
+        if shift == 63u64 && payload > 1u64 { return .None }
+        let next_res = result | (payload << shift)
+        if (byte & 0x80u8) == 0u8 {
+            return .Some((next_res, i + 1u64))
+        }
+        continue(next_res, shift + 7u64, i + 1u64)
+    }
+    .None
+}
+
+pub fn rd_sleb128(b: [u8], pos: u64) -> Option<(i64, u64)> {
+    loop (result: u64 = 0u64, shift: u64 = 0u64, i: u64 = pos) {
+        if i >= b.len() || shift >= 64u64 { return .None }
+        let byte = b[i]
+        let payload = (byte & 0x7fu8).to_u64()
+        if shift == 63u64 {
+            // Only 0x00 (0) or 0x7f (-1 sign bit) fit in bit 63 for valid signed 64-bit.
+            if byte != 0u8 && byte != 0x7fu8 { return .None }
+        }
+        let next_res = result | (payload << shift)
+        if (byte & 0x80u8) == 0u8 {
+            let next_shift = shift + 7u64
+            let final_u = if next_shift < 64u64 && (byte & 0x40u8) != 0u8 {
+                next_res | (0xffffffffffffffffu64 << next_shift)
+            } else {
+                next_res
+            }
+            return .Some((final_u.to_i64(), i + 1u64))
+        }
+        continue(next_res, shift + 7u64, i + 1u64)
+    }
+    .None
+}
+
+pub fn add_disp_u64(base: u64, disp: i64) -> u64 {
+    std.u64.wrapping_add(base, disp.to_u64())
+}
+
+pub fn hex_u64(v: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("0x")
+    out.push_hex(v, 0u64, .Lower)
+    std.text.from_utf8_slice(out.view_of()) ?? "0x0"
+}
+
+pub fn hex_u64_w(v: u64, width: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("0x")
+    out.push_hex(v, width, .Lower)
+    std.text.from_utf8_slice(out.view_of()) ?? "0x0"
+}
+
+pub fn hex_slice(b: [u8], off: u64, len: u64) -> str {
+    if !range_ok(b.len(), off, len) { return "" }
+    let out = std.bytes.Bytes.new()
+    for i in 0..len {
+        out.push_hex(b[off + i].to_u64(), 2u64, .Lower)
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+pub fn parse_hex_or_dec(s: str) -> Option<u64> {
+    if s.len() == 0u64 { return .None }
+    if s.starts_with("0x") || s.starts_with("0X") {
+        if s.len() == 2u64 { return .None }
+        let acc: u64 = 0u64
+        for i in 2..s.len() {
+            let nib = std.enc.hex_nibble(s.byte(i)) ?? { return .None }
+            if acc > 0x0fffffffffffffffu64 { return .None }
+            acc = (acc << 4u64) | nib.to_u64()
+        }
+        return .Some(acc)
+    }
+    try {
+        .Some(std.text.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+}
+
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    let opts = std.json.PutStrOptions { escape_del: true, escape_non_ascii: false }
+    std.json.push_str_with(mut out, s, opts)
+}
+
+pub fn push_kv_str(mut out: std.bytes.Bytes, key: str, val: str, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    push_json_str(mut out, key)
+    out.push_byte(58u8)
+    push_json_str(mut out, val)
+}
+
+pub fn push_kv_u64(mut out: std.bytes.Bytes, key: str, val: u64, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    push_json_str(mut out, key)
+    out.push_byte(58u8)
+    out.push_u64(val)
+}
+
+pub fn push_kv_i64(mut out: std.bytes.Bytes, key: str, val: i64, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    push_json_str(mut out, key)
+    out.push_byte(58u8)
+    out.push_i64(val)
+}
+
+pub fn push_kv_bool_first(mut out: std.bytes.Bytes, key: str, val: bool) {
+    push_json_str(mut out, key)
+    out.push_byte(58u8)
+    if val {
+        out.push_str("true")
+    } else {
+        out.push_str("false")
+    }
+}
+
+pub fn push_kv_bool(mut out: std.bytes.Bytes, key: str, val: bool) {
+    out.push_byte(44u8)
+    push_kv_bool_first(mut out, key, val)
+}
+
+pub fn push_kv_null(mut out: std.bytes.Bytes, key: str, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    push_json_str(mut out, key)
+    out.push_byte(58u8)
+    out.push_str("null")
+}
+
+pub fn push_kv_key(mut out: std.bytes.Bytes, key: str, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    push_json_str(mut out, key)
+    out.push_byte(58u8)
+}
+
+pub fn push_str_array(mut out: std.bytes.Bytes, items: [str]) {
+    out.push_byte(91u8)
+    for i in 0..items.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        push_json_str(mut out, items[i])
+    }
+    out.push_byte(93u8)
+}
+
+pub fn push_u64_array(mut out: std.bytes.Bytes, items: [u64]) {
+    out.push_byte(91u8)
+    for i in 0..items.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        out.push_u64(items[i])
+    }
+    out.push_byte(93u8)
+}
+
+pub fn push_unique_capped(mut xs: Vec<str>, val: str, cap: u64) {
+    if val.len() == 0u64 || xs.len() >= cap { return }
+    for x in xs {
+        if x == val { return }
+    }
+    xs.push(val.clone())
+}

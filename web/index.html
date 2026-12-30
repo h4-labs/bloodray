@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>bloodray — Offline Binary Analysis Workbench</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14; --panel: #121722; --line: #232c3d;
+      --fg: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --ok: #3fb950;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--bg); color: var(--fg); }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+    .badge { font-size: 12px; color: var(--ok); border: 1px solid var(--ok); padding: 3px 8px; border-radius: 999px; }
+    main { max-width: 1120px; margin: 24px auto; padding: 0 20px; }
+    .drop { border: 1px dashed var(--line); background: var(--panel); padding: 24px; border-radius: 8px; text-align: center; cursor: pointer; }
+    .drop:hover { border-color: var(--accent); }
+    pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow: auto; font-size: 12px; max-height: 60vh; }
+    .tabs { display: flex; gap: 8px; margin: 16px 0 8px; }
+    button { background: var(--panel); color: var(--fg); border: 1px solid var(--line); padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 12px; }
+    button.active { border-color: var(--accent); color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div><strong>bloodray</strong> <span style="color:var(--muted)">v0.1.0 • Pure Blood 0.0.28</span></div>
+    <div class="badge" id="status">Loading bloodray.wasm…</div>
+  </header>
+  <main>
+    <div class="drop" id="drop">
+      Drop an ELF32/ELF64 binary or click to choose a local file (processed 100% offline in zero-import WASM).
+      <input type="file" id="file" hidden />
+    </div>
+    <div class="tabs">
+      <button id="t-inspect" class="active">Inspect</button>
+      <button id="t-disasm">Disasm (.text)</button>
+      <button id="t-audit">Mitigations</button>
+    </div>
+    <pre id="out">Waiting for input…</pre>
+  </main>
+  <script>
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    let wasm = null, curBytes = null, curName = "", mode = "inspect";
+    const statusEl = document.getElementById("status");
+    const outEl = document.getElementById("out");
+
+    function callWasm(fnName, inputBytes, fname, sec) {
+      const w = wasm;
+      const fn = enc.encode(fname);
+      const inP = w.blood_alloc(Math.max(1, inputBytes.length), 16) >>> 0;
+      const fnP = w.blood_alloc(Math.max(1, fn.length), 16) >>> 0;
+      const secBytes = sec !== undefined ? enc.encode(sec) : null;
+      const secP = secBytes ? (w.blood_alloc(Math.max(1, secBytes.length), 16) >>> 0) : 0;
+      let outCap = 131072;
+      let outP = w.blood_alloc(outCap, 16) >>> 0;
+      let trapped = false;
+      try {
+        new Uint8Array(w.memory.buffer, inP, inputBytes.length).set(inputBytes);
+        new Uint8Array(w.memory.buffer, fnP, fn.length).set(fn);
+        if (secBytes) new Uint8Array(w.memory.buffer, secP, secBytes.length).set(secBytes);
+        const invoke = () => fnName === "bray_disasm"
+          ? w.bray_disasm(inP, inputBytes.length, fnP, fn.length, secP, secBytes.length, 256, outP, outCap)
+          : w[fnName](inP, inputBytes.length, fnP, fn.length, outP, outCap);
+        let n = invoke();
+        if (n < 0) {
+          const need = -n;
+          w.blood_free(outP, outCap);
+          outCap = need + 64;
+          outP = w.blood_alloc(outCap, 16) >>> 0;
+          n = invoke();
+        }
+        if (n < 0) throw new Error("WASM call failed: " + n);
+        return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
+      } catch (e) {
+        trapped = true;
+        throw e;
+      } finally {
+        if (!trapped) {
+          w.blood_free(inP, Math.max(1, inputBytes.length));
+          w.blood_free(fnP, Math.max(1, fn.length));
+          if (secBytes) w.blood_free(secP, Math.max(1, secBytes.length));
+          w.blood_free(outP, outCap);
+        }
+      }
+    }
+
+    function render() {
+      if (!wasm || !curBytes) return;
+      try {
+        let raw = "";
+        if (mode === "inspect") raw = callWasm("bray_inspect", curBytes, curName);
+        else if (mode === "disasm") raw = callWasm("bray_disasm", curBytes, curName, "");
+        else raw = callWasm("bray_audit", curBytes, curName);
+        outEl.textContent = JSON.stringify(JSON.parse(raw), null, 2);
+      } catch (e) {
+        outEl.textContent = String(e);
+      }
+    }
+
+    async function init() {
+      const resp = await fetch("bloodray.wasm");
+      const bytes = await resp.arrayBuffer();
+      const mod = await WebAssembly.compile(bytes);
+      const imps = WebAssembly.Module.imports(mod);
+      const inst = await WebAssembly.instantiate(mod, {});
+      wasm = inst.exports;
+      if (typeof wasm.__wasm_call_ctors === "function") wasm.__wasm_call_ctors();
+      statusEl.textContent = `0 bytes uploaded • ${imps.length} WASM imports • caps: []`;
+    }
+
+    const drop = document.getElementById("drop");
+    const fileInput = document.getElementById("file");
+    drop.addEventListener("click", () => fileInput.click());
+    drop.addEventListener("dragover", (e) => e.preventDefault());
+    drop.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      const f = e.dataTransfer.files[0];
+      if (!f) return;
+      curName = f.name;
+      curBytes = new Uint8Array(await f.arrayBuffer());
+      render();
+    });
+    fileInput.addEventListener("change", async () => {
+      const f = fileInput.files[0];
+      if (!f) return;
+      curName = f.name;
+      curBytes = new Uint8Array(await f.arrayBuffer());
+      render();
+    });
+    for (const [id, m] of [["t-inspect", "inspect"], ["t-disasm", "disasm"], ["t-audit", "audit"]]) {
+      document.getElementById(id).addEventListener("click", () => {
+        mode = m;
+        for (const bid of ["t-inspect", "t-disasm", "t-audit"]) {
+          document.getElementById(bid).classList.toggle("active", bid === id);
+        }
+        render();
+      });
+    }
+    init().catch((e) => { statusEl.textContent = "Failed: " + e; });
+  </script>
+</body>
+</html>
