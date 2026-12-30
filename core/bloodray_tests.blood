@@ -385,3 +385,58 @@ test "callgraph mutual recursion detection via Tarjan SCC" {
     assert cg.scc_count == 1u64
     assert cg.nodes[0].is_recursive && cg.nodes[1].is_recursive
 }
+
+test "aarch64 decoder core instructions" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0xd503245fu32) // bti c
+    b.push_u32_le(0xa9bf7bfdu32) // stp x29, x30, [sp, #-16]!
+    b.push_u32_le(0x910003fdu32) // mov x29, sp
+    b.push_u32_le(0xd28002a0u32) // mov x0, #0x15
+    b.push_u32_le(0x94000004u32) // bl +16 -> 0x1020
+    b.push_u32_le(0xd4000001u32) // svc #0x0
+    b.push_u32_le(0xd65f03c0u32) // ret
+    let vec: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { vec.push(v[i]) }
+    let insns = disasm_aarch64(vec.view_of(), 0x1000u64, 0u64, vec.len(), 32u64)
+    assert insns.len() == 7u64
+    assert insns[0].mnemonic == "bti" && insns[0].operands == "c"
+    assert insns[1].mnemonic == "stp" && insns[1].operands.contains("x29, x30")
+    assert insns[2].mnemonic == "mov" && insns[2].operands == "x29, sp"
+    assert insns[3].mnemonic == "mov" && insns[3].operands == "x0, #0x15"
+    assert insns[4].mnemonic == "bl" && insns[4].kind == .Call && insns[4].target == .Some(0x1020u64)
+    assert insns[5].mnemonic == "svc" && insns[5].kind == .Syscall
+    assert insns[6].mnemonic == "ret" && insns[6].kind == .Ret
+}
+
+test "riscv64 RV64IM+C decoder core instructions" {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_le(0x0001u16)     // c.nop
+    b.push_u32_le(0x02a00513u32) // addi a0, zero, 42
+    b.push_u32_le(0x00c505b3u32) // add a1, a0, a2
+    b.push_u32_le(0x00000073u32) // ecall
+    b.push_u16_le(0x8082u16)     // ret (c.jr ra)
+    let vec: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { vec.push(v[i]) }
+    let insns = disasm_riscv64(vec.view_of(), 0x2000u64, 0u64, vec.len(), 32u64)
+    assert insns.len() == 5u64
+    assert insns[0].mnemonic == "c.nop" && insns[0].bytes_len == 2u64
+    assert insns[1].mnemonic == "addi" && insns[1].operands == "a0, zero, 42"
+    assert insns[2].mnemonic == "add" && insns[2].operands == "a1, a0, a2"
+    assert insns[3].mnemonic == "ecall" && insns[3].kind == .Syscall
+    assert insns[4].mnemonic == "ret" && insns[4].bytes_len == 2u64 && insns[4].kind == .Ret
+}
+
+test "property: aarch64 and riscv64 decoders always advance" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(80u64)
+    if raw.len() < 4u64 { return }
+    let a64 = disasm_aarch64(raw.view_of(), 0x1000u64, 0u64, raw.len(), 64u64)
+    let tot_a: u64 = 0u64
+    for ins in a64 { assert ins.bytes_len >= 1u64; tot_a += ins.bytes_len }
+    assert tot_a == raw.len()
+    let rv = disasm_riscv64(raw.view_of(), 0x1000u64, 0u64, raw.len(), 64u64)
+    let tot_r: u64 = 0u64
+    for ins in rv { assert ins.bytes_len >= 1u64; tot_r += ins.bytes_len }
+    assert tot_r == raw.len()
+}

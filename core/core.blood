@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.4.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -83,7 +83,7 @@ priv fn decode_code_insns(b: [u8], path: str, target_section: str, max_insns: u6
         }
         return (info, [], "code", "no WASM code section found")
     }
-    if arch == "x86_64" {
+    if arch == "x86_64" || arch == "aarch64" || arch == "riscv" || arch == "riscv64" {
         if fmt == "elf64" || fmt == "elf32" {
             if target_section.len() > 0u64 {
                 let found = false
@@ -103,14 +103,26 @@ priv fn decode_code_insns(b: [u8], path: str, target_section: str, max_insns: u6
                     }
                 }
                 if found {
-                    let insns = disasm_x86_64(b, va, off, sz, lim)
+                    let insns = if arch == "aarch64" {
+                        disasm_aarch64(b, va, off, sz, lim)
+                    } else if arch == "riscv" || arch == "riscv64" {
+                        disasm_riscv64(b, va, off, sz, lim)
+                    } else {
+                        disasm_x86_64(b, va, off, sz, lim)
+                    }
                     return (info, insns, sname, "")
                 }
                 return (info, [], target_section.clone(), "section '$target_section' not found")
             }
             match find_default_code_range(info, b.len()) {
                 .Some(r) => {
-                    let insns = disasm_x86_64(b, r.0, r.1, r.2, lim)
+                    let insns = if arch == "aarch64" {
+                        disasm_aarch64(b, r.0, r.1, r.2, lim)
+                    } else if arch == "riscv" || arch == "riscv64" {
+                        disasm_riscv64(b, r.0, r.1, r.2, lim)
+                    } else {
+                        disasm_x86_64(b, r.0, r.1, r.2, lim)
+                    }
                     return (info, insns, r.3, "")
                 }
                 .None => return (info, [], "", "no executable code section found")
@@ -141,7 +153,13 @@ priv fn decode_code_insns(b: [u8], path: str, target_section: str, max_insns: u6
                 }
             }
             if found {
-                let insns = disasm_x86_64(b, va, off, sz, lim)
+                let insns = if arch == "aarch64" {
+                    disasm_aarch64(b, va, off, sz, lim)
+                } else if arch == "riscv" || arch == "riscv64" {
+                    disasm_riscv64(b, va, off, sz, lim)
+                } else {
+                    disasm_x86_64(b, va, off, sz, lim)
+                }
                 return (info, insns, sname, "")
             }
             return (info, [], want, "section '$target_section' not found")
@@ -226,8 +244,8 @@ pub fn bray_disasm_section(
                 emit_disasm_text(path, info.arch, "", [], info.parse_error)
             }
         }
-        if info.arch != "x86_64" {
-            let msg = "arch '${info.arch}' disassembler scheduled for v0.4.0 (x86_64 supported in v0.1.0)"
+        if info.arch != "x86_64" && info.arch != "aarch64" && info.arch != "riscv" && info.arch != "riscv64" {
+            let msg = "arch '${info.arch}' disassembler not yet supported"
             return if as_json {
                 emit_disasm_json(path, info.arch, "", 0u64, [], msg)
             } else {
@@ -302,7 +320,13 @@ pub fn bray_disasm_section(
                 emit_disasm_text(path, info.arch, "", [], msg)
             }
         }
-        let insns = disasm_x86_64(b, va, off, sz, lim)
+        let insns = if info.arch == "aarch64" {
+            disasm_aarch64(b, va, off, sz, lim)
+        } else if info.arch == "riscv" || info.arch == "riscv64" {
+            disasm_riscv64(b, va, off, sz, lim)
+        } else {
+            disasm_x86_64(b, va, off, sz, lim)
+        }
         return if as_json {
             emit_disasm_json(path, info.arch, sec_name, va, insns.view_of(), "")
         } else {
@@ -355,8 +379,8 @@ pub fn bray_disasm_section(
                 emit_disasm_text(path, info.arch, "", [], info.parse_error)
             }
         }
-        if info.arch != "x86_64" {
-            let msg = "arch '${info.arch}' disassembler scheduled for v0.4.0"
+        if info.arch != "x86_64" && info.arch != "aarch64" && info.arch != "riscv" && info.arch != "riscv64" {
+            let msg = "arch '${info.arch}' disassembler not yet supported"
             return if as_json {
                 emit_disasm_json(path, info.arch, "", 0u64, [], msg)
             } else {
@@ -375,7 +399,13 @@ pub fn bray_disasm_section(
                 let avail = b.len() - sec.offset
                 let sz = if sec.size < avail { sec.size } else { avail }
                 let va = if fmt == "pe" { std.u64.wrapping_add(info.image_base, sec.vaddr) } else { sec.vaddr }
-                let insns = disasm_x86_64(b, va, sec.offset, sz, lim)
+                let insns = if info.arch == "aarch64" {
+                    disasm_aarch64(b, va, sec.offset, sz, lim)
+                } else if info.arch == "riscv" || info.arch == "riscv64" {
+                    disasm_riscv64(b, va, sec.offset, sz, lim)
+                } else {
+                    disasm_x86_64(b, va, sec.offset, sz, lim)
+                }
                 return if as_json {
                     emit_disasm_json(path, info.arch, sec.name, va, insns.view_of(), "")
                 } else {
