@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.4.0
+- Expanded `core/ir.blood` (`lift_to_ir`) to **6-slot ABI call-argument recovery** (`rdi/rsi/rdx/rcx/r8/r9`, `x0`–`x5`, `a0`–`a5`).
+- Added **register-to-register `mov` and `lea` `&stack` argument propagation**, cleared stale hints when an argument register is overwritten by an untracked memory load (turning `__fprintf_chk@plt(stderr, 0x1, ": %s");` into `__fprintf_chk@plt(stderr, 0x1, ": %s", rax);` and `strerror_r@plt(rdi, rsi, 0x400);` into `strerror_r@plt(rdi, &[rsp+0x8], 0x400);`), and fixed `#demoPie` initial class in `web/index.html` (`btn active` instead of `btn primary`).
+- Expanded unit tests (`67/67` tests, `21/21 × 200` seeds = `4,200` adversarial cases).
+
 ## 3.3.0
 - Upgraded `core/ir.blood` (`lift_to_ir`) to reuse cross-format `preview_ro_string` (removing duplicate ELF-only `ro_str_at`), unlocking **PE and Mach-O RO string literals** inside Micro-IR and structured decompilation.
 - Added **4-slot ABI call-argument recovery** (`rdi/rsi/rdx/rcx`, `x0`–`x3`, `a0`–`a3`) covering RO strings, resolved symbols, integer immediates, self-zeroing `xor`/`eor`, and **AArch64 `ADRP + ADD` pairs** (e.g., `_write@stub(0x1, "ok-msg", 0x6, 0);`), clearing hints across calls, returns, and branches.

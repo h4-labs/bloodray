@@ -61,12 +61,14 @@ priv fn ir_arg_slot(arch: str, reg: str) -> i64 {
             "x1" => 1i64, "w1" => 1i64,
             "x2" => 2i64, "w2" => 2i64,
             "x3" => 3i64, "w3" => 3i64,
+            "x4" => 4i64, "w4" => 4i64,
+            "x5" => 5i64, "w5" => 5i64,
             _ => -1i64
         }
     }
     if arch == "riscv" || arch == "riscv64" {
         return match reg {
-            "a0" => 0i64, "a1" => 1i64, "a2" => 2i64, "a3" => 3i64,
+            "a0" => 0i64, "a1" => 1i64, "a2" => 2i64, "a3" => 3i64, "a4" => 4i64, "a5" => 5i64,
             _ => -1i64
         }
     }
@@ -75,18 +77,28 @@ priv fn ir_arg_slot(arch: str, reg: str) -> i64 {
         "rsi" => 1i64, "esi" => 1i64,
         "rdx" => 2i64, "edx" => 2i64,
         "rcx" => 3i64, "ecx" => 3i64,
+        "r8" => 4i64, "r8d" => 4i64,
+        "r9" => 5i64, "r9d" => 5i64,
         _ => -1i64
     }
 }
 
 priv fn ir_arg_reg_name(arch: str, slot: u64) -> str {
     if arch == "aarch64" {
-        return match slot { 0u64 => "x0", 1u64 => "x1", 2u64 => "x2", _ => "x3" }
+        return match slot { 0u64 => "x0", 1u64 => "x1", 2u64 => "x2", 3u64 => "x3", 4u64 => "x4", _ => "x5" }
     }
     if arch == "riscv" || arch == "riscv64" {
-        return match slot { 0u64 => "a0", 1u64 => "a1", 2u64 => "a2", _ => "a3" }
+        return match slot { 0u64 => "a0", 1u64 => "a1", 2u64 => "a2", 3u64 => "a3", 4u64 => "a4", _ => "a5" }
     }
-    match slot { 0u64 => "rdi", 1u64 => "rsi", 2u64 => "rdx", _ => "rcx" }
+    match slot { 0u64 => "rdi", 1u64 => "rsi", 2u64 => "rdx", 3u64 => "rcx", 4u64 => "r8", _ => "r9" }
+}
+
+priv fn ir_is_simple_reg(raw: str) -> bool {
+    let s = raw.trim()
+    if s.len() < 2u64 || s.len() > 4u64 { return false }
+    if s.contains("[") || s.contains(" ") { return false }
+    let c0 = s.byte(0u64)
+    (c0 >= 97u8 && c0 <= 122u8)
 }
 
 priv fn ir_is_imm(raw: str) -> bool {
@@ -147,7 +159,7 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
     let last_cmp_lhs = ""
     let last_cmp_rhs = ""
     let has_cmp = false
-    let arg_hints: Vec<str> = ["", "", "", ""]
+    let arg_hints: Vec<str> = ["", "", "", "", "", ""]
 
     for ins in insns {
         let mn = ins.mnemonic
@@ -286,9 +298,16 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             continue
         }
         if mn == "mov" || mn == "movabs" || mn == "movzx" || mn == "movsx" || mn == "movsxd" || mn == "c.li" || mn == "c.mv" || mn == "movz" {
-            if note.len() == 0u64 && ir_is_imm(s) {
-                let clean_imm = if s.starts_with("#") { s[1..s.len()].clone() } else { s.clone() }
-                ir_set_arg(info.arch, mut arg_hints, d, clean_imm)
+            if note.len() == 0u64 {
+                if ir_is_imm(s) {
+                    let clean_imm = if s.starts_with("#") { s[1..s.len()].clone() } else { s.clone() }
+                    ir_set_arg(info.arch, mut arg_hints, d, clean_imm)
+                } else if ir_is_simple_reg(s) {
+                    ir_set_arg(info.arch, mut arg_hints, d, s)
+                } else {
+                    // Clear stale hint when overwritten by an untracked memory load.
+                    ir_set_arg(info.arch, mut arg_hints, d, "")
+                }
             }
             let p_rhs = if note.len() > 0u64 { "$s /* $note */" } else { s.clone() }
             out.push(IrStmt { addr: ins.addr, op: "assign", dst: d.clone(), src: s, pseudo: "$d = $p_rhs;", note: note })
@@ -296,6 +315,9 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
         }
         if mn == "lea" || mn == "adr" || mn == "adrp" {
             let rhs_v = if note.len() > 0u64 { note.clone() } else { "&$s" }
+            if note.len() == 0u64 && !(is_a64 && mn == "adrp") {
+                ir_set_arg(info.arch, mut arg_hints, d, rhs_v)
+            }
             out.push(IrStmt { addr: ins.addr, op: "addr", dst: d.clone(), src: s, pseudo: "$d = $rhs_v;", note: note })
             continue
         }
