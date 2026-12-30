@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0
+- Added `core/capa.blood`: pure-Blood (`caps: []`, `deps: []`) MITRE ATT&CK behavioral capability inference engine (`CAPA001`–`CAPA012`: `T1055`, `T1620`, `T1059`, `T1071`, `T1562.001`, `T1027`, `T1547`, `T1555`, `T1082`, `T1573`, `T1036`, `T1140`) matching parsed imports, symbols, structured warnings/entitlements, entropy, and XOR-masked signatures with zero self-match false positives.
+- Added `bloodray capa <file> [--format json|text]`, 13th MCP `2026-07-28` tool `bray_capa`, and 13th zero-import WASM32 export `bray_capa` (with byte-for-byte `CLI === WASM` parity gate in `scripts/test_wasm_node.mjs`).
+- Added Inferred Behavioral Capabilities panel to Browser Studio (`web/index.html`, Tab `9`).
+- Expanded unit and 200-seed `std.Tape` property fuzz tests (`42/42` tests, `16/16` properties = `3,200` adversarial cases).
+
 ## 1.6.0
 - Added `core/eh_frame.blood`: pure-Blood (`caps: []`) DWARF `.eh_frame` CIE/FDE parser recovering exact stripped function start VAs and byte lengths across ELF and Mach-O (`"zR"` / `"zPLR"` augmentation, `DW_EH_PE_*` `absptr`/`uleb128`/`udata2`/`udata4`/`udata8`/`sleb128`/`sdata2`/`sdata4`/`sdata8` with `abs`/`pcrel`/`datarel` addressing, `std.SecureMap` HashDoS-safe dedup).
 - Integrated recovered `.eh_frame` function boundaries into `inspect_bytes` (`info.symbols` with `bind: "EH_FRAME"`), automatically enriching Call Graph, CFG, Overview Symbols, and BinDiff on stripped C/C++/Rust/Blood binaries.

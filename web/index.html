@@ -603,6 +603,10 @@
       if (!cache.audit) cache.audit = JSON.parse(callWasm("bray_audit", binA, nameA));
       return cache.audit;
     }
+    function ensureCapa() {
+      if (!cache.capa) cache.capa = JSON.parse(callWasm("bray_capa", binA, nameA));
+      return cache.capa;
+    }
 
     function drawEntropyCanvas(canvas, bins, tipEl) {
       const dpr = window.devicePixelRatio || 1;
@@ -1177,6 +1181,23 @@
     }
 
     function renderAuditAndDiff(root) {
+      const capa = ensureCapa();
+      root.appendChild(el("div", { class: "card", style: "margin-bottom:14px" }, [
+        el("h3", { text: `Inferred Behavioral Capabilities — MITRE ATT&CK (${capa.count} matched)` }),
+        capa.capabilities && capa.capabilities.length
+          ? el("table", null, [
+              el("thead", null, [el("tr", null, ["ID", "ATT&CK", "Tactic", "Capability", "Conf", "Evidence"].map((h) => el("th", { text: h })))]),
+              el("tbody", null, capa.capabilities.map((c) => el("tr", null, [
+                el("td", { text: c.id }),
+                el("td", { style: "color:var(--accent)", text: c.technique_id }),
+                el("td", { text: c.tactic }),
+                el("td", { text: c.name }),
+                el("td", { class: c.confidence === "high" ? "diff-rm" : c.confidence === "medium" ? "diff-mod" : "muted", text: c.confidence }),
+                el("td", { class: "muted", text: (c.evidence || []).join(", ") }),
+              ]))),
+            ])
+          : el("div", { class: "muted", text: "No behavioral threat/host capabilities inferred (e.g., zero-import freestanding module)." }),
+      ]));
       const sarif = ensureAudit();
       const run = sarif.runs[0];
       const dlBtn = el("button", { class: "btn primary", text: "Download SARIF 2.1.0", onclick: () => {

@@ -1,0 +1,298 @@
+// Pure-Blood MITRE ATT&CK behavioral capability inference engine (caps: []).
+// Matches parsed imports, symbols, structured metadata/warnings, entropy, and
+// XOR-masked signature hits — avoiding raw-string false positives on self-scans.
+
+pub struct CapaMatch {
+    pub id: str
+    pub technique_id: str
+    pub tactic: str
+    pub name: str
+    pub confidence: str
+    pub evidence: Vec<str>
+}
+
+priv fn capa_norm_api(raw: str) -> str {
+    let s = raw.clone()
+    // Strip PE "DLL!Func" prefix
+    let bang: Option<u64> = .None
+    for i in 0..s.len() {
+        if s.byte(i) == 33u8 { // '!'
+            bang = .Some(i)
+            break
+        }
+    }
+    match bang {
+        .Some(bi) => {
+            if bi + 1u64 < s.len() {
+                let b = std.bytes.Bytes.new()
+                for k in (bi + 1u64)..s.len() { b.push_byte(s.byte(k)) }
+                s = std.text.from_utf8_lossy(b.view_of())
+            }
+        }
+        .None => {}
+    }
+    // Strip leading Mach-O/COFF underscore
+    if s.starts_with("_") && s.len() > 1u64 {
+        let b = std.bytes.Bytes.new()
+        for k in 1..s.len() { b.push_byte(s.byte(k)) }
+        s = std.text.from_utf8_lossy(b.view_of())
+    }
+    // Strip glibc version suffix "@GLIBC_..." or stdcall "@8"
+    let at_pos: Option<u64> = .None
+    for i in 0..s.len() {
+        if s.byte(i) == 64u8 { // '@'
+            at_pos = .Some(i)
+            break
+        }
+    }
+    match at_pos {
+        .Some(ai) => {
+            let b = std.bytes.Bytes.new()
+            for k in 0..ai { b.push_byte(s.byte(k)) }
+            s = std.text.from_utf8_lossy(b.view_of())
+        }
+        .None => {}
+    }
+    s
+}
+
+priv fn capa_match_apis(apis: [str], targets: [str], label: str, mut ev: Vec<str>) {
+    for a in apis {
+        for t in targets {
+            if a == t {
+                let item = "$label:$a"
+                push_unique_capped(mut ev, item, 12u64)
+            }
+        }
+    }
+}
+
+priv fn capa_has_ev(ev: [str], needle: str) -> bool {
+    for e in ev {
+        if e.contains(needle) { return true }
+    }
+    false
+}
+
+priv fn capa_push(
+    mut out: Vec<CapaMatch>,
+    id: str,
+    tid: str,
+    tactic: str,
+    name: str,
+    conf: str,
+    ev: [str]
+) {
+    if ev.len() > 0u64 {
+        let ev_copy: Vec<str> = []
+        for e in ev { ev_copy.push(e.clone()) }
+        out.push(CapaMatch {
+            id: id.clone()
+            technique_id: tid.clone()
+            tactic: tactic.clone()
+            name: name.clone()
+            confidence: conf.clone()
+            evidence: ev_copy
+        })
+    }
+}
+
+pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> {
+    let apis: Vec<str> = []
+    let key = derive_sip_key_bytes("bloodray.capa", std.bytes.of_str(info.sha256).view_of())
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    for imp in info.imports {
+        let nm = capa_norm_api(imp)
+        if nm.len() > 0u64 && !seen.contains_str(nm) {
+            seen.insert(nm.clone(), true)
+            if apis.len() < 4096u64 { apis.push(nm) }
+        }
+    }
+    for sym in info.symbols {
+        if sym.is_import {
+            let nm = capa_norm_api(sym.name)
+            if nm.len() > 0u64 && !seen.contains_str(nm) {
+                seen.insert(nm.clone(), true)
+                if apis.len() < 4096u64 { apis.push(nm) }
+            }
+        }
+    }
+    let av = apis.view_of()
+    let out: Vec<CapaMatch> = []
+
+    // CAPA001 — Process Injection (T1055)
+    let ev1: Vec<str> = []
+    capa_match_apis(av, [
+        "VirtualAllocEx", "WriteProcessMemory", "CreateRemoteThread", "NtWriteVirtualMemory",
+        "NtCreateThreadEx", "ptrace", "process_vm_writev", "task_for_pid", "mach_vm_write"
+    ], "import", mut ev1)
+    if ev1.len() >= 2u64 || capa_has_ev(ev1.view_of(), "ptrace") || capa_has_ev(ev1.view_of(), "process_vm_writev") || capa_has_ev(ev1.view_of(), "task_for_pid") {
+        let conf = if ev1.len() >= 2u64 { "high" } else { "medium" }
+        capa_push(mut out, "CAPA001", "T1055", "defense-evasion", "Process injection / remote memory access", conf, ev1)
+    }
+
+    // CAPA002 — Reflective / In-Memory Code Loading (T1620)
+    let ev2: Vec<str> = []
+    capa_match_apis(av, [
+        "memfd_create", "VirtualAlloc", "VirtualProtect", "mprotect", "mmap", "NSCreateObjectFileImageFromMemory"
+    ], "import", mut ev2)
+    if info.mitigations.rwx_segments {
+        push_unique_capped(mut ev2, "mitigation:rwx_segment", 12u64)
+    }
+    if capa_has_ev(ev2.view_of(), "memfd_create") || capa_has_ev(ev2.view_of(), "NSCreateObjectFileImageFromMemory") || (info.mitigations.rwx_segments && ev2.len() >= 2u64) {
+        capa_push(mut out, "CAPA002", "T1620", "defense-evasion", "In-memory / reflective code execution", "high", ev2)
+    }
+
+    // CAPA003 — Command & Subprocess Execution (T1059)
+    let ev3: Vec<str> = []
+    capa_match_apis(av, [
+        "execve", "execvp", "execl", "posix_spawn", "posix_spawnp", "system", "popen",
+        "CreateProcessA", "CreateProcessW", "ShellExecuteA", "ShellExecuteW", "WinExec"
+    ], "import", mut ev3)
+    capa_push(mut out, "CAPA003", "T1059", "execution", "Command or subprocess execution", if ev3.len() >= 2u64 { "high" } else { "medium" }, ev3)
+
+    // CAPA004 — Network / Socket Communication (T1071)
+    let ev4: Vec<str> = []
+    capa_match_apis(av, [
+        "socket", "connect", "bind", "listen", "accept", "getaddrinfo", "WSAStartup",
+        "InternetOpenA", "InternetOpenW", "InternetConnectA", "InternetConnectW",
+        "WinHttpOpen", "WinHttpSendRequest", "curl_easy_perform"
+    ], "import", mut ev4)
+    capa_push(mut out, "CAPA004", "T1071", "command-and-control", "Network or socket communication", if ev4.len() >= 2u64 { "high" } else { "medium" }, ev4)
+
+    // CAPA005 — Anti-Debug / Tamper Indicators (T1562.001)
+    let ev5: Vec<str> = []
+    capa_match_apis(av, [
+        "IsDebuggerPresent", "CheckRemoteDebuggerPresent", "NtQueryInformationProcess", "OutputDebugStringA"
+    ], "import", mut ev5)
+    for w in info.warnings {
+        if w.contains("get-task-allow") { push_unique_capped(mut ev5, "entitlement:get-task-allow", 12u64) }
+    }
+    capa_push(mut out, "CAPA005", "T1562.001", "defense-evasion", "Anti-debug or debugger-control indicators", "medium", ev5)
+
+    // CAPA006 — Packing / High-Entropy Payload (T1027)
+    let ev6: Vec<str> = []
+    if info.entropy_milli >= 7200u64 {
+        push_unique_capped(mut ev6, "entropy:file=${format_entropy_milli(info.entropy_milli)}", 12u64)
+    }
+    for sec in info.sections {
+        if sec.size >= 4096u64 && sec.entropy_milli >= 7400u64 {
+            push_unique_capped(mut ev6, "entropy:${sec.name}=${format_entropy_milli(sec.entropy_milli)}", 12u64)
+        }
+    }
+    for sg in sigs {
+        if sg.category == "packer" {
+            push_unique_capped(mut ev6, "sig:${sg.name}", 12u64)
+        }
+    }
+    capa_push(mut out, "CAPA006", "T1027", "defense-evasion", "Packing or high-entropy obfuscated content", if ev6.len() >= 2u64 { "high" } else { "medium" }, ev6)
+
+    // CAPA007 — Persistence API Usage (T1547)
+    let ev7: Vec<str> = []
+    capa_match_apis(av, [
+        "RegSetValueExA", "RegSetValueExW", "RegCreateKeyExA", "RegCreateKeyExW",
+        "CreateServiceA", "CreateServiceW", "ChangeServiceConfigA", "ChangeServiceConfigW"
+    ], "import", mut ev7)
+    capa_push(mut out, "CAPA007", "T1547", "persistence", "Registry or service persistence APIs", "medium", ev7)
+
+    // CAPA008 — Credential / Keychain Access (T1555)
+    let ev8: Vec<str> = []
+    capa_match_apis(av, [
+        "CryptUnprotectData", "CredEnumerateA", "CredEnumerateW", "CredReadA", "CredReadW",
+        "SecItemCopyMatching", "SecKeychainFindGenericPassword"
+    ], "import", mut ev8)
+    capa_push(mut out, "CAPA008", "T1555", "credential-access", "Credential store or keychain access", "high", ev8)
+
+    // CAPA009 — System / Environment Discovery (T1082)
+    let ev9: Vec<str> = []
+    capa_match_apis(av, [
+        "GetComputerNameA", "GetComputerNameW", "GetUserNameA", "GetUserNameW",
+        "IsWow64Process", "uname", "sysctl", "sysctlbyname"
+    ], "import", mut ev9)
+    capa_push(mut out, "CAPA009", "T1082", "discovery", "System or host environment discovery", "low", ev9)
+
+    // CAPA010 — Cryptographic Primitives (T1573)
+    let ev10: Vec<str> = []
+    capa_match_apis(av, [
+        "BCryptEncrypt", "BCryptDecrypt", "CryptEncrypt", "CryptDecrypt",
+        "EVP_EncryptInit_ex", "EVP_DecryptInit_ex", "AES_encrypt"
+    ], "import", mut ev10)
+    for sg in sigs {
+        if sg.category == "crypto" {
+            push_unique_capped(mut ev10, "sig:${sg.name}", 12u64)
+        }
+    }
+    capa_push(mut out, "CAPA010", "T1573", "command-and-control", "Cryptographic routines or constants", if ev10.len() >= 2u64 { "high" } else { "medium" }, ev10)
+
+    // CAPA011 — Code-Signing / Runtime Relaxation (T1036)
+    let ev11: Vec<str> = []
+    for w in info.warnings {
+        if w.contains("CS_ADHOC") { push_unique_capped(mut ev11, "macho:CS_ADHOC", 12u64) }
+        if w.contains("disable-library-validation") { push_unique_capped(mut ev11, "entitlement:disable-library-validation", 12u64) }
+        if w.contains("allow-unsigned-executable-memory") { push_unique_capped(mut ev11, "entitlement:allow-unsigned-executable-memory", 12u64) }
+        if w.contains("allow-dyld-environment-variables") { push_unique_capped(mut ev11, "entitlement:allow-dyld-environment-variables", 12u64) }
+        if w.contains("allow-jit") { push_unique_capped(mut ev11, "entitlement:allow-jit", 12u64) }
+    }
+    capa_push(mut out, "CAPA011", "T1036", "defense-evasion", "Relaxed code-signing or hardened-runtime entitlements", "medium", ev11)
+
+    // CAPA012 — Dynamic API Resolution (T1140)
+    let ev12: Vec<str> = []
+    let has_gp = false
+    let has_ll = false
+    for a in av {
+        if a == "GetProcAddress" || a == "dlsym" || a == "LdrGetProcedureAddress" {
+            has_gp = true
+            push_unique_capped(mut ev12, "import:$a", 12u64)
+        }
+        if a == "LoadLibraryA" || a == "LoadLibraryW" || a == "LoadLibraryExA" || a == "LoadLibraryExW" || a == "dlopen" {
+            has_ll = true
+            push_unique_capped(mut ev12, "import:$a", 12u64)
+        }
+    }
+    if has_gp && has_ll {
+        capa_push(mut out, "CAPA012", "T1140", "defense-evasion", "Dynamic runtime library and API resolution", "medium", ev12)
+    }
+
+    out
+}
+
+pub fn emit_capa_json(info: BinaryInfo, items: [CapaMatch]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-capa/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", info.path, true)
+    push_kv_str(mut out, "format", info.format, true)
+    push_kv_str(mut out, "sha256", info.sha256, true)
+    push_kv_u64(mut out, "count", items.len(), true)
+    push_kv_key(mut out, "capabilities", true)
+    out.push_byte(91u8)
+    for i in 0..items.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let c = items[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "id", c.id, false)
+        push_kv_str(mut out, "technique_id", c.technique_id, true)
+        push_kv_str(mut out, "tactic", c.tactic, true)
+        push_kv_str(mut out, "name", c.name, true)
+        push_kv_str(mut out, "confidence", c.confidence, true)
+        push_kv_key(mut out, "evidence", true)
+        push_str_array(mut out, c.evidence.view_of())
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_capa_text(info: BinaryInfo, items: [CapaMatch]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodray $VERSION capa — ${info.path} (${items.len()} capabilities inferred)\n")
+    for c in items {
+        out.push_str("  [${c.confidence}] ${c.id} ${c.technique_id} (${c.tactic}) — ${c.name}\n")
+        for e in c.evidence {
+            out.push_str("      evidence: $e\n")
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

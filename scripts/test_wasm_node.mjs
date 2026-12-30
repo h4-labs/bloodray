@@ -188,8 +188,13 @@ const demOut = callDemangle("_RNvCs123_4core3foo");
 if (demOut !== "core::foo") throw new Error(`unexpected bray_demangle: ${demOut}`);
 const yaraOut = JSON.parse(callYara(raw, "bloodray.wasm", "rule wasm_hdr { strings: $a = { 00 61 73 6D } condition: $a }"));
 if (yaraOut.rules_matched !== 1) throw new Error(`unexpected bray_scan_yara: ${JSON.stringify(yaraOut)}`);
+const selfCapa = JSON.parse(callBuf("bray_capa", raw, "bloodray.wasm"));
+const forbiddenTactics = new Set(["T1055", "T1059", "T1071", "T1547", "T1555", "T1620"]);
+if (selfCapa.schema !== "bloodray-capa/v1" || (selfCapa.capabilities || []).some((c) => forbiddenTactics.has(c.technique_id))) {
+  throw new Error(`unexpected dangerous capability on 0-import bloodray.wasm: ${JSON.stringify(selfCapa)}`);
+}
 
-console.log("PASS [wasm-node 2]: all 12 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara)");
+console.log("PASS [wasm-node 2]: all 13 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);
@@ -222,6 +227,16 @@ if (cliPath && fs.existsSync(cliPath)) {
     throw new Error(`CLI !== WASM SARIF audit parity mismatch (wasm=${wasmAudit.length}, cli=${cliAudit.length})`);
   }
   console.log(`PASS [wasm-node 5]: CLI === WASM byte-for-byte SARIF parity (${cliAudit.length} bytes)`);
+
+  const wasmCapa = callBuf("bray_capa", cliBytes, cliPath);
+  const cliCapa = execFileSync(cliPath, ["capa", cliPath, "--format", "json"], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  }).trim();
+  if (wasmCapa !== cliCapa) {
+    throw new Error(`CLI !== WASM capa parity mismatch (wasm=${wasmCapa.length}, cli=${cliCapa.length})`);
+  }
+  console.log(`PASS [wasm-node 6]: CLI === WASM byte-for-byte capa parity (${cliCapa.length} bytes)`);
 }
 
 console.log("ALL BLOODRAY WASM32 NODE TESTS PASSED");
