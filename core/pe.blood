@@ -444,6 +444,122 @@ pub fn pe_parse_tls_callbacks(
     count
 }
 
+
+priv fn pe_clean_xml_val(s: str, max_len: u64) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let lim = if s.len() < max_len { s.len() } else { max_len }
+    for i in 0..lim {
+        let ch = s.byte(i)
+        if ch >= 0x20u8 && ch <= 0x7eu8 && ch != 0x3cu8 && ch != 0x3eu8 && ch != 0x22u8 && ch != 0x27u8 {
+            out.push_byte(ch)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn pe_xml_attr(xml: str, start: u64, end: u64, attr: str) -> str {
+    let al = attr.len()
+    if al == 0u64 || end <= start || end - start < al + 3u64 { return "" }
+    let i = start
+    while i + al + 2u64 <= end {
+        let matched = for k in 0..al {
+            if xml.byte(i + k) != attr.byte(k) { break false }
+        } else { true }
+        let prev_ok = i == start || xml.byte(i - 1u64) == 0x20u8 || xml.byte(i - 1u64) == 0x09u8 || xml.byte(i - 1u64) == 0x0au8 || xml.byte(i - 1u64) == 0x0du8
+        if matched && prev_ok {
+            let p = i + al
+            while p < end && (xml.byte(p) == 0x20u8 || xml.byte(p) == 0x09u8) { p += 1u64 }
+            if p < end && xml.byte(p) == 0x3du8 {
+                p += 1u64
+                while p < end && (xml.byte(p) == 0x20u8 || xml.byte(p) == 0x09u8) { p += 1u64 }
+                if p < end && (xml.byte(p) == 0x22u8 || xml.byte(p) == 0x27u8) {
+                    let q = xml.byte(p)
+                    let vs = p + 1u64
+                    let ve = vs
+                    while ve < end && xml.byte(ve) != q && ve - vs < 96u64 { ve += 1u64 }
+                    if ve > vs && ve < end && xml.byte(ve) == q {
+                        return pe_clean_xml_val(xml[vs..ve].clone(), 96u64)
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn pe_find_xml_tag(xml: str, needle: str) -> Option<(u64, u64)> {
+    let nl = needle.len()
+    if nl == 0u64 || xml.len() < nl + 2u64 { return .None }
+    let i: u64 = 0u64
+    while i + nl < xml.len() {
+        let matched = for k in 0..nl {
+            if xml.byte(i + k) != needle.byte(k) { break false }
+        } else { true }
+        let prev_ok = i > 0u64 && (xml.byte(i - 1u64) == 0x3cu8 || xml.byte(i - 1u64) == 0x3au8) // '<' or ':'
+        let next_b = xml.byte(i + nl)
+        let next_ok = next_b == 0x20u8 || next_b == 0x09u8 || next_b == 0x0au8 || next_b == 0x0du8 || next_b == 0x2fu8 || next_b == 0x3eu8
+        if matched && prev_ok && next_ok {
+            let te = i + nl
+            while te < xml.len() && xml.byte(te) != 0x3eu8 && te - i < 512u64 { te += 1u64 }
+            if te < xml.len() { return .Some((i + nl, te)) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn pe_parse_manifest(b: [u8], rsrc_rva: u64, rsrc_sz: u64, hdr_sz: u64, mut info: BinaryInfo) -> u64 {
+    if rsrc_rva == 0u64 || rsrc_sz < 16u64 { return 0u64 }
+    let rsrc_off = pe_rva_to_offset(info.sections.view_of(), rsrc_rva, hdr_sz) ?? { return 0u64 }
+    let d1 = pe_res_find_child(b, rsrc_off, 0u64, 24u32, false) ?? { return 0u64 } // RT_MANIFEST = 24
+    if !d1.1 { return 0u64 }
+    let d2 = pe_res_find_child(b, rsrc_off, d1.0.to_u64(), 0u32, true) ?? { return 0u64 }
+    if !d2.1 { return 0u64 }
+    let d3 = pe_res_find_child(b, rsrc_off, d2.0.to_u64(), 0u32, true) ?? { return 0u64 }
+    if d3.1 { return 0u64 }
+    let data_ent = rsrc_off + d3.0.to_u64()
+    if !range_ok(b.len(), data_ent, 16u64) { return 0u64 }
+    let blob_rva = (rd_u32_le(b, data_ent) ?? 0u32).to_u64()
+    let blob_sz_raw = (rd_u32_le(b, data_ent + 4u64) ?? 0u32).to_u64()
+    if blob_rva == 0u64 || blob_sz_raw < 16u64 { return 0u64 }
+    let blob_sz = if blob_sz_raw > 65536u64 { 65536u64 } else { blob_sz_raw }
+    let blob_off = pe_rva_to_offset(info.sections.view_of(), blob_rva, hdr_sz) ?? { return 0u64 }
+    let max_end = if blob_off + blob_sz <= b.len() { blob_off + blob_sz } else { b.len() }
+    if max_end <= blob_off + 16u64 { return 0u64 }
+    let xml = std.text.from_utf8_lossy(b[blob_off..max_end])
+    let found: u64 = 0u64
+    if pe_find_xml_tag(xml, "requestedExecutionLevel") is .Some((s, e)) {
+        let lvl = pe_xml_attr(xml, s, e, "level")
+        let uia = pe_xml_attr(xml, s, e, "uiAccess")
+        let uia_txt = if uia.len() > 0u64 { uia } else { "false" }
+        if lvl.len() > 0u64 {
+            let elevated = lvl == "requireAdministrator" || lvl == "highestAvailable" || uia_txt == "true"
+            if elevated {
+                if info.warnings.len() < 128u64 {
+                    info.warnings.push("PE manifest requests elevation: level=$lvl uiAccess=$uia_txt")
+                }
+            } else {
+                info.mitigations.notes.push("PE manifest: level=$lvl uiAccess=$uia_txt")
+            }
+            found += 1u64
+        }
+    }
+    if pe_find_xml_tag(xml, "assemblyIdentity") is .Some((s, e)) {
+        let name = pe_xml_attr(xml, s, e, "name")
+        let ver = pe_xml_attr(xml, s, e, "version")
+        if name.len() > 0u64 {
+            if ver.len() > 0u64 {
+                info.mitigations.notes.push("PE manifest identity: $name ($ver)")
+            } else {
+                info.mitigations.notes.push("PE manifest identity: $name")
+            }
+            found += 1u64
+        }
+    }
+    found
+}
+
 pub fn pe_parse_version_info(b: [u8], rsrc_rva: u64, rsrc_sz: u64, hdr_sz: u64, mut info: BinaryInfo) -> u64 {
     if rsrc_rva == 0u64 || rsrc_sz < 16u64 { return 0u64 }
     let rsrc_off = pe_rva_to_offset(info.sections.view_of(), rsrc_rva, hdr_sz) ?? { return 0u64 }
@@ -890,6 +1006,7 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
 
     let rsrc_dd = pe_data_dir(b, dd_base, num_rvas, 2u64)
     let _ = pe_parse_version_info(b, rsrc_dd.0, rsrc_dd.1, size_of_headers, mut info)
+    let _ = pe_parse_manifest(b, rsrc_dd.0, rsrc_dd.1, size_of_headers, mut info)
     let lc_dd = pe_data_dir(b, dd_base, num_rvas, 10u64)
     let lc_flags = pe_parse_load_config(b, lc_dd.0, lc_dd.1, size_of_headers, is64, mut info)
 

@@ -2598,3 +2598,56 @@ test "property: pe tls callback parser survives arbitrary bytes" (seed: u64, mut
     assert info.symbols.len() <= 64u64
     assert info.warnings.len() <= 8u64
 }
+
+priv fn build_rsrc_blob_pe(type_id: u32, payload: [u8]) -> std.bytes.Bytes {
+    let img: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..0x180u64 { img.push_byte(0u8) }
+    // Level 1 dir at rel 0 (off 0x100): 1 id entry -> type_id -> dir rel 0x18
+    img.put_u16_le(0x10eu64, 1u16)
+    img.put_u32_le(0x110u64, type_id); img.put_u32_le(0x114u64, 0x80000018u32)
+    // Level 2 dir at rel 0x18 (off 0x118): 1 id entry -> id 1 -> dir rel 0x30
+    img.put_u16_le(0x126u64, 1u16)
+    img.put_u32_le(0x128u64, 1u32); img.put_u32_le(0x12cu64, 0x80000030u32)
+    // Level 3 dir at rel 0x30 (off 0x130): 1 id entry -> lang 1033 -> data entry rel 0x48
+    img.put_u16_le(0x13eu64, 1u16)
+    img.put_u32_le(0x140u64, 1033u32); img.put_u32_le(0x144u64, 0x48u32)
+    // Data entry at rel 0x48 (off 0x148): RVA 0x3080, Size = payload.len()
+    img.put_u32_le(0x148u64, 0x3080u32); img.put_u32_le(0x14cu64, payload.len().to_u32())
+    for i in 0..payload.len() {
+        img.push_byte(payload[i])
+    }
+    img
+}
+
+test "pe rt_manifest extracts namespaced UAC elevation and assemblyIdentity" {
+    let xml = "<assembly><assemblyIdentity name=\"Corp.Updater\" version=\"2.4.1.0\"/><ms_asmv3:requestedExecutionLevel level=\"requireAdministrator\" uiAccess=\"false\"/></assembly>"
+    let img = build_rsrc_blob_pe(24u32, std.bytes.of_str(xml))
+    let info = empty_binary_info("uac.exe", img.len(), "0", "pe32+", "")
+    info.sections.push(Section { name: ".rsrc", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x3000u64, offset: 0x100u64, size: img.len() - 0x100u64, entsize: img.len() - 0x100u64, entropy_milli: 0u64 })
+    let n = pe_parse_manifest(img.view_of(), 0x3000u64, img.len() - 0x100u64, 0x100u64, mut info)
+    assert n == 2u64
+    assert info.warnings.len() == 1u64
+    assert info.warnings[0] == "PE manifest requests elevation: level=requireAdministrator uiAccess=false"
+    assert info.mitigations.notes.len() == 1u64
+    assert info.mitigations.notes[0] == "PE manifest identity: Corp.Updater (2.4.1.0)"
+}
+
+test "pe rt_manifest records asInvoker in notes without warning" {
+    let xml = "<assembly><requestedExecutionLevel level='asInvoker' uiAccess='false'/></assembly>"
+    let img = build_rsrc_blob_pe(24u32, std.bytes.of_str(xml))
+    let info = empty_binary_info("invoker.exe", img.len(), "0", "pe32+", "")
+    info.sections.push(Section { name: ".rsrc", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x3000u64, offset: 0x100u64, size: img.len() - 0x100u64, entsize: img.len() - 0x100u64, entropy_milli: 0u64 })
+    let n = pe_parse_manifest(img.view_of(), 0x3000u64, img.len() - 0x100u64, 0x100u64, mut info)
+    assert n == 1u64
+    assert info.warnings.len() == 0u64
+    assert info.mitigations.notes[0] == "PE manifest: level=asInvoker uiAccess=false"
+}
+
+test "property: pe rt_manifest parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(224u64)
+    let info = empty_binary_info("fuzz_man.exe", raw.len(), "seed", "pe32+", "")
+    info.sections.push(Section { name: ".rsrc", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x3000u64, offset: 0u64, size: raw.len(), entsize: raw.len(), entropy_milli: 0u64 })
+    let off = if raw.len() > 0u64 { seed % raw.len() } else { 0u64 }
+    let _ = pe_parse_manifest(raw.view_of(), 0x3000u64, raw.len() - off, 0u64, mut info)
+    assert info.warnings.len() <= 2u64
+}
