@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+- Added `core/demangle.blood`: iterative, bounds-checked Itanium C++ (`_Z...`) and Rust legacy (`_ZN...h<hash>E`) symbol demangler with Mach-O leading-underscore handling.
+- Added `core/yara.blood`: bounded YARA-subset hex + wildcard (`??`) pattern scanner (`scan <file> --pattern "..."`) with zero regex backtracking.
+- Updated `README.md` with measured local benchmark table, live Browser Studio link, MCP server setup, and GitHub Action usage.
+
 ## 0.8.0
 - Added `cli/mcp_server.blood`: read-only stdio JSON-RPC 2.0 MCP (`2026-07-28`) server exposing 10 tools (`bray_inspect`, `bray_disasm`, `bray_cfg`, `bray_xrefs`, `bray_callgraph`, `bray_ir`, `bray_strings`, `bray_sigs`, `bray_audit`, `bray_diff`) inside `[.Fs, .Stdio, .Env]`.
 - Added composite GitHub Action (`action.yml`) with SHA-256 checksum verification for automated SARIF 2.1.0 audits and optional baseline BinDiff gates.
