@@ -673,6 +673,111 @@ pub fn emulate_x86_64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_init
             st.regs[0] = emu_sign_extend(st.regs[0] & 0xffffffffu64, 4u64)
             pc += 1u64; continue
         }
+        if mn == "cwd" {
+            let s: u64 = if (st.regs[0] & 0x8000u64) != 0u64 { 0xffffu64 } else { 0u64 }
+            st.regs[2] = (st.regs[2] & 0xffffffffffff0000u64) | s
+            pc += 1u64; continue
+        }
+        if mn == "cdq" {
+            st.regs[2] = if (st.regs[0] & 0x80000000u64) != 0u64 { 0xffffffffu64 } else { 0u64 }
+            pc += 1u64; continue
+        }
+        if mn == "cqo" {
+            st.regs[2] = if (st.regs[0] & 0x8000000000000000u64) != 0u64 { 0xffffffffffffffffu64 } else { 0u64 }
+            pc += 1u64; continue
+        }
+        if mn == "div" || mn == "idiv" {
+            let sv = emu_eval_src(d_op, st, rip_next)
+            if !sv.0 { pc += 1u64; continue }
+            let w = sv.2
+            let d = sv.1 & emu_mask(w)
+            if d == 0u64 { stop_reason = "trap"; break }
+            if mn == "div" {
+                if w == 1u64 {
+                    let num = st.regs[0] & 0xffffu64
+                    let q = num / d
+                    let r = num % d
+                    if q > 0xffu64 { stop_reason = "trap"; break }
+                    st.regs[0] = (st.regs[0] & 0xffffffffffff0000u64) | ((r & 0xffu64) << 8u64) | (q & 0xffu64)
+                } else if w == 2u64 {
+                    let num = ((st.regs[2] & 0xffffu64) << 16u64) | (st.regs[0] & 0xffffu64)
+                    let q = num / d
+                    let r = num % d
+                    if q > 0xffffu64 { stop_reason = "trap"; break }
+                    st.regs[0] = (st.regs[0] & 0xffffffffffff0000u64) | (q & 0xffffu64)
+                    st.regs[2] = (st.regs[2] & 0xffffffffffff0000u64) | (r & 0xffffu64)
+                } else if w == 4u64 {
+                    let num = ((st.regs[2] & 0xffffffffu64) << 32u64) | (st.regs[0] & 0xffffffffu64)
+                    let q = num / d
+                    let r = num % d
+                    if q > 0xffffffffu64 { stop_reason = "trap"; break }
+                    st.regs[0] = q
+                    st.regs[2] = r
+                } else if w == 8u64 {
+                    if st.regs[2] != 0u64 { stop_reason = "unsupported_div128"; break }
+                    let num = st.regs[0]
+                    st.regs[0] = num / d
+                    st.regs[2] = num % d
+                }
+            } else {
+                if w == 4u64 {
+                    let num_i = (((st.regs[2] & 0xffffffffu64) << 32u64) | (st.regs[0] & 0xffffffffu64)).to_i64()
+                    let den_i = emu_sign_extend(d, 4u64).to_i64()
+                    if num_i.to_u64() == 0x8000000000000000u64 && den_i == -1i64 { stop_reason = "trap"; break }
+                    let q_i = num_i / den_i
+                    let r_i = num_i % den_i
+                    if q_i < -2147483648i64 || q_i > 2147483647i64 { stop_reason = "trap"; break }
+                    st.regs[0] = q_i.to_u64() & 0xffffffffu64
+                    st.regs[2] = r_i.to_u64() & 0xffffffffu64
+                } else if w == 8u64 {
+                    let hi_ok = (st.regs[2] == 0u64 && (st.regs[0] & 0x8000000000000000u64) == 0u64)
+                        || (st.regs[2] == 0xffffffffffffffffu64 && (st.regs[0] & 0x8000000000000000u64) != 0u64)
+                    if !hi_ok { stop_reason = "unsupported_div128"; break }
+                    let num_i = st.regs[0].to_i64()
+                    let den_i = d.to_i64()
+                    if num_i.to_u64() == 0x8000000000000000u64 && den_i == -1i64 { stop_reason = "trap"; break }
+                    st.regs[0] = (num_i / den_i).to_u64()
+                    st.regs[2] = (num_i % den_i).to_u64()
+                }
+            }
+            pc += 1u64; continue
+        }
+        if mn == "imul" {
+            let tri = emu_split_ops3(ins.operands)
+            if tri.2.len() > 0u64 {
+                let dr = emu_read_dst(tri.0, st, rip_next)
+                let s1 = emu_eval_src(tri.1, st, rip_next)
+                let s2 = emu_eval_src(tri.2, st, rip_next)
+                if dr.0 && s1.0 && s2.0 {
+                    let prod = std.u64.wrapping_mul(s1.1, s2.1) & emu_mask(dr.2)
+                    emu_write_dst(mut st, tri.0, dr.3, prod)
+                }
+            } else if s_op.len() > 0u64 {
+                let dr = emu_read_dst(d_op, st, rip_next)
+                let sv = emu_eval_src(s_op, st, rip_next)
+                if dr.0 && sv.0 {
+                    let prod = std.u64.wrapping_mul(dr.1, sv.1) & emu_mask(dr.2)
+                    emu_write_dst(mut st, d_op, dr.3, prod)
+                }
+            } else {
+                let sv = emu_eval_src(d_op, st, rip_next)
+                if sv.0 && sv.2 == 4u64 {
+                    let p = (emu_sign_extend(st.regs[0], 4u64).to_i64() * emu_sign_extend(sv.1, 4u64).to_i64()).to_u64()
+                    st.regs[0] = p & 0xffffffffu64
+                    st.regs[2] = (p >> 32u64) & 0xffffffffu64
+                }
+            }
+            pc += 1u64; continue
+        }
+        if mn == "mul" {
+            let sv = emu_eval_src(d_op, st, rip_next)
+            if sv.0 && sv.2 == 4u64 {
+                let p = (st.regs[0] & 0xffffffffu64) * (sv.1 & 0xffffffffu64)
+                st.regs[0] = p & 0xffffffffu64
+                st.regs[2] = (p >> 32u64) & 0xffffffffu64
+            }
+            pc += 1u64; continue
+        }
         if mn == "bswap" {
             let dr = emu_reg_spec(d_op)
             if dr.0 && (dr.2 == 4u64 || dr.2 == 8u64) {

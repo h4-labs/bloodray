@@ -37,7 +37,38 @@ int entry_xor(void) {
     decode_msg(msg, 12, 0x5a);
     return msg[0];
 }
+
+__attribute__((noinline))
+uint64_t mix_kernel(volatile int8_t *pb, volatile int16_t *ph, volatile int32_t *pw,
+                    volatile uint32_t *px, volatile uint32_t *pd) {
+    int64_t s = (int64_t)(*pb) + (int64_t)(*ph) + (int64_t)(*pw);
+    uint32_t m = (((*px) & 0x7fu) | 0x55555500u) ^ 0x0f0f0f0fu;
+    uint32_t d = *pd;
+    uint32_t q = d ? (m / d) : 0u;
+    uint32_t sw = ((q & 0x000000ffu) << 24) | ((q & 0x0000ff00u) << 8)
+                | ((q & 0x00ff0000u) >> 8)  | ((q & 0xff000000u) >> 24);
+    int64_t out = (s < 0) ? (s + (int64_t)sw) : ((int64_t)sw + 7);
+    return (uint64_t)out & 0xffffffffu;
+}
+int entry_mix(void) {
+    volatile int8_t b = -5;
+    volatile int16_t h = -300;
+    volatile int32_t w = -1000;
+    volatile uint32_t x = 0x1abu;
+    volatile uint32_t d = 17u;
+    return (int)mix_kernel(&b, &h, &w, &x, &d);
+}
 """
+
+
+def expected_mix():
+    s = -5 + (-300) + (-1000)
+    m = ((0x1ab & 0x7f) | 0x55555500) ^ 0x0f0f0f0f
+    q = m // 17
+    sw = (((q & 0x000000ff) << 24) | ((q & 0x0000ff00) << 8)
+          | ((q & 0x00ff0000) >> 8) | ((q & 0xff000000) >> 24))
+    out = (s + sw) if s < 0 else (sw + 7)
+    return out & 0xffffffff
 
 
 def find_tool(names):
@@ -64,6 +95,7 @@ def main():
         ("aarch64", ["--target=aarch64-linux-gnu", "-O2"], "x0", "bloodray-ok!"),
         ("riscv64", ["--target=riscv64-unknown-elf", "-march=rv64imc", "-mabi=lp64", "-O2"], "a0", "bloodray-ok!"),
     ]
+    exp_mix_hex = f"0x{expected_mix():x}"
 
     with tempfile.TemporaryDirectory(prefix="bray_emu_oracle_") as td:
         src = os.path.join(td, "xor.c")
@@ -99,7 +131,19 @@ def main():
             if expected_str is not None:
                 if not any(expected_str in v or expected_str[::-1] in v for v in recs):
                     raise AssertionError(f"[{arch}] expected string {expected_str!r} in {recs}")
-            print(f"PASS [emu-oracle {arch}]: steps={data['steps']} {ret_reg}={rv} recovered={recs}")
+            print(f"PASS [emu-oracle {arch} entry_xor]: steps={data['steps']} {ret_reg}={rv} recovered={recs}")
+
+            r2 = subprocess.run(
+                [bray, "emulate", elf, "--func", "entry_mix", "--count", "1024", "--format", "json"],
+                capture_output=True, text=True, check=True,
+            )
+            d2 = json.loads(r2.stdout)
+            if d2.get("stop_reason") != "ret":
+                raise AssertionError(f"[{arch} entry_mix] expected ret, got {d2}")
+            rv2 = d2.get("registers", {}).get(ret_reg)
+            if not rv2 or (int(rv2, 16) & 0xffffffff) != expected_mix():
+                raise AssertionError(f"[{arch} entry_mix] expected low32({ret_reg})={exp_mix_hex}, got {rv2} (trace={d2.get('trace')})")
+            print(f"PASS [emu-oracle {arch} entry_mix]: steps={d2['steps']} {ret_reg}={rv2}")
 
 
 if __name__ == "__main__":
