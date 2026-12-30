@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+- Replaced initial web shell with full offline interactive Browser Studio (`web/index.html`, zero external CDNs, zero uploads, safe DOM construction with zero `innerHTML`).
+- Added 1-click built-in sample binaries (`demo-pie.elf64`, `demo-weak.elf64`, `demo-add.wasm`, and self-scan `bloodray.wasm`), plus drag-and-drop Binary A / Compare Binary B.
+- Added 9 interactive views with keyboard shortcuts (`1`–`9`, `/` search): Overview (scorecard + hoverable Canvas entropy heatmap), Disasm (clickable jump/call targets), interactive pan/zoom SVG CFG (dominators + highlighted natural loops), lifted Micro-IR Pseudocode, interactive SVG Call Graph (Tarjan SCC recursion), Xrefs, Strings & Signatures filter, paged Hex Dump, and SARIF 2.1.0 Audit (1-click download) + Side-by-Side BinDiff.
+- Fixed `find_default_code_range` on sectionless ELFs to start disassembly at `e_entry` when mapped inside an executable `PT_LOAD` segment.
+
 ## 0.6.0
 - Added `core/diff.blood`: structural BinDiff engine computing SHA-256 identity, size/entropy deltas, section table diffs, added/removed imports/exports/functions, mitigation posture changes, and mnemonic 3-gram Jaccard similarity (`0..1000` permille) using HashDoS-safe `std.SecureMap`.
 - Added `diff <file_a> <file_b>` CLI subcommand and upgraded WASM `bray_diff` to full structural BinDiff JSON (`bloodray-diff/v1`).
