@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "3.0.0"
+pub const VERSION: str = "3.1.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -735,11 +735,31 @@ pub fn bray_audit_placeholder(b: [u8], path: str) -> str {
     bray_audit_sarif(b, path)
 }
 
+priv fn find_rodata_window(b: [u8], info: BinaryInfo) -> (u64, u64, u64) {
+    let want = if info.format.starts_with("pe") {
+        ".rdata"
+    } else if info.format.starts_with("macho") {
+        "__TEXT.__const"
+    } else {
+        ".rodata"
+    }
+    for sec in info.sections {
+        if sec.name == want && sec.sec_type != "SHT_NOBITS" && sec.size > 0u64 && sec.offset < b.len() {
+            let avail = b.len() - sec.offset
+            let cap = if sec.size < avail { sec.size } else { avail }
+            let sz = if cap < EMU_RO_CAP { cap } else { EMU_RO_CAP }
+            let va = if info.format.starts_with("pe") { std.u64.wrapping_add(info.image_base, sec.vaddr) } else { sec.vaddr }
+            return (va, sec.offset, sz)
+        }
+    }
+    (0u64, 0u64, 0u64)
+}
+
 pub fn bray_emulate_sec(b: [u8], path: str, target_section: str, max_steps: u64, as_json: bool) -> str {
     let lim_steps = if max_steps == 0u64 { 2048u64 } else if max_steps > EMU_MAX_STEPS { EMU_MAX_STEPS } else { max_steps }
     if target_section == "raw" {
         let insns = disasm_x86_64(b, 0u64, 0u64, b.len(), 1024u64)
-        let rep = emulate_x86_64(EmuConfig { path: path.clone(), arch: "x86_64", name: "raw", rw_base: 0u64, max_steps: lim_steps }, b, insns.view_of(), b)
+        let rep = emulate_x86_64(EmuConfig { path: path.clone(), arch: "x86_64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: lim_steps }, b, insns.view_of(), b)
         return if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
     }
     let info = inspect_bytes(b, path)
@@ -750,11 +770,13 @@ pub fn bray_emulate_sec(b: [u8], path: str, target_section: str, max_steps: u64,
     }
     let res = decode_code_insns(b, path, target_section, 1024u64)
     let rw_base = if res.1.len() > 0u64 { res.1[0].addr } else { 0u64 }
-    let rw_off = elf_vaddr_to_offset(res.0, rw_base) ?? 0u64
+    let rw_off = sym_vaddr_to_file_off(res.0, rw_base, b.len()) ?? 0u64
     let rw_avail = if rw_off < b.len() { b.len() - rw_off } else { 0u64 }
     let rw_sz = if rw_avail < EMU_RW_CAP { rw_avail } else { EMU_RW_CAP }
     let rw_slice = if rw_sz > 0u64 && range_ok(b.len(), rw_off, rw_sz) { b[rw_off..rw_off + rw_sz] } else { b[0..0] }
-    let rep = emulate_x86_64(EmuConfig { path: path.clone(), arch: "x86_64", name: res.2, rw_base: rw_base, max_steps: lim_steps }, rw_slice, res.1.view_of(), b)
+    let ro = find_rodata_window(b, res.0)
+    let ro_slice = if ro.2 > 0u64 && range_ok(b.len(), ro.1, ro.2) { b[ro.1..ro.1 + ro.2] } else { b[0..0] }
+    let rep = emulate_x86_64_ex(EmuConfig { path: path.clone(), arch: "x86_64", name: res.2, rw_base: rw_base, entry_va: 0u64, max_steps: lim_steps }, rw_slice, ro.0, ro_slice, res.1.view_of(), b)
     if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
 }
 
@@ -768,10 +790,26 @@ pub fn bray_emulate_func(b: [u8], path: str, func_q: str, max_steps: u64, as_jso
     }
     match resolve_symbol_range_bytes(b, info, func_q) {
         .Some(r) => {
+            let ro = find_rodata_window(b, info)
+            let ro_slice = if ro.2 > 0u64 && range_ok(b.len(), ro.1, ro.2) { b[ro.1..ro.1 + ro.2] } else { b[0..0] }
+            // Load the enclosing code section so intra-section `call` targets execute inside the sandbox.
+            let sec_res = decode_code_insns(b, path, "", 4096u64)
+            let has_entry = for ins in sec_res.1 {
+                if ins.addr == r.0 { break true }
+            } else { false }
+            if has_entry && sec_res.1.len() > 0u64 {
+                let rw_base = sec_res.1[0].addr
+                let rw_off = sym_vaddr_to_file_off(sec_res.0, rw_base, b.len()) ?? 0u64
+                let rw_avail = if rw_off < b.len() { b.len() - rw_off } else { 0u64 }
+                let rw_sz = if rw_avail < EMU_RW_CAP { rw_avail } else { EMU_RW_CAP }
+                let rw_slice = if rw_sz > 0u64 && range_ok(b.len(), rw_off, rw_sz) { b[rw_off..rw_off + rw_sz] } else { b[0..0] }
+                let rep = emulate_x86_64_ex(EmuConfig { path: path.clone(), arch: "x86_64", name: r.3, rw_base: rw_base, entry_va: r.0, max_steps: lim_steps }, rw_slice, ro.0, ro_slice, sec_res.1.view_of(), b)
+                return if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
+            }
             let insns = disasm_x86_64(b, r.0, r.1, r.2, 1024u64)
             let rw_sz = if r.2 < EMU_RW_CAP { r.2 } else { EMU_RW_CAP }
             let rw_slice = if rw_sz > 0u64 && range_ok(b.len(), r.1, rw_sz) { b[r.1..r.1 + rw_sz] } else { b[0..0] }
-            let rep = emulate_x86_64(EmuConfig { path: path.clone(), arch: "x86_64", name: r.3, rw_base: r.0, max_steps: lim_steps }, rw_slice, insns.view_of(), b)
+            let rep = emulate_x86_64_ex(EmuConfig { path: path.clone(), arch: "x86_64", name: r.3, rw_base: r.0, entry_va: r.0, max_steps: lim_steps }, rw_slice, ro.0, ro_slice, insns.view_of(), b)
             if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
         }
         .None => {

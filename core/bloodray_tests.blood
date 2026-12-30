@@ -1382,9 +1382,40 @@ test "sandbox emulator recovers stack strings and XOR-decrypted payloads" {
     assert r2.contains("\"source\":\"decoded\"") && r2.contains("https://bloodray.local/")
 }
 
+test "sandbox emulator executes SSE2 pxor/pshufd and .rodata loads" {
+    // movd xmm1, r8d; pshufd xmm1, xmm1, 0x00; movdqu xmm0, [rip+0]; pxor xmm0, xmm1; movdqu [rsp], xmm0; ret
+    let ro: Vec<u8> = []
+    let msg = "bloodray-sse2-ok"
+    for i in 0..msg.len() { ro.push(msg.byte(i) ^ 0x37u8) }
+    // Test vector: mov r8d, 0x37373737; movd xmm1, r8d; pshufd xmm1, xmm1, 0; movdqu xmm0, [rip+0x0f]; pxor xmm0, xmm1; movdqu [rsp], xmm0; ret
+    let code: Vec<u8> = [
+        0x41u8, 0xb8u8, 0x37u8, 0x37u8, 0x37u8, 0x37u8,         // 0x00: mov r8d, 0x37373737
+        0x66u8, 0x41u8, 0x0fu8, 0x6eu8, 0xc8u8,                 // 0x06: movd xmm1, r8d
+        0x66u8, 0x0fu8, 0x70u8, 0xc9u8, 0x00u8,                 // 0x0b: pshufd xmm1, xmm1, 0x0
+        0xf3u8, 0x0fu8, 0x6fu8, 0x05u8, 0x0cu8, 0x00u8, 0x00u8, 0x00u8, // 0x10: movdqu xmm0, [rip+0x0c] -> 0x24? (wait: 0x18+0x0c=0x24)
+        0x66u8, 0x0fu8, 0xefu8, 0xc1u8,                         // 0x18: pxor xmm0, xmm1
+        0xf3u8, 0x0fu8, 0x7fu8, 0x04u8, 0x24u8,                 // 0x1c: movdqu [rsp], xmm0
+        0xc3u8,                                                 // 0x21: ret
+    ]
+    // Fix disp: 0x24 - 0x18 = 0x0c, pad 2 bytes at 0x22..0x24 -> rodata starts at 0x4000
+    let insns = disasm_x86_64(code.view_of(), 0x1000u64, 0u64, code.len(), 32u64)
+    // Patch code[20] so rip_next(0x1018) + disp == 0x4000 (disp = 0x2fe8 = e8 2f 00 00)
+    code[20] = 0xe8u8; code[21] = 0x2fu8; code[22] = 0x00u8; code[23] = 0x00u8
+    let insns2 = disasm_x86_64(code.view_of(), 0x1000u64, 0u64, code.len(), 32u64)
+    let rep = emulate_x86_64_ex(
+        EmuConfig { path: "sse2.bin", arch: "x86_64", name: "raw", rw_base: 0x1000u64, entry_va: 0x1000u64, max_steps: 64u64 },
+        code.view_of(), 0x4000u64, ro.view_of(), insns2.view_of(), code.view_of()
+    )
+    let hit = false
+    for s in rep.recovered {
+        if s.source == "stack" && s.value == "bloodray-sse2-ok" { hit = true }
+    }
+    assert hit && insns.len() >= 6u64
+}
+
 test "property: x86_64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
     let raw = random.bytes(96u64)
     let insns = disasm_x86_64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)
-    let rep = emulate_x86_64(EmuConfig { path: "fuzz.bin", arch: "x86_64", name: "raw", rw_base: 0u64, max_steps: 64u64 }, raw.view_of(), insns.view_of(), raw.view_of())
+    let rep = emulate_x86_64(EmuConfig { path: "fuzz.bin", arch: "x86_64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: 64u64 }, raw.view_of(), insns.view_of(), raw.view_of())
     assert rep.steps <= 64u64
 }
