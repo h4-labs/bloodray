@@ -134,3 +134,12 @@ pub fn bray_wasm_emulate(input: [u8], filename: [u8], section: [u8], max_steps: 
     let lim = if max_steps == 0u32 { 2048u64 } else { max_steps.to_u64() }
     write_result(bray_emulate_sec(input, fname, sec, lim, true), mut out_buf)
 }
+
+@export("bray_emulate_arch")
+pub fn bray_wasm_emulate_arch(input: [u8], filename: [u8], section: [u8], arch: [u8], max_steps: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let sec = std.text.from_utf8_lossy(section)
+    let ar = std.text.from_utf8_lossy(arch)
+    let lim = if max_steps == 0u32 { 2048u64 } else { max_steps.to_u64() }
+    write_result(bray_emulate_sec_arch(input, fname, sec, lim, true, ar), mut out_buf)
+}

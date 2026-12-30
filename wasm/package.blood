@@ -1,10 +1,10 @@
 Package {
     name: "bloodray_wasm"
-    version: "3.5.0"
+    version: "3.6.0"
     deps: [
         Dep { name: "bloodray_core", source: .Path { path: "../core" }, caps: [] }
     ]
-    ffi: Ffi { symbols: ["bray_inspect", "bray_disasm", "bray_audit", "bray_diff", "bray_strings", "bray_sigs", "bray_cfg", "bray_xrefs", "bray_callgraph", "bray_ir", "bray_demangle", "bray_scan_yara", "bray_capa", "bray_decompile", "bray_func_disasm", "bray_func_decompile", "bray_emulate"] }
+    ffi: Ffi { symbols: ["bray_inspect", "bray_disasm", "bray_audit", "bray_diff", "bray_strings", "bray_sigs", "bray_cfg", "bray_xrefs", "bray_callgraph", "bray_ir", "bray_demangle", "bray_scan_yara", "bray_capa", "bray_decompile", "bray_func_disasm", "bray_func_decompile", "bray_emulate", "bray_emulate_arch"] }
     caps: []
     test_caps: []
 }

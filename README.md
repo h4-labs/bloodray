@@ -12,7 +12,7 @@ flowchart LR
     C --> D["x86-64 (+AVX2/BMI2) / AArch64 / RV64IM+C / WASM"]
     C --> A["CFG / dominators / loops / xrefs / SCC / Micro-IR / BinDiff / SARIF 2.1.0"]
     A --> CLI["CLI + 14-tool MCP 2026-07-28 ([.Fs, .Stdio, .Env])"]
-    A --> W["bloodray.wasm (caps: [], 17 exports, 0 imports)"]
+    A --> W["bloodray.wasm (caps: [], 18 exports, 0 imports)"]
     W --> Web["Offline Interactive Browser Studio"]
 ```
 
@@ -24,7 +24,7 @@ flowchart LR
 | **Architectures** | `x86-64` (incl. VEX2/VEX3 AVX/AVX2/BMI1/BMI2), `AArch64` (BTI/PAC, AdvSIMD/FP), `RISC-V RV64IM+C` (16-bit compressed), `WASM` bytecode |
 | **Analysis** | Recursive/multi-root CFG, Cooper-Harvey-Kennedy dominators, natural loops, McCabe CC, RIP-rel xrefs + string previews, ELF PLT/GOT symbol resolution (`<sym>@plt` / `<sym>@GOT`), Tarjan SCC call graph, typed Micro-IR + **structured `while`/`do-while`/`if`/`if-else` decompiler**, structural BinDiff (imports/sections/mitigations/3-gram Jaccard), stripped Go `pclntab` symbol recovery (Go 1.2–1.20+), stripped DWARF `.eh_frame` CIE/FDE function boundary recovery (`341/341` matched `readelf` on `/usr/bin/ls`) |
 | **Security** | 18-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY018`), MITRE ATT&CK behavioral capability inference (`capa`: `CAPA001`–`CAPA016`), **zero-authority dual-ISA sandboxed micro-emulator** (`x86-64` SSE2 + `AArch64` stack-string & XOR/ADD/ROL deobfuscation), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, multi-rule YARA-subset engine (hex wildcards, `wide`/`nocase`, boolean conditions), Itanium C++ / Rust legacy (`_ZN`) & v0 (`_R`) demangling |
-| **Delivery** | Native CLI, 14-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 17-export 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte), offline GitHub Pages Studio with clickable function/xref jump & live XOR deobfuscator |
+| **Delivery** | Native CLI, 14-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 18-export 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte), offline GitHub Pages Studio with clickable function/xref jump & live dual-ISA x86-64/ARM64 XOR deobfuscator |
 
 ## Measured Local Performance (Linux x86-64, 1.13 MB self-ELF / 825 KB WASM)
 
@@ -54,7 +54,7 @@ Every pull request runs:
 - `scripts/oracle_x86_64.py` (differential check vs GNU `objdump -d -M intel` on both default and `-mavx2 -mfma -mbmi -mbmi2` GCC builds)
 - `scripts/oracle_cross_arch.py` (`clang-21` AArch64 + RISC-V RV64GC decode coverage + GNU cross-`objdump` boundary check in CI)
 - `scripts/test_mcp_stdio.py` (MCP `2026-07-28` 14-tool stdio check incl. `bray_emulate`)
-- Reproducible dual-build `bloodray.wasm` SHA-256 + `scripts/test_wasm_node.mjs` (`0` host imports, all 17 exports incl. live XOR shellcode emulation, `CLI === WASM` parity)
+- Reproducible dual-build `bloodray.wasm` SHA-256 + `scripts/test_wasm_node.mjs` (`0` host imports, all 18 exports incl. live x86-64 & AArch64 XOR emulation, `CLI === WASM` parity)
 - `hashgraph-online/blood-scanner` (`v0.17.0` pinned SHA)
 
 ## CLI & MCP Usage
@@ -81,7 +81,7 @@ Every pull request runs:
 ### GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v3.5.0
+- uses: h4-labs/bloodray@v3.6.0
   with:
     target: dist/app
     baseline: prev/app

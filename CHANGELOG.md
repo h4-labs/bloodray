@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.6.0
+- Added **18th zero-import WASM32 export `bray_emulate_arch`** (`wasm/lib.blood`) exposing dual-ISA (`x86_64` SSE2 + `aarch64`) sandboxed micro-emulation directly in the browser and Node.
+- Added 1-click **`ARM64 XOR`** demo button alongside **`x64 XOR`** in Browser Studio (`web/index.html`) — runs live AArch64 XOR payload recovery (`"arm64-ok!"`) offline with `0` host imports.
+- Added optional `arch` argument support to MCP `bray_emulate` (`cli/mcp_server.blood`) and updated `scripts/test_wasm_node.mjs` to assert all 18 exports including live AArch64 emulation.
+
 ## 3.5.0
 - Added **`core/emulate_a64.blood` (`caps: []`, `deps: []`)**: zero-authority **sandboxed AArch64 micro-emulator** supporting `x0`–`x30`/`sp`/`xzr`/`wzr` (with exact 32-bit zero-extension), `NZCV` flags, 64 KB virtual stack, 16 KB writable mirror, 64 KB read-only `.rodata` window, interprocedural `bl`/`ret` calls, `b.<cond>`/`cbz`/`cbnz`/`tbz`/`tbnz`, `adr`/`adrp`, `mov`/`movz`/`movn`/`movk`, ALU, and `ldrb`/`ldrh`/`ldr`/`strb`/`strh`/`str`/`stp`/`ldp` (incl. pre/post-index writeback!).
 - Wired dual-ISA dispatch (`x86_64` + `aarch64`) into `bray_emulate_sec_arch`, `bray_emulate_func`, CLI (`bloodray emulate --raw --arch aarch64`), MCP, zero-import WASM, and Studio `Deobf` banner (`web/index.html`).
