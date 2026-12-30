@@ -30,6 +30,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
+    write_stdout("  bloodray mcp\n")
     write_stdout("  bloodray mitigations <file> [--format json|text]\n")
     write_stdout("  bloodray hash <file> [--format json|text]\n")
     write_stdout("  bloodray version\n")
@@ -50,6 +51,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     if cmd == "version" || cmd == "--version" || cmd == "-v" {
         write_stdout("bloodray ${VERSION}\n")
         return 0u8
+    }
+    if cmd == "mcp" {
+        return run_mcp_server()
     }
 
     let file_path = ""
