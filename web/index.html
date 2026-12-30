@@ -1533,7 +1533,7 @@
       }});
       root.appendChild(el("div", { class: "card", style: "margin-bottom:14px" }, [
         el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px" }, [
-          el("h3", { style: "margin:0", text: `CFG-Aware 1-Hop Inter-Procedural Taint Audit — CWE-78/134/120/427/190/94 (${taint.count || 0} findings, ${taint.summary_count || 0} summaries)` }),
+          el("h3", { style: "margin:0", text: `CFG-Aware 2-Hop Parametric Taint Audit — CWE-78/134/120/427/190/94 (${taint.count || 0} findings, ${taint.summary_count || 0} summaries)` }),
           dlTaint,
         ]),
         taint.findings && taint.findings.length

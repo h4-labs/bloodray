@@ -262,16 +262,16 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         return 0u8
     }
     if cmd == "taint" {
-        if fmt != "json" && fmt != "text" {
-            std.sys.Stdio.eprintln("bloodray: taint format must be json|text")
+        if fmt != "json" && fmt != "text" && fmt != "sarif" {
+            std.sys.Stdio.eprintln("bloodray: taint format must be json|text|sarif")
             return 2u8
         }
         let sec_arg = if raw_mode { "raw" } else { section }
         let lim = if max_insns == 256u64 { 512u64 } else { max_insns }
         let out = if func_name.len() > 0u64 {
-            bray_func_taint(data.view_of(), file_path, func_name, lim, fmt == "json")
+            bray_func_taint_fmt(data.view_of(), file_path, func_name, lim, fmt)
         } else {
-            bray_taint_out(data.view_of(), file_path, sec_arg, lim, fmt == "json", arch_override)
+            bray_taint_out_fmt(data.view_of(), file_path, sec_arg, lim, fmt, arch_override)
         }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
