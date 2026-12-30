@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0
+- Hardened release: promoted property fuzz gate to 200 seeds (`blood test --seeds 200`) including adversarial `demangle` and `yara` fuzzing.
+- Expanded `scripts/test_wasm_node.mjs` to exercise all 10 zero-import WASM32 exports (`bray_inspect`, `bray_disasm`, `bray_cfg`, `bray_xrefs`, `bray_callgraph`, `bray_ir`, `bray_strings`, `bray_sigs`, `bray_audit`, `bray_diff`).
+- Updated `action.yml` default version to `v1.0.0`.
+
 ## 0.9.0
 - Added `core/demangle.blood`: iterative, bounds-checked Itanium C++ (`_Z...`) and Rust legacy (`_ZN...h<hash>E`) symbol demangler with Mach-O leading-underscore handling.
 - Added `core/yara.blood`: bounded YARA-subset hex + wildcard (`??`) pattern scanner (`scan <file> --pattern "..."`) with zero regex backtracking.
