@@ -74,24 +74,24 @@ priv fn capa_has_ev(ev: [str], needle: str) -> bool {
     false
 }
 
-priv fn capa_push(
-    mut out: Vec<CapaMatch>,
-    id: str,
-    tid: str,
-    tactic: str,
-    name: str,
-    conf: str,
-    ev: [str]
-) {
+priv struct CapaSpec {
+    pub id: str
+    pub technique_id: str
+    pub tactic: str
+    pub name: str
+    pub confidence: str
+}
+
+priv fn capa_push(mut out: Vec<CapaMatch>, spec: CapaSpec, ev: [str]) {
     if ev.len() > 0u64 {
         let ev_copy: Vec<str> = []
         for e in ev { ev_copy.push(e.clone()) }
         out.push(CapaMatch {
-            id: id.clone()
-            technique_id: tid.clone()
-            tactic: tactic.clone()
-            name: name.clone()
-            confidence: conf.clone()
+            id: spec.id.clone()
+            technique_id: spec.technique_id.clone()
+            tactic: spec.tactic.clone()
+            name: spec.name.clone()
+            confidence: spec.confidence.clone()
             evidence: ev_copy
         })
     }
@@ -128,7 +128,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
     ], "import", mut ev1)
     if ev1.len() >= 2u64 || capa_has_ev(ev1.view_of(), "ptrace") || capa_has_ev(ev1.view_of(), "process_vm_writev") || capa_has_ev(ev1.view_of(), "task_for_pid") {
         let conf = if ev1.len() >= 2u64 { "high" } else { "medium" }
-        capa_push(mut out, "CAPA001", "T1055", "defense-evasion", "Process injection / remote memory access", conf, ev1)
+        capa_push(mut out, CapaSpec { id: "CAPA001", technique_id: "T1055", tactic: "defense-evasion", name: "Process injection / remote memory access", confidence: conf }, ev1)
     }
 
     // CAPA002 — Reflective / In-Memory Code Loading (T1620)
@@ -140,7 +140,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
         push_unique_capped(mut ev2, "mitigation:rwx_segment", 12u64)
     }
     if capa_has_ev(ev2.view_of(), "memfd_create") || capa_has_ev(ev2.view_of(), "NSCreateObjectFileImageFromMemory") || (info.mitigations.rwx_segments && ev2.len() >= 2u64) {
-        capa_push(mut out, "CAPA002", "T1620", "defense-evasion", "In-memory / reflective code execution", "high", ev2)
+        capa_push(mut out, CapaSpec { id: "CAPA002", technique_id: "T1620", tactic: "defense-evasion", name: "In-memory / reflective code execution", confidence: "high" }, ev2)
     }
 
     // CAPA003 — Command & Subprocess Execution (T1059)
@@ -149,7 +149,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
         "execve", "execvp", "execl", "posix_spawn", "posix_spawnp", "system", "popen",
         "CreateProcessA", "CreateProcessW", "ShellExecuteA", "ShellExecuteW", "WinExec"
     ], "import", mut ev3)
-    capa_push(mut out, "CAPA003", "T1059", "execution", "Command or subprocess execution", if ev3.len() >= 2u64 { "high" } else { "medium" }, ev3)
+    capa_push(mut out, CapaSpec { id: "CAPA003", technique_id: "T1059", tactic: "execution", name: "Command or subprocess execution", confidence: if ev3.len() >= 2u64 { "high" } else { "medium" } }, ev3)
 
     // CAPA004 — Network / Socket Communication (T1071)
     let ev4: Vec<str> = []
@@ -158,7 +158,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
         "InternetOpenA", "InternetOpenW", "InternetConnectA", "InternetConnectW",
         "WinHttpOpen", "WinHttpSendRequest", "curl_easy_perform"
     ], "import", mut ev4)
-    capa_push(mut out, "CAPA004", "T1071", "command-and-control", "Network or socket communication", if ev4.len() >= 2u64 { "high" } else { "medium" }, ev4)
+    capa_push(mut out, CapaSpec { id: "CAPA004", technique_id: "T1071", tactic: "command-and-control", name: "Network or socket communication", confidence: if ev4.len() >= 2u64 { "high" } else { "medium" } }, ev4)
 
     // CAPA005 — Anti-Debug / Tamper Indicators (T1562.001)
     let ev5: Vec<str> = []
@@ -168,7 +168,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
     for w in info.warnings {
         if w.contains("get-task-allow") { push_unique_capped(mut ev5, "entitlement:get-task-allow", 12u64) }
     }
-    capa_push(mut out, "CAPA005", "T1562.001", "defense-evasion", "Anti-debug or debugger-control indicators", "medium", ev5)
+    capa_push(mut out, CapaSpec { id: "CAPA005", technique_id: "T1562.001", tactic: "defense-evasion", name: "Anti-debug or debugger-control indicators", confidence: "medium" }, ev5)
 
     // CAPA006 — Packing / High-Entropy Payload (T1027)
     let ev6: Vec<str> = []
@@ -185,7 +185,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
             push_unique_capped(mut ev6, "sig:${sg.name}", 12u64)
         }
     }
-    capa_push(mut out, "CAPA006", "T1027", "defense-evasion", "Packing or high-entropy obfuscated content", if ev6.len() >= 2u64 { "high" } else { "medium" }, ev6)
+    capa_push(mut out, CapaSpec { id: "CAPA006", technique_id: "T1027", tactic: "defense-evasion", name: "Packing or high-entropy obfuscated content", confidence: if ev6.len() >= 2u64 { "high" } else { "medium" } }, ev6)
 
     // CAPA007 — Persistence API Usage (T1547)
     let ev7: Vec<str> = []
@@ -193,7 +193,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
         "RegSetValueExA", "RegSetValueExW", "RegCreateKeyExA", "RegCreateKeyExW",
         "CreateServiceA", "CreateServiceW", "ChangeServiceConfigA", "ChangeServiceConfigW"
     ], "import", mut ev7)
-    capa_push(mut out, "CAPA007", "T1547", "persistence", "Registry or service persistence APIs", "medium", ev7)
+    capa_push(mut out, CapaSpec { id: "CAPA007", technique_id: "T1547", tactic: "persistence", name: "Registry or service persistence APIs", confidence: "medium" }, ev7)
 
     // CAPA008 — Credential / Keychain Access (T1555)
     let ev8: Vec<str> = []
@@ -201,7 +201,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
         "CryptUnprotectData", "CredEnumerateA", "CredEnumerateW", "CredReadA", "CredReadW",
         "SecItemCopyMatching", "SecKeychainFindGenericPassword"
     ], "import", mut ev8)
-    capa_push(mut out, "CAPA008", "T1555", "credential-access", "Credential store or keychain access", "high", ev8)
+    capa_push(mut out, CapaSpec { id: "CAPA008", technique_id: "T1555", tactic: "credential-access", name: "Credential store or keychain access", confidence: "high" }, ev8)
 
     // CAPA009 — System / Environment Discovery (T1082)
     let ev9: Vec<str> = []
@@ -209,7 +209,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
         "GetComputerNameA", "GetComputerNameW", "GetUserNameA", "GetUserNameW",
         "IsWow64Process", "uname", "sysctl", "sysctlbyname"
     ], "import", mut ev9)
-    capa_push(mut out, "CAPA009", "T1082", "discovery", "System or host environment discovery", "low", ev9)
+    capa_push(mut out, CapaSpec { id: "CAPA009", technique_id: "T1082", tactic: "discovery", name: "System or host environment discovery", confidence: "low" }, ev9)
 
     // CAPA010 — Cryptographic Primitives (T1573)
     let ev10: Vec<str> = []
@@ -222,7 +222,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
             push_unique_capped(mut ev10, "sig:${sg.name}", 12u64)
         }
     }
-    capa_push(mut out, "CAPA010", "T1573", "command-and-control", "Cryptographic routines or constants", if ev10.len() >= 2u64 { "high" } else { "medium" }, ev10)
+    capa_push(mut out, CapaSpec { id: "CAPA010", technique_id: "T1573", tactic: "command-and-control", name: "Cryptographic routines or constants", confidence: if ev10.len() >= 2u64 { "high" } else { "medium" } }, ev10)
 
     // CAPA011 — Code-Signing / Runtime Relaxation (T1036)
     let ev11: Vec<str> = []
@@ -233,7 +233,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
         if w.contains("allow-dyld-environment-variables") { push_unique_capped(mut ev11, "entitlement:allow-dyld-environment-variables", 12u64) }
         if w.contains("allow-jit") { push_unique_capped(mut ev11, "entitlement:allow-jit", 12u64) }
     }
-    capa_push(mut out, "CAPA011", "T1036", "defense-evasion", "Relaxed code-signing or hardened-runtime entitlements", "medium", ev11)
+    capa_push(mut out, CapaSpec { id: "CAPA011", technique_id: "T1036", tactic: "defense-evasion", name: "Relaxed code-signing or hardened-runtime entitlements", confidence: "medium" }, ev11)
 
     // CAPA012 — Dynamic API Resolution (T1140)
     let ev12: Vec<str> = []
@@ -250,7 +250,7 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
         }
     }
     if has_gp && has_ll {
-        capa_push(mut out, "CAPA012", "T1140", "defense-evasion", "Dynamic runtime library and API resolution", "medium", ev12)
+        capa_push(mut out, CapaSpec { id: "CAPA012", technique_id: "T1140", tactic: "defense-evasion", name: "Dynamic runtime library and API resolution", confidence: "medium" }, ev12)
     }
 
     out

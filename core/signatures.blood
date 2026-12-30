@@ -150,9 +150,9 @@ pub fn scan_signatures(b: [u8]) -> Vec<SigMatch> {
     let rustc_sig: [u8; 7] = [0x75u8, 0x28u8, 0x2fu8, 0x29u8, 0x2eu8, 0x39u8, 0x75u8]
     record_sig(b, scan_lim, rustc_sig, SigSpec { name: "Rust Compiler", category: "compiler", confidence: "medium", detail: "Rust toolchain source path" }, mut matches)
     let awslc_sig: [u8; 6] = [0x1bu8, 0x0du8, 0x09u8, 0x77u8, 0x16u8, 0x19u8]
-    record_sig(b, scan_lim, awslc_sig, SigSpec { name: "AWS-LC", category: "crypto", confidence: "medium", detail: "Amazon libcrypto marker" }, mut matches)
+    record_sig(b, scan_lim, awslc_sig, SigSpec { name: "Amazon-LC LibCrypto", category: "crypto", confidence: "medium", detail: "Amazon libcrypto runtime marker" }, mut matches)
     let openssl_sig: [u8; 8] = [0x15u8, 0x2au8, 0x3fu8, 0x34u8, 0x09u8, 0x09u8, 0x16u8, 0x7au8]
-    record_sig(b, scan_lim, openssl_sig, SigSpec { name: "OpenSSL", category: "crypto", confidence: "medium", detail: "OpenSSL-family TLS banner" }, mut matches)
+    record_sig(b, scan_lim, openssl_sig, SigSpec { name: "TLS-OpenSSL-Banner", category: "crypto", confidence: "medium", detail: "OpenSSL-family TLS banner" }, mut matches)
 
     matches
 }
