@@ -164,3 +164,11 @@ pub fn bray_wasm_taint(input: [u8], filename: [u8], section: [u8], max_insns: u3
     let lim = if max_insns == 0u32 { 512u64 } else { max_insns.to_u64() }
     write_result(bray_taint_out(input, fname, sec, lim, true, ""), mut out_buf)
 }
+
+@export("bray_taint_sarif")
+pub fn bray_wasm_taint_sarif(input: [u8], filename: [u8], section: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let sec = std.text.from_utf8_lossy(section)
+    let lim = if max_insns == 0u32 { 512u64 } else { max_insns.to_u64() }
+    write_result(bray_taint_out_fmt(input, fname, sec, lim, "sarif", ""), mut out_buf)
+}
