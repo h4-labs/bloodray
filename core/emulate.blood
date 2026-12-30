@@ -5,6 +5,7 @@
 pub const EMU_STACK_BASE: u64 = 0x70000000u64
 pub const EMU_STACK_SIZE: u64 = 65536u64
 pub const EMU_RW_CAP: u64 = 16384u64
+pub const EMU_RO_CAP: u64 = 65536u64
 pub const EMU_MAX_STEPS: u64 = 8192u64
 pub const EMU_RET_SENTINEL: u64 = 0xdeadbeef00000000u64
 
@@ -27,6 +28,8 @@ pub struct EmuReport {
 
 priv struct EmuState {
     pub regs: Vec<u64>
+    pub xmm_lo: Vec<u64>
+    pub xmm_hi: Vec<u64>
     pub zf: bool
     pub sf: bool
     pub cf: bool
@@ -36,6 +39,8 @@ priv struct EmuState {
     pub rw_base: u64
     pub rw: Vec<u8>
     pub rw_dirty: Vec<bool>
+    pub ro_base: u64
+    pub ro: Vec<u8>
     pub call_stack: Vec<u64>
 }
 
@@ -117,12 +122,26 @@ priv fn emu_write_reg(mut st: EmuState, idx: u64, width: u64, is_high: bool, val
     }
 }
 
+priv fn emu_xmm_idx(raw: str) -> (bool, u64) {
+    let s = raw.trim()
+    match s {
+        "xmm0" => (true, 0u64), "xmm1" => (true, 1u64), "xmm2" => (true, 2u64), "xmm3" => (true, 3u64),
+        "xmm4" => (true, 4u64), "xmm5" => (true, 5u64), "xmm6" => (true, 6u64), "xmm7" => (true, 7u64),
+        "xmm8" => (true, 8u64), "xmm9" => (true, 9u64), "xmm10" => (true, 10u64), "xmm11" => (true, 11u64),
+        "xmm12" => (true, 12u64), "xmm13" => (true, 13u64), "xmm14" => (true, 14u64), "xmm15" => (true, 15u64),
+        _ => (false, 0u64)
+    }
+}
+
 priv fn emu_read_byte(st: EmuState, addr: u64) -> Option<u8> {
     if addr >= EMU_STACK_BASE && (addr - EMU_STACK_BASE) < st.stack.len() {
         return .Some(st.stack[addr - EMU_STACK_BASE])
     }
     if addr >= st.rw_base && (addr - st.rw_base) < st.rw.len() {
         return .Some(st.rw[addr - st.rw_base])
+    }
+    if st.ro.len() > 0u64 && addr >= st.ro_base && (addr - st.ro_base) < st.ro.len() {
+        return .Some(st.ro[addr - st.ro_base])
     }
     .None
 }
@@ -159,6 +178,48 @@ priv fn emu_write_mem(mut st: EmuState, addr: u64, width: u64, val: u64) {
     }
 }
 
+priv fn emu_read_mem128(st: EmuState, addr: u64) -> (u64, u64) {
+    let lo = emu_read_mem(st, addr, 8u64)
+    let hi = emu_read_mem(st, std.u64.wrapping_add(addr, 8u64), 8u64)
+    (lo, hi)
+}
+
+priv fn emu_write_mem128(mut st: EmuState, addr: u64, lo: u64, hi: u64) {
+    emu_write_mem(mut st, addr, 8u64, lo)
+    emu_write_mem(mut st, std.u64.wrapping_add(addr, 8u64), 8u64, hi)
+}
+
+priv fn emu_eval_xmm_src(op: str, st: EmuState, rip_next: u64) -> (bool, u64, u64) {
+    let xs = emu_xmm_idx(op)
+    if xs.0 { return (true, st.xmm_lo[xs.1], st.xmm_hi[xs.1]) }
+    let mr = emu_parse_mem(op, st, rip_next)
+    if mr.ok {
+        let v = emu_read_mem128(st, mr.addr)
+        return (true, v.0, v.1)
+    }
+    (false, 0u64, 0u64)
+}
+
+priv fn emu_pshufd(lo: u64, hi: u64, imm: u64) -> (u64, u64) {
+    let lanes: Vec<u64> = [
+        lo & 0xffffffffu64,
+        (lo >> 32u64) & 0xffffffffu64,
+        hi & 0xffffffffu64,
+        (hi >> 32u64) & 0xffffffffu64,
+    ]
+    let d0 = lanes[imm & 3u64]
+    let d1 = lanes[(imm >> 2u64) & 3u64]
+    let d2 = lanes[(imm >> 4u64) & 3u64]
+    let d3 = lanes[(imm >> 6u64) & 3u64]
+    (d0 | (d1 << 32u64), d2 | (d3 << 32u64))
+}
+
+priv fn emu_split_ops3(ops: str) -> (str, str, str) {
+    let p1 = emu_split_ops(ops)
+    let p2 = emu_split_ops(p1.1)
+    (p1.0, p2.0, p2.1)
+}
+
 priv fn emu_parse_signed_num(raw: str) -> Option<u64> {
     let s = raw.trim()
     if s.len() == 0u64 { return .None }
@@ -182,7 +243,7 @@ priv fn emu_parse_mem(op: str, st: EmuState, rip_next: u64) -> MemRef {
     else if s.starts_with("word ptr ") { width = 2u64 }
     else if s.starts_with("dword ptr ") { width = 4u64 }
     else if s.starts_with("qword ptr ") { width = 8u64 }
-    else if s.starts_with("xmmword ptr ") { width = 8u64 }
+    else if s.starts_with("xmmword ptr ") { width = 16u64 }
 
     let lb = try { s.find("[")? } catch { std.NotFound { .. } => return MemRef { ok: false, addr: 0u64, width: 0u64 } }
     let rb = try { s.find("]")? } catch { std.NotFound { .. } => return MemRef { ok: false, addr: 0u64, width: 0u64 } }
@@ -392,12 +453,19 @@ pub struct EmuConfig {
     pub arch: str
     pub name: str
     pub rw_base: u64
+    pub entry_va: u64
     pub max_steps: u64
 }
 
 pub fn emulate_x86_64(config: EmuConfig, rw_init: [u8], insns: [Insn], seed_bytes: [u8]) -> EmuReport {
+    emulate_x86_64_ex(config, rw_init, 0u64, rw_init[0..0], insns, seed_bytes)
+}
+
+pub fn emulate_x86_64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_init: [u8], insns: [Insn], seed_bytes: [u8]) -> EmuReport {
     let regs: Vec<u64> = []
-    for _ in 0..16 { regs.push(0u64) }
+    let xmm_lo: Vec<u64> = []
+    let xmm_hi: Vec<u64> = []
+    for _ in 0..16 { regs.push(0u64); xmm_lo.push(0u64); xmm_hi.push(0u64) }
     regs[4] = EMU_STACK_BASE + 0xf000u64 // rsp
     regs[5] = EMU_STACK_BASE + 0xf000u64 // rbp
     let stack: Vec<u8> = []
@@ -409,10 +477,15 @@ pub fn emulate_x86_64(config: EmuConfig, rw_init: [u8], insns: [Insn], seed_byte
     let rw_dirty: Vec<bool> = []
     for i in 0..rw_len { rw.push(rw_init[i]); rw_dirty.push(false) }
 
+    let ro_len = if ro_init.len() < EMU_RO_CAP { ro_init.len() } else { EMU_RO_CAP }
+    let ro: Vec<u8> = []
+    for i in 0..ro_len { ro.push(ro_init[i]) }
+
     let st = EmuState {
-        regs: regs, zf: false, sf: false, cf: false, of: false,
+        regs: regs, xmm_lo: xmm_lo, xmm_hi: xmm_hi, zf: false, sf: false, cf: false, of: false,
         stack: stack, stack_dirty: stack_dirty,
         rw_base: config.rw_base, rw: rw, rw_dirty: rw_dirty,
+        ro_base: ro_base, ro: ro,
         call_stack: []
     }
     let key = derive_sip_key_bytes("bloodray.emu", seed_bytes)
@@ -423,7 +496,11 @@ pub fn emulate_x86_64(config: EmuConfig, rw_init: [u8], insns: [Insn], seed_byte
     }
 
     let step_cap = if config.max_steps == 0u64 { 2048u64 } else if config.max_steps > EMU_MAX_STEPS { EMU_MAX_STEPS } else { config.max_steps }
-    let pc: u64 = 0u64
+    let pc: u64 = if config.entry_va != 0u64 {
+        addr_idx.get_cloned_str(hex_u64(config.entry_va)) ?? 0u64
+    } else {
+        0u64
+    }
     let steps: u64 = 0u64
     let stop_reason = "end_of_code"
     let trace: Vec<str> = []
@@ -579,6 +656,73 @@ pub fn emulate_x86_64(config: EmuConfig, rw_init: [u8], insns: [Insn], seed_byte
                     else if mn == "neg" { emu_set_flags_sub(mut st, 0u64, dr.1, dr.2) }
                     else { (dr.1 ^ 0xffffffffffffffffu64) & emu_mask(dr.2) }
                 emu_write_dst(mut st, d_op, dr.3, nv)
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "movdqa" || mn == "movdqu" || mn == "movaps" || mn == "movups" || mn == "movapd" || mn == "movupd" || mn == "vmovdqa" || mn == "vmovdqu" {
+            let xd = emu_xmm_idx(d_op)
+            if xd.0 {
+                let sv = emu_eval_xmm_src(s_op, st, rip_next)
+                if sv.0 { st.xmm_lo[xd.1] = sv.1; st.xmm_hi[xd.1] = sv.2 }
+            } else {
+                let mr = emu_parse_mem(d_op, st, rip_next)
+                let sv = emu_eval_xmm_src(s_op, st, rip_next)
+                if mr.ok && sv.0 { emu_write_mem128(mut st, mr.addr, sv.1, sv.2) }
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "movd" || mn == "movq" {
+            let w: u64 = if mn == "movd" { 4u64 } else { 8u64 }
+            let xd = emu_xmm_idx(d_op)
+            if xd.0 {
+                let sv = emu_eval_src(s_op, st, rip_next)
+                if sv.0 {
+                    st.xmm_lo[xd.1] = sv.1 & emu_mask(w)
+                    st.xmm_hi[xd.1] = 0u64
+                }
+            } else {
+                let xs = emu_xmm_idx(s_op)
+                if xs.0 {
+                    let dr = emu_read_dst(d_op, st, rip_next)
+                    if dr.0 { emu_write_dst(mut st, d_op, dr.3, st.xmm_lo[xs.1] & emu_mask(w)) }
+                }
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "pshufd" {
+            let tri = emu_split_ops3(ins.operands)
+            let xd = emu_xmm_idx(tri.0)
+            let sv = emu_eval_xmm_src(tri.1, st, rip_next)
+            let imm = emu_parse_signed_num(tri.2) ?? 0u64
+            if xd.0 && sv.0 {
+                let res = emu_pshufd(sv.1, sv.2, imm)
+                st.xmm_lo[xd.1] = res.0
+                st.xmm_hi[xd.1] = res.1
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "pxor" {
+            let xd = emu_xmm_idx(d_op)
+            let sv = emu_eval_xmm_src(s_op, st, rip_next)
+            if xd.0 && sv.0 {
+                st.xmm_lo[xd.1] = st.xmm_lo[xd.1] ^ sv.1
+                st.xmm_hi[xd.1] = st.xmm_hi[xd.1] ^ sv.2
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "vpxor" {
+            let tri = emu_split_ops3(ins.operands)
+            let xd = emu_xmm_idx(tri.0)
+            let s1 = emu_eval_xmm_src(tri.1, st, rip_next)
+            let s2 = emu_eval_xmm_src(tri.2, st, rip_next)
+            if xd.0 && s1.0 && s2.0 {
+                st.xmm_lo[xd.1] = s1.1 ^ s2.1
+                st.xmm_hi[xd.1] = s1.2 ^ s2.2
             }
             pc += 1u64
             continue

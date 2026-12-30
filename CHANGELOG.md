@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.1.0
+- Added **interprocedural `.text` call execution**, **read-only `.rodata`/`.rdata`/`__TEXT.__const` virtual window** (`EMU_RO_CAP = 64 KB`), and **128-bit SSE2/AVX2 XMM vector emulation** (`movdqa`/`movdqu`/`movaps`/`movups`/`movapd`/`movupd`/`vmovdqa`/`vmovdqu`, `movd`/`movq`, `pshufd`, `pxor`, `vpxor`) to `core/emulate.blood` (`caps: []`, `deps: []`).
+- Switched `bray_emulate_sec` to `sym_vaddr_to_file_off` so PE and Mach-O x86-64 binaries resolve code and `.rdata`/`__TEXT.__const` offsets uniformly alongside ELF.
+- Verified differential emulation against real GCC `-O0` (`steps=236`), `-O1` (`steps=81`), and `-O2` `noinline` SSE2-vectorized (`movd`/`pshufd`/`movdqu`/`pxor`/`movups`, `steps=32`) XOR-loop ELFs — all three execute interprocedurally inside the sandbox and recover `"bloodray-elf-ok"` with `rax=0x62`.
+- Expanded unit tests (`62/62` tests, `20/20 × 200` seeds = `4,000` adversarial cases).
+
 ## 3.0.0
 - Added **`core/emulate.blood` (`caps: []`, `deps: []`)**: zero-authority **sandboxed x86-64 micro-emulator & stack/XOR string deobfuscator** with 16 GPRs (exact architectural 32-bit zero-extension and sub-register writes), flags (`zf`/`sf`/`cf`/`of`), 64 KB virtual stack, and 16 KB writable code/data mirror with dirty-byte tracking (zero syscalls, zero FFI, zero host memory access).
 - Recovers both **stack-constructed strings** (`mov [rsp+...], imm`) and **in-place decrypted payloads** (`xor`/`add`/`sub`/`rol`/`ror` loops) across CLI (`bloodray emulate`), **14th MCP `2026-07-28` tool** (`bray_emulate`), **17th zero-import WASM32 export** (`bray_emulate`), and Browser Studio **`Deobf` tab (`e`)** with a 1-click **`XOR Shellcode` demo**.

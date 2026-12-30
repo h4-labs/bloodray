@@ -1453,7 +1453,7 @@
         el("span", { class: "badge info", text: `Steps: ${emu.steps}` }),
         el("span", { class: `badge ${emu.stop_reason === "ret" ? "ok" : "warn"}`, text: `Stop: ${emu.stop_reason}` }),
         el("span", { class: `badge ${(emu.recovered_strings || []).length ? "ok" : ""}`, text: `Recovered Strings: ${(emu.recovered_strings || []).length}` }),
-        el("span", { class: "muted", text: "Pure-Blood caps: [] sandbox (64 KB virtual stack + 16 KB RW mirror, 0 syscalls)" }),
+        el("span", { class: "muted", text: "Pure-Blood caps: [] sandbox (64 KB virtual stack + 16 KB RW mirror + 64 KB RO mirror + SSE2, 0 syscalls)" }),
       ]));
       const rec = emu.recovered_strings || [];
       root.appendChild(el("div", { class: "card", style: "margin-bottom:12px" }, [
