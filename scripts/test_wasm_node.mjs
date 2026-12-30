@@ -246,7 +246,62 @@ if (emuOut.schema !== "bloodray-emulate/v1" || !(emuOut.recovered_strings || [])
   throw new Error(`unexpected bray_emulate output: ${JSON.stringify(emuOut)}`);
 }
 
-console.log("PASS [wasm-node 2]: all 17 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate)");
+function callEmulateArch(inputBytes, fname, sec, arch, maxSteps) {
+  const fn = enc.encode(fname);
+  const sb = enc.encode(sec);
+  const ab = enc.encode(arch);
+  const inLen = Math.max(1, inputBytes.length);
+  const fnLen = Math.max(1, fn.length);
+  const sbLen = Math.max(1, sb.length);
+  const abLen = Math.max(1, ab.length);
+  const inP = w.blood_alloc(inLen, 16) >>> 0;
+  const fnP = w.blood_alloc(fnLen, 16) >>> 0;
+  const sbP = w.blood_alloc(sbLen, 16) >>> 0;
+  const abP = w.blood_alloc(abLen, 16) >>> 0;
+  let outCap = 262144;
+  let outP = w.blood_alloc(outCap, 16) >>> 0;
+  let trapped = false;
+  try {
+    new Uint8Array(w.memory.buffer, inP, inputBytes.length).set(inputBytes);
+    new Uint8Array(w.memory.buffer, fnP, fn.length).set(fn);
+    new Uint8Array(w.memory.buffer, sbP, sb.length).set(sb);
+    new Uint8Array(w.memory.buffer, abP, ab.length).set(ab);
+    let n = w.bray_emulate_arch(inP, inputBytes.length, fnP, fn.length, sbP, sb.length, abP, ab.length, maxSteps, outP, outCap);
+    if (n < 0) {
+      const needed = -n;
+      w.blood_free(outP, outCap);
+      outCap = needed + 128;
+      outP = w.blood_alloc(outCap, 16) >>> 0;
+      n = w.bray_emulate_arch(inP, inputBytes.length, fnP, fn.length, sbP, sb.length, abP, ab.length, maxSteps, outP, outCap);
+    }
+    if (n < 0) throw new Error(`bray_emulate_arch failed with ${n}`);
+    return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
+  } catch (err) {
+    trapped = true;
+    throw err;
+  } finally {
+    if (!trapped) {
+      w.blood_free(inP, inLen);
+      w.blood_free(fnP, fnLen);
+      w.blood_free(sbP, sbLen);
+      w.blood_free(abP, abLen);
+      w.blood_free(outP, outCap);
+    }
+  }
+}
+
+const a64Stub = new Uint8Array([
+  0x20, 0x01, 0x00, 0x10, 0x21, 0x01, 0x80, 0x52, 0x42, 0x0b, 0x80, 0x52,
+  0x03, 0x00, 0x40, 0x39, 0x63, 0x00, 0x02, 0x4a, 0x03, 0x14, 0x00, 0x38,
+  0x21, 0x04, 0x00, 0x71, 0x81, 0xff, 0xff, 0x54, 0xc0, 0x03, 0x5f, 0xd6,
+  0x3b, 0x28, 0x37, 0x6c, 0x6e, 0x77, 0x35, 0x31, 0x7b,
+]);
+const a64Out = JSON.parse(callEmulateArch(a64Stub, "a64.bin", "raw", "aarch64", 512));
+if (a64Out.arch !== "aarch64" || !(a64Out.recovered_strings || []).some((s) => s.value === "arm64-ok!")) {
+  throw new Error(`unexpected bray_emulate_arch output: ${JSON.stringify(a64Out)}`);
+}
+
+console.log("PASS [wasm-node 2]: all 18 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);
