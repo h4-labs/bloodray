@@ -1,0 +1,17 @@
+# Build artifacts
+bloodray
+cli/bloodray
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+dist/
+_site/
+.blood/
+__pycache__/
+*.pyc
+tmp/
+tests/fixtures/*.bin
+tests/fixtures/*.elf
+tests/fixtures/*.o

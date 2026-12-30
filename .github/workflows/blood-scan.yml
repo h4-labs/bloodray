@@ -1,0 +1,21 @@
+name: Blood Scanner
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Run Blood Scanner
+        uses: hashgraph-online/blood-scanner@7c09d86fb0c751c02025d5269734dcb15dc9d79f # v0.17.0
+        with:
+          min-score: "85"
+          fail-on-severity: "high"

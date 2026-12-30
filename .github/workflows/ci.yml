@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install clang, lld, and binutils oracle
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld gcc binutils
+
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o /tmp/install-blood.sh
+          sh /tmp/install-blood.sh --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check and strict lint
+        run: |
+          blood check
+          blood lint --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("lint:", d["errors"], "errors,", d["warnings"], "warnings,", d["advice"], "advice"); sys.exit(1 if d["errors"] or d["warnings"] else 0)'
+
+      - name: Unit and seeded property tests (100 seeds)
+        run: |
+          blood test
+          blood test --seeds 100
+
+      - name: Compile-time capability leak controls
+        run: bash tests/run_leak_controls.sh
+
+      - name: Build release CLI and reproducible 0-import WASM32
+        run: |
+          blood build main --release -o bloodray
+          (cd wasm && blood build --target wasm32-unknown-unknown --emit cdylib -o ../web/bloodray.wasm)
+          (cd wasm && blood build --target wasm32-unknown-unknown --emit cdylib -o /tmp/repro.wasm)
+          H1=$(sha256sum web/bloodray.wasm | awk '{print $1}')
+          H2=$(sha256sum /tmp/repro.wasm | awk '{print $1}')
+          rm -f /tmp/repro.wasm
+          test "$H1" = "$H2"
+          echo "reproducible wasm sha256: $H1"
+
+      - name: Differential x86-64 oracle against GNU objdump
+        run: python3 scripts/oracle_x86_64.py ./bloodray
+
+      - name: Live Node.js WASM32 runtime and CLI===WASM parity check
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - run: node scripts/test_wasm_node.mjs ./bloodray
