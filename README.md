@@ -26,23 +26,23 @@ flowchart LR
 | **Security** | 20-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY020`), 20-rule MITRE ATT&CK behavioral capability inference (`capa`: `CAPA001`–`CAPA020`), **zero-authority triple-ISA sandboxed micro-emulator** (`x86-64` SSE2 + `AArch64` + `RISC-V RV64IM+C` stack-string & XOR/ADD/ROL deobfuscation), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, multi-rule YARA-subset engine (hex wildcards, `wide`/`nocase`, boolean conditions), Itanium C++ / Rust legacy (`_ZN`) & v0 (`_R`) demangling |
 | **Delivery** | Native CLI, 15-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 20-export 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte), offline GitHub Pages Studio with single/diff HTML dossier export & live triple-ISA x86-64/ARM64/RV64 XOR deobfuscator |
 
-## Measured Local Performance (Linux x86-64, 1.13 MB self-ELF / 825 KB WASM)
+## Measured Local Performance (Linux x86-64, 1.39 MB self-ELF / 1.06 MB WASM)
 
 Measured via `python3 scripts/bench.py ./bloodray ./web/bloodray.wasm` (median of 5 runs):
 
 | Operation | Median Latency |
 |---|---|
-| `inspect` (1.13 MB ELF64) | 5.42 ms |
-| `inspect` (825 KB `bloodray.wasm`) | 2.95 ms |
-| `strings` (ASCII + UTF-16LE) | 2.49 ms |
-| `disasm` (1,024 x86-64 insns) | 6.90 ms |
-| `cfg` (1,024 insns, dominators + loops) | 6.55 ms |
-| `xrefs` (1,024 insns + string previews) | 6.13 ms |
-| `callgraph` (1,024 insns + Tarjan SCC) | 6.11 ms |
-| `ir` (512 insns -> pseudocode) | 6.09 ms |
-| `sigs` (XOR-masked scan) | 7.50 ms |
-| `audit` (18-rule SARIF 2.1.0) | 10.42 ms |
-| `diff` (1.13 MB ELF64 vs 825 KB WASM) | 14.00 ms |
+| `inspect` (1.39 MB ELF64) | 6.16 ms |
+| `inspect` (1.06 MB `bloodray.wasm`) | 3.31 ms |
+| `strings` (ASCII + UTF-16LE) | 2.73 ms |
+| `disasm` (1,024 x86-64 insns) | 8.01 ms |
+| `cfg` (1,024 insns, dominators + loops) | 7.17 ms |
+| `xrefs` (1,024 insns + string previews) | 7.48 ms |
+| `callgraph` (1,024 insns + Tarjan SCC) | 6.85 ms |
+| `ir` (512 insns -> pseudocode) | 7.45 ms |
+| `sigs` (27 XOR-masked signatures) | 11.24 ms |
+| `audit` (20-rule SARIF 2.1.0) | 15.05 ms |
+| `diff` (1.39 MB ELF64 vs 1.06 MB WASM) | 15.78 ms |
 
 ## Verification Gates
 
@@ -57,6 +57,16 @@ Every pull request runs:
 - `scripts/test_mcp_stdio.py` (MCP `2026-07-28` 15-tool stdio check incl. `bray_emulate` + `bray_dossier` diff mode)
 - Reproducible dual-build `bloodray.wasm` SHA-256 + `scripts/test_wasm_node.mjs` (`0` host imports, all 20 exports incl. live x86-64/AArch64/RV64 XOR emulation & single/diff XSS-safe dossiers, `CLI === WASM` parity)
 - `hashgraph-online/blood-scanner` (`v0.17.0` pinned SHA)
+
+## Install
+
+```sh
+# Homebrew (Linux x86_64 & arm64 prebuilt release binaries)
+brew install h4-labs/tap/bloodray
+
+# Or verify SLSA provenance on downloaded release binary
+gh attestation verify bloodray --owner h4-labs
+```
 
 ## CLI & MCP Usage
 
@@ -74,7 +84,7 @@ Every pull request runs:
 ./bloodray demangle "_RNvCs123_4core3foo"
 ./bloodray audit ./binary --format sarif|text
 ./bloodray capa ./binary --format json|text
-./bloodray dossier ./binary --format html|json
+./bloodray dossier ./binary [--baseline ./old.elf] --format html|json
 ./bloodray emulate ./binary [--section .text | --func main|0x4020 | --raw] [--count 2048] --format json|text
 ./bloodray diff ./old.elf ./new.elf --format json|text
 ./bloodray mcp
@@ -83,7 +93,7 @@ Every pull request runs:
 ### GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v3.8.0
+- uses: h4-labs/bloodray@v4.3.0
   with:
     target: dist/app
     baseline: prev/app
