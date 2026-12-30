@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.3.0
+- Upgraded `core/ir.blood` (`lift_to_ir`) to reuse cross-format `preview_ro_string` (removing duplicate ELF-only `ro_str_at`), unlocking **PE and Mach-O RO string literals** inside Micro-IR and structured decompilation.
+- Added **4-slot ABI call-argument recovery** (`rdi/rsi/rdx/rcx`, `x0`–`x3`, `a0`–`a3`) covering RO strings, resolved symbols, integer immediates, self-zeroing `xor`/`eor`, and **AArch64 `ADRP + ADD` pairs** (e.g., `_write@stub(0x1, "ok-msg", 0x6, 0);`), clearing hints across calls, returns, and branches.
+- Expanded unit tests (`66/66` tests, `21/21 × 200` seeds = `4,200` adversarial cases).
+
 ## 3.2.0
 - Added **Mach-O `__TEXT.__stubs` symbol resolution** (`core/macho.blood` `resolve_macho_stubs`): parses `LC_DYSYMTAB` `indirectsymoff`/`nindirectsyms` and `S_SYMBOL_STUBS` (`flags & 0xff == 0x08`) `reserved1`/`reserved2` tables while preserving `nlist_64` indices and skipping `INDIRECT_SYMBOL_LOCAL`/`ABS`, emitting `<sym>@stub` `FUNC` symbols with HashDoS-safe `std.SecureMap` dedup.
 - Upgraded `core/xrefs.blood` `preview_ro_string` to use `sym_vaddr_to_file_off`, unlocking **PE and Mach-O RO string previews** across `xrefs`, `ir`, `decompile`, and inline `disasm` annotations.

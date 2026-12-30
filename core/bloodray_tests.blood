@@ -1507,6 +1507,41 @@ test "aarch64 ADRP + ADD pairs recover RO string xrefs across non-ELF binaries" 
     assert hit
 }
 
+test "IR lifter recovers 4-slot ABI call args and Mach-O ADRP+ADD strings" {
+    let b = std.bytes.Bytes.new()
+    while (b.len() < 0x120u64) { b.push_byte(0u8) }
+    b.push_str("ok-msg"); b.push_byte(0u8)
+    while (b.len() < 0x200u64) { b.push_byte(0u8) }
+    let raw: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { raw.push(v[i]) }
+    let info = empty_binary_info("app.macho", raw.len(), "ir33", "macho64", "")
+    info.arch = "aarch64"
+    info.sections.push(Section {
+        name: "__TEXT.__cstring", sec_type: "MACHO_SEC", flags: 4u64, perms: "r--",
+        vaddr: 0x100001120u64, offset: 0x120u64, size: 0x40u64, entsize: 0u64, entropy_milli: 0u64
+    })
+    info.symbols.push(Symbol {
+        name: "_write@stub", vaddr: 0x100000800u64, size: 12u64,
+        bind: "STUB", sym_type: "FUNC", section: "__TEXT.__stubs",
+        is_import: false, is_export: false, is_dynamic: true
+    })
+    let insns: Vec<Insn> = [
+        Insn { addr: 0x100000400u64, bytes_len: 4u64, raw_hex: "", mnemonic: "mov", operands: "w0, #0x1", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x100000404u64, bytes_len: 4u64, raw_hex: "", mnemonic: "adrp", operands: "x1, 0x100001000", kind: .Normal, target: .None, rip_target: .Some(0x100001000u64), comment: "", valid: true },
+        Insn { addr: 0x100000408u64, bytes_len: 4u64, raw_hex: "", mnemonic: "add", operands: "x1, x1, #0x120", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x10000040cu64, bytes_len: 4u64, raw_hex: "", mnemonic: "mov", operands: "w2, #0x6", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x100000410u64, bytes_len: 4u64, raw_hex: "", mnemonic: "eor", operands: "x3, x3", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x100000414u64, bytes_len: 4u64, raw_hex: "", mnemonic: "bl", operands: "0x100000800", kind: .Call, target: .Some(0x100000800u64), rip_target: .None, comment: "", valid: true },
+    ]
+    let stmts = lift_to_ir(raw.view_of(), info, insns.view_of())
+    let saw_call = false
+    for st in stmts {
+        if st.pseudo == "_write@stub(0x1, \"ok-msg\", 0x6, 0);" { saw_call = true }
+    }
+    assert saw_call
+}
+
 test "property: x86_64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
     let raw = random.bytes(96u64)
     let insns = disasm_x86_64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)
