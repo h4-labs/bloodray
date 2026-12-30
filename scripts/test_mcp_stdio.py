@@ -18,6 +18,8 @@ def main():
         {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "bray_inspect", "arguments": {"path": bray}}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "bray_audit", "arguments": {"path": bray}}},
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "bray_diff", "arguments": {"path_a": bray, "path_b": bray}}},
+        {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "bray_demangle", "arguments": {"symbol": "_RNvCs123_4core3foo"}}},
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "bray_scan_yara", "arguments": {"path": bray, "pattern": "7f 45 4c 46", "count": 4}}},
     ]
     payload = "\n".join(json.dumps(r) for r in requests) + "\n"
     res = subprocess.run([bray, "mcp"], input=payload, text=True, capture_output=True, check=True)
@@ -25,14 +27,18 @@ def main():
     by_id = {r["id"]: r for r in lines}
     assert by_id[1]["result"]["protocolVersion"] == "2026-07-28"
     tools = by_id[2]["result"]["tools"]
-    assert len(tools) == 10, f"expected 10 tools, got {len(tools)}"
+    assert len(tools) == 12, f"expected 12 tools, got {len(tools)}"
     insp = json.loads(by_id[3]["result"]["content"][0]["text"])
     assert insp["format"] == "elf64"
     sarif = json.loads(by_id[4]["result"]["content"][0]["text"])
     assert sarif["version"] == "2.1.0"
     diff = json.loads(by_id[5]["result"]["content"][0]["text"])
     assert diff["identical"] is True and diff["code_similarity_permille"] == 1000
-    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff OK)")
+    dem = by_id[6]["result"]["content"][0]["text"]
+    assert dem == "core::foo", f"unexpected demangle: {dem}"
+    yara = json.loads(by_id[7]["result"]["content"][0]["text"])
+    assert yara["count"] >= 1 and yara["hits"][0]["offset"] == "0x0"
+    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara OK)")
 
 
 if __name__ == "__main__":

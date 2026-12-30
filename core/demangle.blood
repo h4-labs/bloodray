@@ -1,6 +1,6 @@
-// Pure-Blood symbol demangler for Itanium C++ (_Z...) and Rust legacy (_ZN...E)
-// symbols, plus Mach-O leading underscore normalization (caps: []).
-// Bounds-checked, iterative, zero recursion.
+// Pure-Blood symbol demangler for Itanium C++ (_Z...), Rust legacy (_ZN...E),
+// and Rust v0 (_R..., RFC 2603) symbols, plus Mach-O leading underscore stripping.
+// Bounds-checked, depth-capped (max 12), zero-panic, zero-capability purity.
 
 priv fn read_len_prefixed(s: str, pos: u64) -> Option<(str, u64)> {
     if pos >= s.len() { return .None }
@@ -26,7 +26,6 @@ priv fn decode_rust_hash_strip(parts: [str]) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0..parts.len() {
         let p = parts[i]
-        // Strip trailing Rust v0/legacy crate hash component (h + 16 hex digits)
         if i + 1u64 == parts.len() && p.len() == 17u64 && p.byte(0) == 104u8 {
             let all_hex = for k in 1..17u64 {
                 let c = p.byte(k)
@@ -64,8 +63,246 @@ priv fn itanium_builtin(c: u8) -> str {
     }
 }
 
+// --- Rust v0 (RFC 2603) demangler ---
+
+priv fn rv0_base62_digit(c: u8) -> Option<u64> {
+    if c >= 48u8 && c <= 57u8 { return .Some((c - 48u8).to_u64()) }
+    if c >= 97u8 && c <= 122u8 { return .Some((c - 97u8).to_u64() + 10u64) }
+    if c >= 65u8 && c <= 90u8 { return .Some((c - 65u8).to_u64() + 36u64) }
+    .None
+}
+
+priv fn rv0_skip_base62_term(s: str, pos: u64) -> Option<(u64, u64)> {
+    let i = pos
+    let val: u64 = 0u64
+    if i < s.len() && s.byte(i) == 95u8 { return .Some((0u64, i + 1u64)) }
+    let steps: u64 = 0u64
+    while (i < s.len() && s.byte(i) != 95u8 && steps < 12u64) {
+        let d = rv0_base62_digit(s.byte(i)) ?? { return .None }
+        if val > 1000000000u64 { return .None }
+        val = val * 62u64 + d
+        i += 1u64
+        steps += 1u64
+    }
+    if i >= s.len() || s.byte(i) != 95u8 { return .None }
+    .Some((val + 1u64, i + 1u64))
+}
+
+priv fn rv0_skip_opt_disambig(s: str, pos: u64) -> Option<(u64, u64)> {
+    if pos >= s.len() || s.byte(pos) != 115u8 { return .Some((0u64, pos)) } // 's'
+    rv0_skip_base62_term(s, pos + 1u64)
+}
+
+priv fn rv0_read_ident(s: str, pos: u64) -> Option<(str, u64)> {
+    let i = pos
+    let is_puny = false
+    if i < s.len() && s.byte(i) == 117u8 {
+        is_puny = true
+        i += 1u64
+    }
+    if i >= s.len() { return .None }
+    let len: u64 = 0u64
+    let saw_digit = false
+    while (i < s.len()) {
+        let c = s.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            saw_digit = true
+            if len > 4096u64 { return .None }
+            len = len * 10u64 + (c - 48u8).to_u64()
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if !saw_digit { return .None }
+    if i < s.len() && s.byte(i) == 95u8 { i += 1u64 } // optional separator '_'
+    if len > s.len() - i { return .None }
+    let raw = s[i..i + len].clone()
+    let name = if is_puny { "xn--$raw" } else { raw }
+    .Some((name, i + len))
+}
+
+priv fn rv0_basic_type(c: u8) -> str {
+    match c {
+        98u8 => "bool"
+        99u8 => "char"
+        101u8 => "str"
+        117u8 => "()"
+        105u8 => "isize"
+        97u8 => "i8"
+        115u8 => "i16"
+        108u8 => "i32"
+        120u8 => "i64"
+        110u8 => "i128"
+        106u8 => "usize"
+        104u8 => "u8"
+        116u8 => "u16"
+        109u8 => "u32"
+        121u8 => "u64"
+        111u8 => "u128"
+        102u8 => "f32"
+        100u8 => "f64"
+        122u8 => "!"
+        112u8 => "_"
+        _ => ""
+    }
+}
+
+priv fn rv0_skip_impl_path(s: str, pos: u64, depth: u64) -> u64 {
+    if depth > 12u64 || pos >= s.len() { return pos }
+    let d = rv0_skip_opt_disambig(s, pos) ?? (0u64, pos)
+    let p = rv0_parse_path(s, d.1, depth + 1u64)
+    match p {
+        .Some(r) => r.1
+        .None => pos
+    }
+}
+
+priv fn rv0_parse_type(s: str, pos: u64, depth: u64) -> Option<(str, u64)> {
+    if depth > 12u64 || pos >= s.len() { return .None }
+    let c = s.byte(pos)
+    let bt = rv0_basic_type(c)
+    if bt.len() > 0u64 { return .Some((bt, pos + 1u64)) }
+    if c == 82u8 || c == 81u8 { // '&' or '&mut'
+        let inner = rv0_parse_type(s, pos + 1u64, depth + 1u64)?
+        let pfx = if c == 81u8 { "&mut " } else { "&" }
+        return .Some(("$pfx${inner.0}", inner.1))
+    }
+    if c == 80u8 || c == 79u8 { // '*const' or '*mut'
+        let inner = rv0_parse_type(s, pos + 1u64, depth + 1u64)?
+        let pfx = if c == 79u8 { "*mut " } else { "*const " }
+        return .Some(("$pfx${inner.0}", inner.1))
+    }
+    if c == 83u8 { // 'S' slice
+        let inner = rv0_parse_type(s, pos + 1u64, depth + 1u64)?
+        return .Some(("[${inner.0}]", inner.1))
+    }
+    if c == 84u8 { // 'T' tuple ... E
+        let p = pos + 1u64
+        let out = std.bytes.Bytes.new()
+        out.push_byte(40u8)
+        let first = true
+        let guard: u64 = 0u64
+        while (p < s.len() && s.byte(p) != 69u8 && guard < 16u64) {
+            let item = rv0_parse_type(s, p, depth + 1u64)?
+            if !first { out.push_str(", ") }
+            out.push_str(item.0)
+            first = false
+            p = item.1
+            guard += 1u64
+        }
+        if p < s.len() && s.byte(p) == 69u8 { p += 1u64 }
+        out.push_byte(41u8)
+        return .Some((std.text.from_utf8_lossy(out.view_of()), p))
+    }
+    if c == 66u8 { // backref: B<base62>_
+        let d = rv0_skip_base62_term(s, pos + 1u64)?
+        return .Some(("_", d.1))
+    }
+    rv0_parse_path(s, pos, depth + 1u64)
+}
+
+priv fn rv0_parse_path(s: str, pos: u64, depth: u64) -> Option<(str, u64)> {
+    if depth > 12u64 || pos >= s.len() { return .None }
+    let tag = s.byte(pos)
+    // 'C' = crate root
+    if tag == 67u8 {
+        let d = rv0_skip_opt_disambig(s, pos + 1u64)?
+        let id = rv0_read_ident(s, d.1)?
+        return .Some((id.0, id.1))
+    }
+    // 'M' = inherent impl: <impl-path> <type>
+    if tag == 77u8 {
+        let after_imp = rv0_skip_impl_path(s, pos + 1u64, depth + 1u64)
+        let ty = rv0_parse_type(s, after_imp, depth + 1u64)?
+        return .Some(("<${ty.0}>", ty.1))
+    }
+    // 'X' = trait impl: <impl-path> <type> <path>
+    if tag == 88u8 {
+        let after_imp = rv0_skip_impl_path(s, pos + 1u64, depth + 1u64)
+        let ty = rv0_parse_type(s, after_imp, depth + 1u64)?
+        let tr = rv0_parse_path(s, ty.1, depth + 1u64)?
+        return .Some(("<${ty.0} as ${tr.0}>", tr.1))
+    }
+    // 'Y' = trait def: <type> <path>
+    if tag == 89u8 {
+        let ty = rv0_parse_type(s, pos + 1u64, depth + 1u64)?
+        let tr = rv0_parse_path(s, ty.1, depth + 1u64)?
+        return .Some(("<${ty.0} as ${tr.0}>", tr.1))
+    }
+    // 'N' = nested identifier: <ns> <path> <disambig?> <ident>
+    if tag == 78u8 {
+        if pos + 2u64 >= s.len() { return .None }
+        let ns = s.byte(pos + 1u64)
+        let parent = rv0_parse_path(s, pos + 2u64, depth + 1u64)?
+        let d = rv0_skip_opt_disambig(s, parent.1)?
+        let id = rv0_read_ident(s, d.1)?
+        if ns == 67u8 { // 'C' closure
+            return .Some(("${parent.0}::{closure#${d.0}}", id.1))
+        }
+        if ns == 83u8 { // 'S' shim
+            return .Some(("${parent.0}::{shim:${id.0}}", id.1))
+        }
+        if id.0.len() == 0u64 {
+            return .Some((parent.0, id.1))
+        }
+        return .Some(("${parent.0}::${id.0}", id.1))
+    }
+    // 'I' = generic args: <path> <arg>... E
+    if tag == 73u8 {
+        let base = rv0_parse_path(s, pos + 1u64, depth + 1u64)?
+        let p = base.1
+        let out = std.bytes.Bytes.new()
+        out.push_str(base.0)
+        out.push_byte(60u8)
+        let first = true
+        let guard: u64 = 0u64
+        while (p < s.len() && s.byte(p) != 69u8 && guard < 16u64) {
+            if s.byte(p) == 76u8 { // lifetime skipped
+                let ld = rv0_skip_opt_disambig(s, p + 1u64)?
+                p = ld.1
+                guard += 1u64
+                continue
+            }
+            let arg = rv0_parse_type(s, p, depth + 1u64)?
+            if !first { out.push_str(", ") }
+            out.push_str(arg.0)
+            first = false
+            p = arg.1
+            guard += 1u64
+        }
+        if p < s.len() && s.byte(p) == 69u8 { p += 1u64 }
+        out.push_byte(62u8)
+        return .Some((std.text.from_utf8_lossy(out.view_of()), p))
+    }
+    // 'B' = backref: B<base62>_
+    if tag == 66u8 {
+        let d = rv0_skip_base62_term(s, pos + 1u64)?
+        return .Some(("_", d.1))
+    }
+    .None
+}
+
+priv fn demangle_rust_v0(s: str) -> Option<str> {
+    let pos: u64 = 2u64
+    // Optional decimal encoding version (none for v0)
+    while (pos < s.len() && s.byte(pos) >= 48u8 && s.byte(pos) <= 57u8) {
+        pos += 1u64
+    }
+    let res = rv0_parse_path(s, pos, 0u64)?
+    if res.0.len() == 0u64 { return .None }
+    .Some(res.0)
+}
+
 pub fn demangle_symbol(raw: str) -> str {
     if raw.len() < 3u64 { return raw.clone() }
+    let r = if raw.starts_with("__R") { raw[1..raw.len()].clone() } else { raw.clone() }
+    if r.starts_with("_R") {
+        match demangle_rust_v0(r) {
+            .Some(d) => return d
+            .None => return raw.clone()
+        }
+    }
     let s = if raw.starts_with("__Z") { raw[1..raw.len()].clone() } else { raw.clone() }
     if !s.starts_with("_Z") { return raw.clone() }
 
@@ -74,16 +311,15 @@ pub fn demangle_symbol(raw: str) -> str {
     let parts: Vec<str> = []
     if is_nested {
         pos += 1u64
-        // Optional CV qualifiers K/V/r
         while (pos < s.len() && (s.byte(pos) == 75u8 || s.byte(pos) == 86u8 || s.byte(pos) == 114u8)) {
             pos += 1u64
         }
         let guard: u64 = 0u64
         while (pos < s.len() && s.byte(pos) != 69u8 && guard < 32u64) {
             match read_len_prefixed(s, pos) {
-                .Some(r) => {
-                    parts.push(r.0)
-                    pos = r.1
+                .Some(r2) => {
+                    parts.push(r2.0)
+                    pos = r2.1
                 }
                 .None => break
             }
@@ -92,9 +328,9 @@ pub fn demangle_symbol(raw: str) -> str {
         if pos < s.len() && s.byte(pos) == 69u8 { pos += 1u64 }
     } else {
         match read_len_prefixed(s, pos) {
-            .Some(r) => {
-                parts.push(r.0)
-                pos = r.1
+            .Some(r2) => {
+                parts.push(r2.0)
+                pos = r2.1
             }
             .None => return raw.clone()
         }
@@ -108,7 +344,6 @@ pub fn demangle_symbol(raw: str) -> str {
         out.push_str(clean[i])
     }
 
-    // Decode simple trailing Itanium parameter list (skipping Rust hashes)
     if pos < s.len() && clean.len() == parts.len() {
         let params: Vec<str> = []
         let p = pos
@@ -120,9 +355,9 @@ pub fn demangle_symbol(raw: str) -> str {
                 p += 1u64
             } else {
                 match read_len_prefixed(s, p) {
-                    .Some(r) => {
-                        params.push(r.0)
-                        p = r.1
+                    .Some(r2) => {
+                        params.push(r2.0)
+                        p = r2.1
                     }
                     .None => break
                 }

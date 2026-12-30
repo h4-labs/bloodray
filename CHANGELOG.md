@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0
+- Added `core/gopclntab.blood`: pure-Blood (`caps: []`) Go `pclntab` symbol recovery supporting Go 1.2–1.15 (`0xFFFFFFFB`), Go 1.16–1.17 (`0xFFFFFFFA`), Go 1.18–1.19 (`0xFFFFFFF0`), and Go 1.20+ (`0xFFFFFFF1`) across ELF (`.gopclntab`), Mach-O (`__gopclntab`), and bounded `.rodata`/`.rdata` fallback scans with HashDoS-safe `std.SecureMap` deduplication. Verified recovering 1,769 symbols from a real `-ldflags="-s -w"` stripped Go binary.
+- Expanded `core/demangle.blood` with bounded, zero-panic Rust v0 (`_R...`, RFC 2603) demangling (crate roots, inherent/trait impls, generics, closures, shims, references/slices/tuples, and base62 backrefs) alongside Itanium C++ (`_Z...`) and Rust legacy (`_ZN...h<hash>E`).
+- Upgraded `core/yara.blood` with a single- and multi-line YARA-subset rule file parser and evaluator (`scan --rules <file.yara>`) supporting hex wildcards, quoted literals, `ascii`/`wide`/`nocase`, comments, `any/all/none/N of them`, and `and`/`or`/`not` conditions with zero regex backtracking.
+- Expanded `core/aarch64.blood` (logical immediate, unscaled/pre/post-index and register-offset load/store, AdvSIMD `movi`/vector ALU, `ldr q`, `fmov`) and added `scripts/oracle_cross_arch.py` (`aarch64` `70/70` valid, `riscv64` `45/45` valid via `clang-21` + GNU cross-`objdump` in CI).
+- Added `--arch x86_64|aarch64|riscv64` override for `--raw` flat binary analysis across CLI and MCP.
+- Expanded MCP stdio server (`cli/mcp_server.blood`) and zero-import WASM32 ABI (`wasm/lib.blood`) from 10 to 12 tools/exports (`bray_demangle`, `bray_scan_yara`).
+- Promoted property fuzzing suite to 10 seeded `std.Tape` properties × 200 seeds (2,000 cases) and updated `action.yml` default release to `v1.1.0`.
+
 ## 1.0.1
 - Browser Studio polish: render `IBT/BTI` and `SHSTK/PAC` badges as `N/A` on `wasm32` (since hardware CFI flags do not apply to WebAssembly) and added a 1-click `Copy Mermaid` button to the SVG CFG toolbar.
 

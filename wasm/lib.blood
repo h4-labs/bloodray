@@ -83,3 +83,16 @@ pub fn bray_ir(input: [u8], filename: [u8], section: [u8], max_insns: u32, mut o
     let lim = if max_insns == 0u32 { 256u64 } else { max_insns.to_u64() }
     write_result(bray_ir_out(input, fname, sec, lim, true), mut out_buf)
 }
+
+@export("bray_demangle")
+pub fn bray_demangle(sym_bytes: [u8], mut out_buf: [u8]) -> i32 {
+    let s = std.text.from_utf8_lossy(sym_bytes)
+    write_result(demangle_symbol(s), mut out_buf)
+}
+
+@export("bray_scan_yara")
+pub fn bray_scan_yara(input: [u8], filename: [u8], rules_bytes: [u8], mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let rsrc = std.text.from_utf8_lossy(rules_bytes)
+    write_result(bray_scan_rules(input, fname, rsrc, 16u64), mut out_buf)
+}

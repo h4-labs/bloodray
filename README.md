@@ -11,7 +11,7 @@ flowchart LR
     C --> P["Parsers + entropy + strings + sigs + YARA"]
     C --> D["x86-64 (+AVX2/BMI2) / AArch64 / RV64IM+C / WASM"]
     C --> A["CFG / dominators / loops / xrefs / SCC / Micro-IR / BinDiff / SARIF 2.1.0"]
-    A --> CLI["CLI + 10-tool MCP 2026-07-28 ([.Fs, .Stdio, .Env])"]
+    A --> CLI["CLI + 12-tool MCP 2026-07-28 ([.Fs, .Stdio, .Env])"]
     A --> W["bloodray.wasm (caps: [], 0 host imports)"]
     W --> Web["Offline Interactive Browser Studio"]
 ```
@@ -21,10 +21,10 @@ flowchart LR
 | Layer | Supported |
 |---|---|
 | **Formats** | ELF32/ELF64 (LE/BE), PE32/PE32+ (Windows COFF), Mach-O 64 & Fat/Universal, WebAssembly v1 |
-| **Architectures** | `x86-64` (incl. VEX2/VEX3 AVX/AVX2/BMI1/BMI2), `AArch64` (BTI/PAC), `RISC-V RV64IM+C` (16-bit compressed), `WASM` bytecode |
-| **Analysis** | Recursive/multi-root CFG, Cooper-Harvey-Kennedy dominators, natural loops, McCabe CC, RIP-rel xrefs + string previews, Tarjan SCC call graph, typed Micro-IR + C-like pseudocode, structural BinDiff (imports/sections/mitigations/3-gram Jaccard) |
-| **Security** | 18-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY018`), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, YARA-subset wildcard hex scanner, Itanium C++ / Rust demangling |
-| **Delivery** | Native CLI, 10-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte), offline GitHub Pages Studio |
+| **Architectures** | `x86-64` (incl. VEX2/VEX3 AVX/AVX2/BMI1/BMI2), `AArch64` (BTI/PAC, AdvSIMD/FP), `RISC-V RV64IM+C` (16-bit compressed), `WASM` bytecode |
+| **Analysis** | Recursive/multi-root CFG, Cooper-Harvey-Kennedy dominators, natural loops, McCabe CC, RIP-rel xrefs + string previews, Tarjan SCC call graph, typed Micro-IR + C-like pseudocode, structural BinDiff (imports/sections/mitigations/3-gram Jaccard), stripped Go `pclntab` symbol recovery (Go 1.2–1.20+) |
+| **Security** | 18-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY018`), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, multi-rule YARA-subset engine (hex wildcards, `wide`/`nocase`, boolean conditions), Itanium C++ / Rust legacy (`_ZN`) & v0 (`_R`) demangling |
+| **Delivery** | Native CLI, 12-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte), offline GitHub Pages Studio |
 
 ## Measured Local Performance (Linux x86-64, 859 KB self-ELF / 566 KB WASM)
 
@@ -49,26 +49,27 @@ Measured via `python3 scripts/bench.py ./bloodray ./web/bloodray.wasm` (median o
 Every pull request runs:
 - `blood check` (`caps: []` / `deps: []` / `test_caps: []` enforced by compiler)
 - `blood lint --json` (`0` errors, `0` warnings)
-- `blood test` + `blood test --seeds 100` (`std.Tape` property fuzzing)
+- `blood test` + `blood test --seeds 200` (10 `std.Tape` properties = 2,000 adversarial cases)
 - `tests/run_leak_controls.sh` (10 negative controls rejected with `service_wiring`)
 - `scripts/oracle_x86_64.py` (differential check vs GNU `objdump -d -M intel` on both default and `-mavx2 -mfma -mbmi -mbmi2` GCC builds)
-- `scripts/test_mcp_stdio.py` (MCP `2026-07-28` 10-tool stdio check)
-- Reproducible dual-build `bloodray.wasm` SHA-256 + `scripts/test_wasm_node.mjs` (`0` host imports, self-inspect + self-disasm)
+- `scripts/oracle_cross_arch.py` (`clang-21` AArch64 + RISC-V RV64GC decode coverage + GNU cross-`objdump` boundary check in CI)
+- `scripts/test_mcp_stdio.py` (MCP `2026-07-28` 12-tool stdio check)
+- Reproducible dual-build `bloodray.wasm` SHA-256 + `scripts/test_wasm_node.mjs` (`0` host imports, all 12 exports, `CLI === WASM` parity)
 - `hashgraph-online/blood-scanner` (`v0.17.0` pinned SHA)
 
 ## CLI & MCP Usage
 
 ```sh
 ./bloodray inspect ./binary [--format json|text]
-./bloodray disasm ./binary [--section .text] [--addr 0x1000] [--count 64] [--raw]
-./bloodray cfg ./binary --count 512 --format json|dot|mermaid
+./bloodray disasm ./binary [--section .text] [--addr 0x1000] [--count 64] [--raw] [--arch x86_64|aarch64|riscv64]
+./bloodray cfg ./binary --count 512 [--raw --arch aarch64] --format json|dot|mermaid
 ./bloodray xrefs ./binary --count 1024
 ./bloodray callgraph ./binary --count 2048 --format json|mermaid
 ./bloodray ir ./binary --count 64 --format text|json
 ./bloodray strings ./binary --min-len 6
 ./bloodray sigs ./binary
-./bloodray scan ./binary --pattern "4d 5a ?? 00"
-./bloodray demangle "_ZN3std2io5print17h0123456789abcdefE"
+./bloodray scan ./binary (--pattern "4d 5a ?? 00" | --rules rules.yara)
+./bloodray demangle "_RNvCs123_4core3foo"
 ./bloodray audit ./binary --format sarif|text
 ./bloodray diff ./old.elf ./new.elf --format json|text
 ./bloodray mcp
@@ -77,7 +78,7 @@ Every pull request runs:
 ### GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v0.8.0
+- uses: h4-labs/bloodray@v1.1.0
   with:
     target: dist/app
     baseline: prev/app

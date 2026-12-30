@@ -222,6 +222,16 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
     }
 
+    // Logical (immediate): AND/ORR/EOR/ANDS
+    if (w & 0x1f800000u32) == 0x12000000u32 {
+        let opc = (w >> 29u32) & 3u32
+        let mn = match opc { 0u32 => "and", 1u32 => "orr", 2u32 => "eor", _ => "ands" }
+        let nbit = (w >> 22u32) & 1u32
+        let immr = (w >> 16u32) & 0x3fu32
+        let imms = (w >> 10u32) & 0x3fu32
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, opc != 3u32)}, ${a64_reg(rn, sf, false)}, #b(${nbit}:$immr:$imms)", .Normal, .None, .None, true)
+    }
+
     // ADD/ADDS/SUB/SUBS (shifted register)
     if (w & 0x1f200000u32) == 0x0b000000u32 {
         let is_sub = (w & 0x40000000u32) != 0u32
@@ -287,12 +297,112 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, false)}, [${a64_xreg(rn, true)}, #${hex_u64(imm12)}]", .Normal, .None, .None, true)
     }
 
+    // Load/Store register (register offset): LDR/STR [Xn, Xm/Wm]
+    if (w & 0x3b200c00u32) == 0x38200800u32 {
+        let size = (w >> 30u32) & 3u32
+        let opc = (w >> 22u32) & 3u32
+        let opt = (w >> 13u32) & 7u32
+        let sbit = (w >> 12u32) & 1u32
+        let is_load = (opc & 1u32) != 0u32
+        let is64 = size == 3u32 || (opc == 2u32 && size < 3u32)
+        let mn = if is_load {
+            match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" }
+        } else {
+            match size { 0u32 => "strb", 1u32 => "strh", _ => "str" }
+        }
+        let idx_reg = a64_reg(rm, opt == 3u32 || opt == 7u32, false)
+        let ext = if sbit != 0u32 { ", lsl #$size" } else { "" }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, false)}, [${a64_xreg(rn, true)}, $idx_reg$ext]", .Normal, .None, .None, true)
+    }
+
+    // Load/Store register (unscaled / post-index / pre-index immediate)
+    if (w & 0x3b200000u32) == 0x38000000u32 {
+        let size = (w >> 30u32) & 3u32
+        let opc = (w >> 22u32) & 3u32
+        let mode = (w >> 10u32) & 3u32
+        let simm9 = sext_u32((w >> 12u32) & 0x1ffu32, 9u32)
+        let is_load = (opc & 1u32) != 0u32
+        let is64 = size == 3u32 || (opc == 2u32 && size < 3u32)
+        let mn = if mode == 0u32 {
+            if is_load { match size { 0u32 => "ldurb", 1u32 => "ldurh", _ => "ldur" } }
+            else { match size { 0u32 => "sturb", 1u32 => "sturh", _ => "stur" } }
+        } else {
+            if is_load { match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" } }
+            else { match size { 0u32 => "strb", 1u32 => "strh", _ => "str" } }
+        }
+        let mem = if mode == 1u32 {
+            "[${a64_xreg(rn, true)}], #$simm9"
+        } else if mode == 3u32 {
+            "[${a64_xreg(rn, true)}, #$simm9]!"
+        } else {
+            "[${a64_xreg(rn, true)}, #$simm9]"
+        }
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, false)}, $mem", .Normal, .None, .None, true)
+    }
+
     // Load register (literal PC-relative)
     if (w & 0x3b000000u32) == 0x18000000u32 {
         let opc = (w >> 30u32) & 3u32
         let disp = sext_u32((w >> 5u32) & 0x7ffffu32, 19u32) << 2i64
         let tgt = add_disp_u64(addr, disp)
         return a64_mk(b, pos, addr, "ldr", "${a64_reg(rd, opc == 1u32, false)}, ${hex_u64(tgt)}", .Normal, .None, .Some(tgt), true)
+    }
+
+    // AdvSIMD modified immediate (MOVI / MVNI / BIC / ORR)
+    if (w & 0x9ff80400u32) == 0x0f000400u32 || (w & 0x9f000400u32) == 0x0f000400u32 {
+        let q = (w >> 30u32) & 1u32
+        let op = (w >> 29u32) & 1u32
+        let cmode = (w >> 12u32) & 0xfu32
+        let a = (w >> 16u32) & 0x7u32
+        let b8 = (w >> 5u32) & 0x1fu32
+        let imm8 = (a << 5u32) | b8
+        let vreg = if q != 0u32 { "v$rd.4s" } else { "v$rd.2s" }
+        let mn = if op != 0u32 { "mvni" } else if (cmode & 1u32) != 0u32 && cmode < 12u32 { "orr" } else { "movi" }
+        return a64_mk(b, pos, addr, mn, "$vreg, #${hex_u64(imm8.to_u64())}", .Normal, .None, .None, true)
+    }
+
+    // AdvSIMD Load/Store vector/scalar (LD1/ST1/LDR q)
+    if (w & 0xbf000000u32) == 0x3d000000u32 {
+        let opc = (w >> 22u32) & 3u32
+        let is_load = (opc & 1u32) != 0u32
+        let imm12 = ((w >> 10u32) & 0xfffu32).to_u64() << (if opc >= 2u32 { 4u64 } else { 2u64 })
+        return a64_mk(b, pos, addr, if is_load { "ldr" } else { "str" }, "q$rd, [${a64_xreg(rn, true)}, #${hex_u64(imm12)}]", .Normal, .None, .None, true)
+    }
+
+    // AdvSIMD data-processing (3-same / 2-reg-misc, e.g. add/sub/abs/neg/smax/fadd)
+    if (w & 0x0e000000u32) == 0x0e000000u32 {
+        let q = (w >> 30u32) & 1u32
+        let u = (w >> 29u32) & 1u32
+        let sz = (w >> 22u32) & 3u32
+        let op5 = (w >> 11u32) & 0x1fu32
+        let is_2reg = (w & 0x00200800u32) == 0x00200800u32 && (w & 0x00100000u32) == 0u32
+        let shape = match sz { 0u32 => if q != 0u32 { "16b" } else { "8b" }, 1u32 => if q != 0u32 { "8h" } else { "4h" }, 2u32 => if q != 0u32 { "4s" } else { "2s" }, _ => if q != 0u32 { "2d" } else { "1d" } }
+        if is_2reg {
+            let opc2 = (w >> 12u32) & 0x1fu32
+            let mn = if u == 0u32 && opc2 == 0x0bu32 { "abs" } else if u == 1u32 && opc2 == 0x0bu32 { "neg" } else { "simd2" }
+            return a64_mk(b, pos, addr, mn, "v$rd.$shape, v$rn.$shape", .Normal, .None, .None, true)
+        }
+        let mn = if op5 == 0x10u32 { if u != 0u32 { "sub" } else { "add" } }
+            else if op5 == 0x0cu32 { if u != 0u32 { "umax" } else { "smax" } }
+            else if op5 == 0x0du32 { if u != 0u32 { "umin" } else { "smin" } }
+            else if op5 == 0x13u32 { "mul" }
+            else if (w & 0x20000400u32) == 0x00000400u32 { "addv" }
+            else { "simd" }
+        return a64_mk(b, pos, addr, mn, "v$rd.$shape, v$rn.$shape, v$rm.$shape", .Normal, .None, .None, true)
+    }
+
+    // Floating-point <-> integer / vector lane move (FMOV / UMOV / SMOV)
+    if (w & 0x5f200c00u32) == 0x1e200000u32 {
+        let rmode = (w >> 19u32) & 3u32
+        let op = (w >> 16u32) & 7u32
+        let is_to_gpr = (op & 1u32) == 0u32
+        let ftype = (w >> 22u32) & 3u32
+        let freg = if ftype == 1u32 { "d" } else { "s" }
+        if rmode == 0u32 && (op == 6u32 || op == 7u32) {
+            let ops = if is_to_gpr { "${a64_reg(rd, sf, false)}, $freg$rn" } else { "$freg$rd, ${a64_reg(rn, sf, false)}" }
+            return a64_mk(b, pos, addr, "fmov", ops, .Normal, .None, .None, true)
+        }
+        return a64_mk(b, pos, addr, "fp.cvt", "${a64_reg(rd, sf, false)}, $freg$rn", .Normal, .None, .None, true)
     }
 
     a64_mk(b, pos, addr, "word", hex_u64(w.to_u64()), .Invalid, .None, .None, false)

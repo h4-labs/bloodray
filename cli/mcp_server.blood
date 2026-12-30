@@ -1,8 +1,9 @@
 // Pure-Blood stdio MCP server (JSON-RPC 2.0, newline-delimited).
 // Strict read-only capability ceiling: caps [.Fs, .Stdio, .Env] (zero .Net, zero .Process).
-// Exposes 10 tools:
+// Exposes 12 tools:
 //   bray_inspect, bray_disasm, bray_cfg, bray_xrefs, bray_callgraph,
-//   bray_ir, bray_strings, bray_sigs, bray_audit, bray_diff
+//   bray_ir, bray_strings, bray_sigs, bray_audit, bray_diff,
+//   bray_demangle, bray_scan_yara
 
 pub const MAX_MCP_LINE_BYTES: u64 = 16777216u64
 
@@ -104,13 +105,15 @@ priv fn extract_id_raw(root: std.json.Cursor) -> (str, bool) {
 
 priv fn tools_list_json() -> str {
     let p_file = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to ELF/PE/Mach-O/WASM binary\"}},\"required\":[\"path\"]}"
-    let p_code = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to binary\"},\"section\":{\"type\":\"string\",\"description\":\"Optional section name or raw\"},\"count\":{\"type\":\"integer\",\"description\":\"Max instructions\"}},\"required\":[\"path\"]}"
-    let p_cfg = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to binary\"},\"section\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"},\"format\":{\"type\":\"string\",\"description\":\"json|dot|mermaid\"}},\"required\":[\"path\"]}"
+    let p_code = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to binary\"},\"section\":{\"type\":\"string\",\"description\":\"Optional section name or raw\"},\"arch\":{\"type\":\"string\",\"description\":\"Optional arch override for raw mode: x86_64|aarch64|riscv64\"},\"count\":{\"type\":\"integer\",\"description\":\"Max instructions\"}},\"required\":[\"path\"]}"
+    let p_cfg = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to binary\"},\"section\":{\"type\":\"string\"},\"arch\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"},\"format\":{\"type\":\"string\",\"description\":\"json|dot|mermaid\"}},\"required\":[\"path\"]}"
     let p_str = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"min_len\":{\"type\":\"integer\"},\"count\":{\"type\":\"integer\"}},\"required\":[\"path\"]}"
     let p_diff = "{\"type\":\"object\",\"properties\":{\"path_a\":{\"type\":\"string\"},\"path_b\":{\"type\":\"string\"}},\"required\":[\"path_a\",\"path_b\"]}"
+    let p_dem = "{\"type\":\"object\",\"properties\":{\"symbol\":{\"type\":\"string\",\"description\":\"Itanium C++, Rust legacy (_ZN), or Rust v0 (_R) symbol\"}},\"required\":[\"symbol\"]}"
+    let p_yara = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\",\"description\":\"Hex pattern e.g. 4d 5a ?? 00\"},\"rules_path\":{\"type\":\"string\",\"description\":\"Optional path to multi-rule .yara file\"},\"count\":{\"type\":\"integer\"}},\"required\":[\"path\"]}"
     let out = std.bytes.Bytes.new()
     out.push_str("{\"tools\":[")
-    out.push_str("{\"name\":\"bray_inspect\",\"description\":\"Parse ELF/PE/Mach-O/WASM headers, sections, symbols, imports, exports, entropy, and mitigations.\",\"inputSchema\":$p_file},")
+    out.push_str("{\"name\":\"bray_inspect\",\"description\":\"Parse ELF/PE/Mach-O/WASM headers, sections, symbols (incl. Go pclntab recovery), imports, exports, entropy, and mitigations.\",\"inputSchema\":$p_file},")
     out.push_str("{\"name\":\"bray_disasm\",\"description\":\"Disassemble x86-64 (+AVX2/BMI2), AArch64, RISC-V RV64IM+C, or WASM bytecode.\",\"inputSchema\":$p_code},")
     out.push_str("{\"name\":\"bray_cfg\",\"description\":\"Build CFG with Cooper-Harvey-Kennedy dominators, natural loops, and McCabe complexity.\",\"inputSchema\":$p_cfg},")
     out.push_str("{\"name\":\"bray_xrefs\",\"description\":\"Extract code and RIP-relative data cross-references with string previews.\",\"inputSchema\":$p_code},")
@@ -119,7 +122,9 @@ priv fn tools_list_json() -> str {
     out.push_str("{\"name\":\"bray_strings\",\"description\":\"Extract and classify ASCII and UTF-16LE strings.\",\"inputSchema\":$p_str},")
     out.push_str("{\"name\":\"bray_sigs\",\"description\":\"Scan for XOR-masked cryptographic, packer, and compiler signatures.\",\"inputSchema\":$p_file},")
     out.push_str("{\"name\":\"bray_audit\",\"description\":\"Run 18-rule binary security audit emitting OASIS SARIF 2.1.0 JSON.\",\"inputSchema\":$p_file},")
-    out.push_str("{\"name\":\"bray_diff\",\"description\":\"Structural BinDiff comparing imports, sections, mitigations, and mnemonic 3-gram similarity.\",\"inputSchema\":$p_diff}")
+    out.push_str("{\"name\":\"bray_diff\",\"description\":\"Structural BinDiff comparing imports, sections, mitigations, and mnemonic 3-gram similarity.\",\"inputSchema\":$p_diff},")
+    out.push_str("{\"name\":\"bray_demangle\",\"description\":\"Demangle Itanium C++ (_Z), Rust legacy (_ZN), and Rust v0 (_R) symbols.\",\"inputSchema\":$p_dem},")
+    out.push_str("{\"name\":\"bray_scan_yara\",\"description\":\"Scan binary using hex+wildcard patterns or a multi-rule YARA-subset file.\",\"inputSchema\":$p_yara}")
     out.push_str("]}")
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -143,6 +148,15 @@ priv fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.F
         mcp_tool_text(id_raw, bray_diff_out(ba.view_of(), bb.view_of(), pa, pb, true), false)
         return
     }
+    if tname == "bray_demangle" {
+        let sym = json_str_or(args, "symbol", "")
+        if sym.len() == 0u64 {
+            mcp_tool_text(id_raw, "missing required argument: symbol", true)
+            return
+        }
+        mcp_tool_text(id_raw, demangle_symbol(sym), false)
+        return
+    }
     let path = json_str_or(args, "path", "")
     if path.len() == 0u64 {
         mcp_tool_text(id_raw, "missing required argument: path", true)
@@ -150,13 +164,14 @@ priv fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.F
     }
     let data = mcp_read_bytes(path) ?? { mcp_tool_text(id_raw, "failed to read $path", true); return }
     let sec = json_str_or(args, "section", "")
+    let arch = json_str_or(args, "arch", "")
     let cnt = json_u64_or(args, "count", 256u64)
     let fmt = json_str_or(args, "format", "json")
 
     match tname {
         "bray_inspect" => mcp_tool_text(id_raw, bray_inspect_json(data.view_of(), path), false)
-        "bray_disasm" => mcp_tool_text(id_raw, bray_disasm_section(data.view_of(), path, sec, .None, cnt, true), false)
-        "bray_cfg" => mcp_tool_text(id_raw, bray_cfg_out(data.view_of(), path, sec, cnt, fmt), false)
+        "bray_disasm" => mcp_tool_text(id_raw, bray_disasm_section_arch(data.view_of(), path, sec, .None, cnt, true, arch), false)
+        "bray_cfg" => mcp_tool_text(id_raw, bray_cfg_out_arch(data.view_of(), path, sec, cnt, fmt, arch), false)
         "bray_xrefs" => mcp_tool_text(id_raw, bray_xrefs_json(data.view_of(), path, sec, cnt), false)
         "bray_callgraph" => mcp_tool_text(id_raw, bray_callgraph_out(data.view_of(), path, sec, cnt, fmt), false)
         "bray_ir" => mcp_tool_text(id_raw, bray_ir_out(data.view_of(), path, sec, cnt, true), false)
@@ -166,6 +181,21 @@ priv fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.F
         }
         "bray_sigs" => mcp_tool_text(id_raw, bray_sigs_json(data.view_of(), path), false)
         "bray_audit" => mcp_tool_text(id_raw, bray_audit_sarif(data.view_of(), path), false)
+        "bray_scan_yara" => {
+            let rp = json_str_or(args, "rules_path", "")
+            if rp.len() > 0u64 {
+                let rb = mcp_read_bytes(rp) ?? { mcp_tool_text(id_raw, "failed to read rules file $rp", true); return }
+                let rs = std.text.from_utf8_lossy(rb.view_of())
+                mcp_tool_text(id_raw, bray_scan_rules(data.view_of(), path, rs, cnt), false)
+            } else {
+                let pat = json_str_or(args, "pattern", "")
+                if pat.len() == 0u64 {
+                    mcp_tool_text(id_raw, "bray_scan_yara requires pattern or rules_path", true)
+                } else {
+                    mcp_tool_text(id_raw, bray_scan_pattern(data.view_of(), path, "rule", pat, cnt), false)
+                }
+            }
+        }
         _ => mcp_error(id_raw, true, "-32601", "unknown tool: $tname")
     }
 }
