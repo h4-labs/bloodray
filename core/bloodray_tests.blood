@@ -644,3 +644,97 @@ test "property: multi-rule YARA parser survives arbitrary text" (seed: u64, mut 
     let res = scan_yara_rules(buf.view_of(), rules.view_of(), 4u64)
     assert res.len() == rules.len()
 }
+
+test "elf notes extract build_id, abi_tag, go_build_id, and core markers" {
+    let b = std.bytes.Bytes.new()
+    // Note 1: GNU Build-ID (namesz=4, descsz=4, type=3)
+    b.push_u32_le(4u32); b.push_u32_le(4u32); b.push_u32_le(3u32)
+    b.push_str("GNU"); b.push_byte(0u8)
+    b.push_byte(0xdeu8); b.push_byte(0xadu8); b.push_byte(0xbeu8); b.push_byte(0xefu8)
+    // Note 2: GNU ABI tag (namesz=4, descsz=16, type=1, Linux 3.2.0)
+    b.push_u32_le(4u32); b.push_u32_le(16u32); b.push_u32_le(1u32)
+    b.push_str("GNU"); b.push_byte(0u8)
+    b.push_u32_le(0u32); b.push_u32_le(3u32); b.push_u32_le(2u32); b.push_u32_le(0u32)
+    // Note 3: Go BuildID (namesz=3, descsz=8, type=4)
+    b.push_u32_le(3u32); b.push_u32_le(8u32); b.push_u32_le(4u32)
+    b.push_str("Go"); b.push_byte(0u8); b.push_byte(0u8)
+    b.push_str("abc1234"); b.push_byte(0u8)
+    // Note 4: CORE NT_PRPSINFO (namesz=5, descsz=4, type=3)
+    b.push_u32_le(5u32); b.push_u32_le(4u32); b.push_u32_le(3u32)
+    b.push_str("CORE"); b.push_byte(0u8); b.push_byte(0u8); b.push_byte(0u8); b.push_byte(0u8)
+    b.push_u32_le(0u32)
+    let raw: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { raw.push(v[i]) }
+    let info = empty_binary_info("notes.elf", raw.len(), "", "elf64", "")
+    info.endian = "little"
+    info.sections.push(Section {
+        name: ".note", sec_type: "SHT_NOTE", flags: 2u64, perms: "r--",
+        vaddr: 0x100u64, offset: 0u64, size: raw.len(), entsize: 0u64, entropy_milli: 0u64
+    })
+    extract_elf_notes(raw.view_of(), mut info)
+    assert info.build_id == "deadbeef"
+    assert info.abi_tag == "Linux 3.2.0"
+    assert info.go_build_id == "abc1234"
+    let saw_core = false
+    for w in info.warnings { if w.contains("NT_PRPSINFO") { saw_core = true } }
+    assert saw_core
+}
+
+test "pe rich header xor key, codeview pdb path, and imphash_sha256" {
+    let b = std.bytes.Bytes.new()
+    // DOS header (0x40) with e_lfanew = 0x80
+    b.push_byte(0x4du8); b.push_byte(0x5au8)
+    while (b.len() < 0x3cu64) { b.push_byte(0u8) }
+    b.push_u32_le(0x80u32)
+    // Rich stub: XOR("DanS", 0x12345678) at 0x40, "Rich" + 0x12345678 at 0x50
+    let key: u32 = 0x12345678u32
+    b.push_u32_le(0x536e6144u32 ^ key)
+    b.push_u32_le(key); b.push_u32_le(key); b.push_u32_le(key)
+    b.push_u32_le(0x68636952u32); b.push_u32_le(key)
+    while (b.len() < 0x80u64) { b.push_byte(0u8) }
+    // PE header + COFF + Optional Header PE32+
+    b.push_byte(0x50u8); b.push_byte(0x45u8); b.push_byte(0u8); b.push_byte(0u8)
+    b.push_u16_le(0x8664u16); b.push_u16_le(0u16)
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u32_le(0u32)
+    b.push_u16_le(0xf0u16); b.push_u16_le(0x0022u16)
+    let opt = b.len()
+    b.push_u16_le(0x20bu16)
+    while (b.len() < opt + 60u64) { b.push_byte(0u8) }
+    b.push_u32_le(0x300u32) // SizeOfHeaders
+    while (b.len() < opt + 108u64) { b.push_byte(0u8) }
+    b.push_u32_le(16u32)    // NumberOfRvaAndSizes
+    // Data directories 0..5 empty, index 6 = Debug Directory at 0x200 (28 bytes)
+    while (b.len() < opt + 112u64 + 48u64) { b.push_byte(0u8) }
+    b.push_u32_le(0x200u32); b.push_u32_le(28u32)
+    while (b.len() < 0x200u64) { b.push_byte(0u8) }
+    // IMAGE_DEBUG_DIRECTORY (28 bytes): Type=2 (CodeView), Size=38, PointerToRawData=0x240
+    b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u32_le(0u32)
+    b.push_u32_le(2u32); b.push_u32_le(38u32); b.push_u32_le(0x240u32); b.push_u32_le(0x240u32)
+    while (b.len() < 0x240u64) { b.push_byte(0u8) }
+    // CodeView RSDS: "RSDS" + 16B GUID + 4B age + "C:\\src\\app.pdb\0"
+    b.push_u32_le(0x53445352u32)
+    for _ in 0..20 { b.push_byte(1u8) }
+    b.push_str("C:\\src\\app.pdb"); b.push_byte(0u8)
+    while (b.len() < 0x300u64) { b.push_byte(0u8) }
+    let vec: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { vec.push(v[i]) }
+    let info = inspect_bytes(vec.view_of(), "dbg.exe")
+    assert info.rich_xor_key == "0x12345678"
+    assert info.pdb_path == "C:\\src\\app.pdb"
+    let ih = pe_compute_imphash_sha256(["KERNEL32.dll!CreateFileW", "USER32.dll!MessageBoxA"])
+    assert ih.len() == 64u64
+}
+
+test "property: elf notes parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(160u64)
+    let info = empty_binary_info("fuzz.elf", raw.len(), "", "elf64", "")
+    info.endian = "little"
+    info.sections.push(Section {
+        name: ".note", sec_type: "SHT_NOTE", flags: 2u64, perms: "r--",
+        vaddr: 0x100u64, offset: 0u64, size: raw.len(), entsize: 0u64, entropy_milli: 0u64
+    })
+    extract_elf_notes(raw.view_of(), mut info)
+    assert info.warnings.len() <= 64u64
+}

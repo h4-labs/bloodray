@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+- Added `core/notes.blood`: pure-Blood (`caps: []`) ELF `PT_NOTE`/`SHT_NOTE` forensics parser extracting GNU Build-ID (`NT_GNU_BUILD_ID`), GNU ABI tag (`NT_GNU_ABI_TAG`), Go BuildID (`"Go"` type 4), FDO packaging metadata (`0xcafe1a7e`), and ELF Core note indicators (`NT_PRPSINFO`, `NT_AUXV`, `NT_FILE`).
+- Upgraded `core/pe.blood` with PE **Rich Header** validation & XOR key extraction (`DanS`..`Rich`), **CodeView RSDS PDB path** recovery from the Debug Data Directory, and deterministic **`imphash_sha256`** (lowercased `dll.func` clustering hash, explicitly non-FIPS).
+- Extended `BinaryInfo`, JSON/text emitters, and Browser Studio Overview card with `build_id`, `abi_tag`, `go_build_id`, `pdb_path`, `rich_xor_key`, and `imphash_sha256`.
+- Added unit and 200-seed `std.Tape` property fuzz tests for ELF notes and PE Rich/RSDS/imphash parsing (`31/31` tests, `11/11` properties = `2,200` adversarial cases).
+
 ## 1.2.1
 - Fixed `makeSyntheticElfArch` in Browser Studio (`web/index.html`) where 4 program headers (`0x40..0x120`) overlapped demo code written at `0x100`, corrupting `PT_GNU_PROPERTY`'s `filesz`/`memsz`/`align`; moved demo code and `e_entry` to `0x140`/`0x400140` so `ARM64 + BTI` now reports `IBT/BTI: ON` and `SHSTK/PAC: ON`.
 

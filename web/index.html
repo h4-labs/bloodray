@@ -650,6 +650,18 @@
           el("span", { class: "k", text: "size / entropy" }), el("span", { class: "v", text: `${info.size_bytes.toLocaleString()} B / ${info.entropy} bits/byte` }),
           el("span", { class: "k", text: "sha256" }), el("span", { class: "v", text: info.sha256 }),
           el("span", { class: "k", text: "min_glibc" }), el("span", { class: "v", text: info.min_glibc || "—" }),
+          info.build_id ? el("span", { class: "k", text: "build_id" }) : null,
+          info.build_id ? el("span", { class: "v", text: info.build_id }) : null,
+          info.abi_tag ? el("span", { class: "k", text: "abi_tag" }) : null,
+          info.abi_tag ? el("span", { class: "v", text: info.abi_tag }) : null,
+          info.go_build_id ? el("span", { class: "k", text: "go_build_id" }) : null,
+          info.go_build_id ? el("span", { class: "v", text: info.go_build_id }) : null,
+          info.pdb_path ? el("span", { class: "k", text: "pdb_path" }) : null,
+          info.pdb_path ? el("span", { class: "v", text: info.pdb_path }) : null,
+          info.rich_xor_key ? el("span", { class: "k", text: "rich_xor_key" }) : null,
+          info.rich_xor_key ? el("span", { class: "v", text: info.rich_xor_key }) : null,
+          info.imphash_sha256 ? el("span", { class: "k", text: "imphash_sha256" }) : null,
+          info.imphash_sha256 ? el("span", { class: "v", text: info.imphash_sha256 }) : null,
         ]),
       ]);
 

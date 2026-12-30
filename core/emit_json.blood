@@ -42,6 +42,12 @@ pub fn emit_inspect_json(info: BinaryInfo) -> str {
     push_kv_str(mut out, "interp", info.interp, true)
     push_kv_str(mut out, "soname", info.soname, true)
     push_kv_str(mut out, "min_glibc", info.min_glibc, true)
+    push_kv_str(mut out, "build_id", info.build_id, true)
+    push_kv_str(mut out, "abi_tag", info.abi_tag, true)
+    push_kv_str(mut out, "go_build_id", info.go_build_id, true)
+    push_kv_str(mut out, "pdb_path", info.pdb_path, true)
+    push_kv_str(mut out, "rich_xor_key", info.rich_xor_key, true)
+    push_kv_str(mut out, "imphash_sha256", info.imphash_sha256, true)
     push_kv_str(mut out, "parse_error", info.parse_error, true)
 
     push_kv_key(mut out, "needed", true)
@@ -162,6 +168,12 @@ pub fn emit_inspect_text(info: BinaryInfo) -> str {
     if info.interp.len() > 0u64 { out.push_str("interp: ${info.interp}\n") }
     if info.soname.len() > 0u64 { out.push_str("soname: ${info.soname}\n") }
     if info.min_glibc.len() > 0u64 { out.push_str("min_glibc: ${info.min_glibc}\n") }
+    if info.build_id.len() > 0u64 { out.push_str("build_id: ${info.build_id}\n") }
+    if info.abi_tag.len() > 0u64 { out.push_str("abi_tag: ${info.abi_tag}\n") }
+    if info.go_build_id.len() > 0u64 { out.push_str("go_build_id: ${info.go_build_id}\n") }
+    if info.pdb_path.len() > 0u64 { out.push_str("pdb_path: ${info.pdb_path}\n") }
+    if info.rich_xor_key.len() > 0u64 { out.push_str("rich_xor_key: ${info.rich_xor_key}\n") }
+    if info.imphash_sha256.len() > 0u64 { out.push_str("imphash_sha256: ${info.imphash_sha256} (clustering hash, non-FIPS)\n") }
     if info.needed.len() > 0u64 {
         out.push_str("needed (${info.needed.len()}):")
         for n in info.needed { out.push_str(" $n") }
