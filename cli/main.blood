@@ -24,6 +24,9 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray disasm <file> [--section NAME] [--addr HEX] [--count N] [--raw] [--format json|text]\n")
     write_stdout("  bloodray strings <file> [--min-len N] [--count N] [--format json|text]\n")
     write_stdout("  bloodray sigs <file> [--format json|text]\n")
+    write_stdout("  bloodray cfg <file> [--section NAME] [--count N] [--format json|dot|mermaid]\n")
+    write_stdout("  bloodray xrefs <file> [--section NAME] [--count N]\n")
+    write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--format json|mermaid]\n")
     write_stdout("  bloodray mitigations <file> [--format json|text]\n")
     write_stdout("  bloodray hash <file> [--format json|text]\n")
     write_stdout("  bloodray version\n")
@@ -130,6 +133,35 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         return 2u8
     }
     let data = read_file_bytes(file_path) ?? { return 1u8 }
+    if cmd == "cfg" {
+        if fmt != "json" && fmt != "dot" && fmt != "mermaid" {
+            std.sys.Stdio.eprintln("bloodray: cfg format must be json|dot|mermaid")
+            return 2u8
+        }
+        let sec_arg = if raw_mode { "raw" } else { section }
+        let out = bray_cfg_out(data.view_of(), file_path, sec_arg, max_insns, fmt)
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "xrefs" {
+        let sec_arg = if raw_mode { "raw" } else { section }
+        let out = bray_xrefs_json(data.view_of(), file_path, sec_arg, max_insns)
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "callgraph" {
+        if fmt != "json" && fmt != "mermaid" {
+            std.sys.Stdio.eprintln("bloodray: callgraph format must be json|mermaid")
+            return 2u8
+        }
+        let sec_arg = if raw_mode { "raw" } else { section }
+        let out = bray_callgraph_out(data.view_of(), file_path, sec_arg, max_insns, fmt)
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
     let as_json = fmt == "json"
     if fmt != "json" && fmt != "text" {
         std.sys.Stdio.eprintln("bloodray: unsupported format '$fmt' (expected json|text)")

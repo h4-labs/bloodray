@@ -337,3 +337,51 @@ test "property: wasm bytecode decoder always advances >= 1" (seed: u64, mut rand
     }
     assert pos == end
 }
+
+test "cfg dominators, natural loop detection, and mermaid export" {
+    // 0x1000: xor eax, eax          (bb0: entry)
+    // 0x1002: cmp eax, 10           (bb1: loop header)
+    // 0x1005: jge +4 -> 0x100b      (bb1 -> bb3 exit, or fallthrough bb2)
+    // 0x1007: inc eax               (bb2: loop body / latch)
+    // 0x1009: jmp -9 -> 0x1002      (bb2 -> bb1 back-edge)
+    // 0x100b: ret                   (bb3: exit)
+    let code: [u8; 12] = [
+        0x31u8, 0xc0u8,
+        0x83u8, 0xf8u8, 0x0au8,
+        0x7du8, 0x04u8,
+        0xffu8, 0xc0u8,
+        0xebu8, 0xf7u8,
+        0xc3u8,
+    ]
+    let insns = disasm_x86_64(code, 0x1000u64, 0u64, code.len(), 64u64)
+    let cfg = build_flow_graph("loop_fn", insns.view_of(), code)
+    assert cfg.blocks.len() == 4u64
+    assert cfg.edges.len() == 4u64
+    assert cfg.cyclomatic == 2u64
+    assert cfg.blocks[0].idom_id == 0i64
+    assert cfg.blocks[1].idom_id == 0i64
+    assert cfg.blocks[2].idom_id == 1i64
+    assert cfg.blocks[3].idom_id == 1i64
+    assert cfg.loops.len() == 1u64
+    assert cfg.loops[0].header_id == 1u64
+    assert cfg.loops[0].latch_id == 2u64
+    assert cfg.loops[0].blocks.len() == 2u64
+    let mm = emit_cfg_mermaid(cfg)
+    assert mm.starts_with("flowchart TD")
+}
+
+test "callgraph mutual recursion detection via Tarjan SCC" {
+    let info = empty_binary_info("rec.elf", 0u64, "", "elf64", "")
+    info.symbols.push(Symbol { name: "fn_a", vaddr: 0x1000u64, size: 16u64, bind: "GLOBAL", sym_type: "FUNC", section: ".text", is_import: false, is_export: true, is_dynamic: false })
+    info.symbols.push(Symbol { name: "fn_b", vaddr: 0x2000u64, size: 16u64, bind: "GLOBAL", sym_type: "FUNC", section: ".text", is_import: false, is_export: true, is_dynamic: false })
+    let insns: Vec<Insn> = [
+        Insn { addr: 0x1000u64, bytes_len: 5u64, raw_hex: "", mnemonic: "call", operands: "0x2000", kind: .Call, target: .Some(0x2000u64), rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x2000u64, bytes_len: 5u64, raw_hex: "", mnemonic: "call", operands: "0x1000", kind: .Call, target: .Some(0x1000u64), rip_target: .None, comment: "", valid: true },
+    ]
+    let cg = build_callgraph(info, insns.view_of(), [])
+    assert cg.nodes.len() == 2u64
+    assert cg.edges.len() == 2u64
+    assert cg.has_cycles
+    assert cg.scc_count == 1u64
+    assert cg.nodes[0].is_recursive && cg.nodes[1].is_recursive
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+- Added `core/cfg.blood`: basic block leader recovery, multi-root iterative RPO DFS, Cooper-Harvey-Kennedy immediate dominators, natural loop detection (header/latch/body), multi-component McCabe cyclomatic complexity, and JSON/Graphviz DOT/Mermaid emitters.
+- Added `core/xrefs.blood`: code and RIP-relative data cross-references with automatic `.rodata`/data NUL-terminated string preview and symbol resolution.
+- Added `core/callgraph.blood`: inter-procedural call graph recovery with iterative Tarjan SCC direct/mutual recursion detection and JSON/Mermaid emitters.
+- Added `cfg`, `xrefs`, `callgraph` CLI subcommands and `bray_cfg`, `bray_xrefs`, `bray_callgraph` zero-import WASM exports.
+
 ## 0.2.0
 - Added PE32/PE32+ parser (`core/pe.blood`) with sections, RWX/overlay detection, ILT/IAT imports, exports, TLS directory warning, Authenticode table presence, and mitigation scoring (ASLR, HIGH_ENTROPY_VA, DEP, CFG, NO_SEH).
 - Added Mach-O 64 (LE/BE) and Fat/Universal binary parser (`core/macho.blood`) with `LC_SEGMENT_64`, nested sections, dylibs, unsafe `LC_RPATH` checks, `LC_MAIN`, `LC_SYMTAB`, `LC_CODE_SIGNATURE`, and `LC_ENCRYPTION_INFO_64`.

@@ -1,0 +1,427 @@
+// Control-Flow Graph (CFG) builder, Cooper-Harvey-Kennedy immediate dominators,
+// natural loop detection, cyclomatic complexity, and JSON/DOT/Mermaid emitters (caps: []).
+
+pub const MAX_CFG_BLOCKS: u64 = 512u64
+pub const MAX_CFG_EDGES: u64 = 2048u64
+
+pub struct BasicBlock {
+    pub id: u64
+    pub start_addr: u64
+    pub end_addr: u64
+    pub insn_start: u64
+    pub insn_count: u64
+    pub terminator: str
+    pub idom_id: i64
+    pub rpo: i64
+    pub insn_addrs: Vec<u64>
+}
+
+pub struct CfgEdge {
+    pub src: u64
+    pub dst: u64
+    pub kind: str
+}
+
+pub struct NaturalLoop {
+    pub header_id: u64
+    pub header_addr: u64
+    pub latch_id: u64
+    pub latch_addr: u64
+    pub blocks: Vec<u64>
+}
+
+pub struct CfgReport {
+    pub name: str
+    pub entry: u64
+    pub insn_count: u64
+    pub cyclomatic: u64
+    pub blocks: Vec<BasicBlock>
+    pub edges: Vec<CfgEdge>
+    pub loops: Vec<NaturalLoop>
+}
+
+priv fn dom_dominates(idom: [i64], rpo: [i64], a: u64, b: u64) -> bool {
+    if a == b { return true }
+    let cur: i64 = b.to_i64()
+    let steps: u64 = 0u64
+    while (cur >= 0i64 && steps < idom.len()) {
+        let cu = cur.to_u64()
+        if cu == a { return true }
+        let next = idom[cu]
+        if next == cur || next < 0i64 { return false }
+        if rpo[cu] < 0i64 { return false }
+        cur = next
+        steps += 1u64
+    }
+    false
+}
+
+priv fn dom_intersect(idom: [i64], rpo: [i64], b1_in: u64, b2_in: u64) -> u64 {
+    let f1 = b1_in
+    let f2 = b2_in
+    let guard: u64 = 0u64
+    let max_g = idom.len() * 4u64 + 16u64
+    while (f1 != f2 && guard < max_g) {
+        let r1 = rpo[f1]
+        let r2 = rpo[f2]
+        if r1 < 0i64 || r2 < 0i64 { return 0u64 }
+        if r1 > r2 {
+            let p1 = idom[f1]
+            if p1 < 0i64 || p1.to_u64() == f1 { return 0u64 }
+            f1 = p1.to_u64()
+        } else {
+            let p2 = idom[f2]
+            if p2 < 0i64 || p2.to_u64() == f2 { return 0u64 }
+            f2 = p2.to_u64()
+        }
+        guard += 1u64
+    }
+    f1
+}
+
+/// Builds a CFG over a linear instruction slice (bounded, iterative, zero recursion).
+pub fn build_flow_graph(name: str, insns: [Insn], seed_bytes: [u8]) -> CfgReport {
+    let empty = CfgReport { name: name.clone(), entry: 0u64, insn_count: 0u64, cyclomatic: 1u64, blocks: [], edges: [], loops: [] }
+    if insns.len() == 0u64 { return empty }
+
+    let key = derive_sip_key_bytes("bloodray.cfg.addrs", seed_bytes)
+    let addr_to_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    for i in 0..insns.len() {
+        let k = hex_u64(insns[i].addr)
+        if !addr_to_idx.contains_str(k) {
+            addr_to_idx.insert(k, i)
+        }
+    }
+
+    // 1. Identify basic block leaders
+    let is_leader: Vec<bool> = []
+    for _ in 0..insns.len() { is_leader.push(false) }
+    is_leader[0] = true
+
+    for i in 0..insns.len() {
+        let ins = insns[i]
+        let is_term = ins.kind == .Jump || ins.kind == .CondJump || ins.kind == .Ret || ins.kind == .IndirectJump || ins.kind == .Trap
+        match ins.target {
+            .Some(t) => {
+                if ins.kind == .Jump || ins.kind == .CondJump {
+                    match addr_to_idx.get_cloned_str(hex_u64(t)) {
+                        .Some(ti) => { is_leader[ti] = true }
+                        .None => {}
+                    }
+                }
+            }
+            .None => {}
+        }
+        if is_term && i + 1u64 < insns.len() {
+            is_leader[i + 1u64] = true
+        }
+    }
+
+    // 2. Partition into basic blocks
+    let blocks: Vec<BasicBlock> = []
+    let insn_to_bb: Vec<u64> = []
+    for _ in 0..insns.len() { insn_to_bb.push(0u64) }
+
+    let i: u64 = 0u64
+    while (i < insns.len() && blocks.len() < MAX_CFG_BLOCKS) {
+        let start_i = i
+        let bid = blocks.len()
+        let addrs: Vec<u64> = []
+        let j = i
+        while (j < insns.len()) {
+            if j > start_i && is_leader[j] { break }
+            insn_to_bb[j] = bid
+            addrs.push(insns[j].addr)
+            j += 1u64
+        }
+        let last_ins = insns[j - 1u64]
+        blocks.push(BasicBlock {
+            id: bid
+            start_addr: insns[start_i].addr
+            end_addr: std.u64.wrapping_add(last_ins.addr, last_ins.bytes_len)
+            insn_start: start_i
+            insn_count: j - start_i
+            terminator: insn_kind_str(last_ins.kind)
+            idom_id: -1i64
+            rpo: -1i64
+            insn_addrs: addrs
+        })
+        i = j
+    }
+
+    let nbb = blocks.len()
+    // 3. Build edges
+    let edges: Vec<CfgEdge> = []
+    let succs: Vec<Vec<u64>> = []
+    let preds: Vec<Vec<u64>> = []
+    for _ in 0..nbb {
+        succs.push([])
+        preds.push([])
+    }
+    for bi in 0..nbb {
+        let bb = blocks[bi]
+        let last_idx = bb.insn_start + bb.insn_count - 1u64
+        let last = insns[last_idx]
+        if last.kind == .Jump {
+            match last.target {
+                .Some(t) => match addr_to_idx.get_cloned_str(hex_u64(t)) {
+                    .Some(ti) => {
+                        let dst = insn_to_bb[ti]
+                        if dst < nbb && edges.len() < MAX_CFG_EDGES {
+                            edges.push(CfgEdge { src: bi, dst: dst, kind: "jmp" })
+                            succs[bi].push(dst)
+                            preds[dst].push(bi)
+                        }
+                    }
+                    .None => {}
+                }
+                .None => {}
+            }
+        } else if last.kind == .CondJump {
+            match last.target {
+                .Some(t) => match addr_to_idx.get_cloned_str(hex_u64(t)) {
+                    .Some(ti) => {
+                        let dst = insn_to_bb[ti]
+                        if dst < nbb && edges.len() < MAX_CFG_EDGES {
+                            edges.push(CfgEdge { src: bi, dst: dst, kind: "branch_true" })
+                            succs[bi].push(dst)
+                            preds[dst].push(bi)
+                        }
+                    }
+                    .None => {}
+                }
+                .None => {}
+            }
+            if bi + 1u64 < nbb && edges.len() < MAX_CFG_EDGES {
+                edges.push(CfgEdge { src: bi, dst: bi + 1u64, kind: "branch_false" })
+                succs[bi].push(bi + 1u64)
+                preds[bi + 1u64].push(bi)
+            }
+        } else if last.kind != .Ret && last.kind != .IndirectJump && last.kind != .Trap {
+            if bi + 1u64 < nbb && edges.len() < MAX_CFG_EDGES {
+                edges.push(CfgEdge { src: bi, dst: bi + 1u64, kind: "fallthrough" })
+                succs[bi].push(bi + 1u64)
+                preds[bi + 1u64].push(bi)
+            }
+        }
+    }
+
+    // 4. Iterative DFS postorder -> reverse postorder (RPO) from block 0 (plus unvisited roots for multi-fn slices)
+    let visited: Vec<bool> = []
+    let postorder: Vec<u64> = []
+    let rpo: Vec<i64> = []
+    let idom: Vec<i64> = []
+    for _ in 0..nbb {
+        visited.push(false)
+        rpo.push(-1i64)
+        idom.push(-1i64)
+    }
+    let components: u64 = 0u64
+    let roots: Vec<u64> = []
+    for start in 0..nbb {
+        if visited[start] { continue }
+        if start > 0u64 && preds[start].len() > 0u64 { continue }
+        components += 1u64
+        roots.push(start)
+        let st_node: Vec<u64> = [start]
+        let st_idx: Vec<u64> = [0u64]
+        visited[start] = true
+        while (st_node.len() > 0u64) {
+            let top = st_node.len() - 1u64
+            let u = st_node[top]
+            let ci = st_idx[top]
+            if ci < succs[u].len() {
+                st_idx[top] = ci + 1u64
+                let v = succs[u][ci]
+                if !visited[v] {
+                    visited[v] = true
+                    st_node.push(v)
+                    st_idx.push(0u64)
+                }
+            } else {
+                let _ = st_node.pop() ?? 0u64
+                let _ = st_idx.pop() ?? 0u64
+                postorder.push(u)
+            }
+        }
+    }
+    let rpo_order: Vec<u64> = []
+    let pk = postorder.len()
+    while (pk > 0u64) {
+        pk -= 1u64
+        let node = postorder[pk]
+        rpo[node] = rpo_order.len().to_i64()
+        rpo_order.push(node)
+    }
+
+    // 5. Cooper-Harvey-Kennedy immediate dominators
+    if nbb > 0u64 {
+        for rt in roots { idom[rt] = rt.to_i64() }
+        let changed = true
+        let iter: u64 = 0u64
+        while (changed && iter < 64u64) {
+            changed = false
+            iter += 1u64
+            for ri in 0..rpo_order.len() {
+                let b = rpo_order[ri]
+                if idom[b] == b.to_i64() { continue }
+                let new_idom: i64 = -1i64
+                for p in preds[b] {
+                    if idom[p] >= 0i64 {
+                        if new_idom < 0i64 {
+                            new_idom = p.to_i64()
+                        } else {
+                            new_idom = dom_intersect(idom.view_of(), rpo.view_of(), p, new_idom.to_u64()).to_i64()
+                        }
+                    }
+                }
+                if new_idom >= 0i64 && new_idom != idom[b] {
+                    idom[b] = new_idom
+                    changed = true
+                }
+            }
+        }
+    }
+    for bi in 0..nbb {
+        blocks[bi].idom_id = idom[bi]
+        blocks[bi].rpo = rpo[bi]
+    }
+
+    // 6. Natural loop detection via back-edges (u -> h where h dominates u)
+    let loops: Vec<NaturalLoop> = []
+    for e in edges {
+        if rpo[e.src] >= 0i64 && rpo[e.dst] >= 0i64 && dom_dominates(idom.view_of(), rpo.view_of(), e.dst, e.src) {
+            let in_loop: Vec<bool> = []
+            for _ in 0..nbb { in_loop.push(false) }
+            in_loop[e.dst] = true
+            let work: Vec<u64> = []
+            if e.src != e.dst {
+                in_loop[e.src] = true
+                work.push(e.src)
+            }
+            while (work.len() > 0u64) {
+                let x = work.pop() ?? { break }
+                for p in preds[x] {
+                    if !in_loop[p] {
+                        in_loop[p] = true
+                        work.push(p)
+                    }
+                }
+            }
+            let members: Vec<u64> = []
+            for mi in 0..nbb {
+                if in_loop[mi] { members.push(blocks[mi].start_addr) }
+            }
+            if loops.len() < 128u64 {
+                loops.push(NaturalLoop {
+                    header_id: e.dst
+                    header_addr: blocks[e.dst].start_addr
+                    latch_id: e.src
+                    latch_addr: blocks[e.src].start_addr
+                    blocks: members
+                })
+            }
+        }
+    }
+
+    let comps = if components == 0u64 { 1u64 } else { components }
+    let cc = if edges.len() + 2u64 * comps > nbb { edges.len() + 2u64 * comps - nbb } else { 1u64 }
+    CfgReport {
+        name: name.clone()
+        entry: insns[0].addr
+        insn_count: insns.len()
+        cyclomatic: cc
+        blocks: blocks
+        edges: edges
+        loops: loops
+    }
+}
+
+pub fn emit_cfg_json(path: str, arch: str, graph: CfgReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-cfg/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", path, true)
+    push_kv_str(mut out, "arch", arch, true)
+    push_kv_str(mut out, "name", graph.name, true)
+    push_kv_str(mut out, "entry", hex_u64(graph.entry), true)
+    push_kv_u64(mut out, "insn_count", graph.insn_count, true)
+    push_kv_u64(mut out, "block_count", graph.blocks.len(), true)
+    push_kv_u64(mut out, "edge_count", graph.edges.len(), true)
+    push_kv_u64(mut out, "loop_count", graph.loops.len(), true)
+    push_kv_u64(mut out, "cyclomatic_complexity", graph.cyclomatic, true)
+
+    push_kv_key(mut out, "blocks", true)
+    out.push_byte(91u8)
+    for i in 0..graph.blocks.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let b = graph.blocks[i]
+        out.push_byte(123u8)
+        push_kv_u64(mut out, "id", b.id, false)
+        push_kv_str(mut out, "start", hex_u64(b.start_addr), true)
+        push_kv_str(mut out, "end", hex_u64(b.end_addr), true)
+        push_kv_u64(mut out, "insn_count", b.insn_count, true)
+        push_kv_str(mut out, "terminator", b.terminator, true)
+        push_kv_i64(mut out, "idom", b.idom_id, true)
+        push_kv_i64(mut out, "rpo", b.rpo, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "edges", true)
+    out.push_byte(91u8)
+    for i in 0..graph.edges.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let e = graph.edges[i]
+        out.push_byte(123u8)
+        push_kv_u64(mut out, "src", e.src, false)
+        push_kv_u64(mut out, "dst", e.dst, true)
+        push_kv_str(mut out, "kind", e.kind, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "loops", true)
+    out.push_byte(91u8)
+    for i in 0..graph.loops.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let lp = graph.loops[i]
+        out.push_byte(123u8)
+        push_kv_u64(mut out, "header_id", lp.header_id, false)
+        push_kv_str(mut out, "header", hex_u64(lp.header_addr), true)
+        push_kv_u64(mut out, "latch_id", lp.latch_id, true)
+        push_kv_str(mut out, "latch", hex_u64(lp.latch_addr), true)
+        push_kv_u64(mut out, "block_count", lp.blocks.len(), true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_cfg_dot(graph: CfgReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("digraph bloodray_cfg {\n  node [shape=box fontname=\"monospace\"];\n")
+    for b in graph.blocks {
+        out.push_str("  bb${b.id} [label=\"bb${b.id} ${hex_u64(b.start_addr)}\\n${b.insn_count} insns (${b.terminator})\"];\n")
+    }
+    for e in graph.edges {
+        let color = if e.kind == "branch_true" { "green" } else if e.kind == "branch_false" { "red" } else { "gray" }
+        out.push_str("  bb${e.src} -> bb${e.dst} [color=$color label=\"${e.kind}\"];\n")
+    }
+    out.push_str("}\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_cfg_mermaid(graph: CfgReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("flowchart TD\n")
+    for b in graph.blocks {
+        out.push_str("  bb${b.id}[\"bb${b.id} ${hex_u64(b.start_addr)} (${b.insn_count} insns)\"]\n")
+    }
+    for e in graph.edges {
+        out.push_str("  bb${e.src} -->|${e.kind}| bb${e.dst}\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

@@ -1,0 +1,112 @@
+// Code and RIP-relative data cross-reference (xref) extractor with
+// automatic string-literal and symbol preview annotation (caps: []).
+
+pub const MAX_XREFS: u64 = 4096u64
+
+pub struct Xref {
+    pub from_addr: u64
+    pub to_addr: u64
+    pub kind: str
+    pub sym_name: str
+    pub preview: str
+}
+
+priv fn preview_ro_string(b: [u8], info: BinaryInfo, vaddr: u64) -> str {
+    let off_opt = elf_vaddr_to_offset(info, vaddr)
+    match off_opt {
+        .Some(off) => {
+            if off >= b.len() { return "" }
+            let buf = std.bytes.Bytes.new()
+            let i = off
+            let lim = if b.len() - off > 64u64 { off + 64u64 } else { b.len() }
+            while (i < lim && b[i] != 0u8) {
+                let c = b[i]
+                if c >= 0x20u8 && c <= 0x7eu8 {
+                    buf.push_byte(c)
+                    i += 1u64
+                } else {
+                    return ""
+                }
+            }
+            if buf.len() >= 3u64 {
+                std.text.from_utf8_lossy(buf.view_of())
+            } else {
+                ""
+            }
+        }
+        .None => ""
+    }
+}
+
+pub fn extract_xrefs(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<Xref> {
+    let out: Vec<Xref> = []
+    let key = derive_sip_key_bytes("bloodray.xrefs.syms", b)
+    let sym_map: std.SecureMap<str, str> = std.SecureMap.with_key(key)
+    for sym in info.symbols {
+        if sym.vaddr > 0u64 && sym.name.len() > 0u64 {
+            let k = hex_u64(sym.vaddr)
+            if !sym_map.contains_str(k) {
+                sym_map.insert(k, sym.name.clone())
+            }
+        }
+    }
+
+    for ins in insns {
+        if out.len() >= MAX_XREFS { break }
+        match ins.target {
+            .Some(t) => {
+                let sn = sym_map.get_cloned_str(hex_u64(t)) ?? ""
+                out.push(Xref {
+                    from_addr: ins.addr
+                    to_addr: t
+                    kind: insn_kind_str(ins.kind)
+                    sym_name: sn
+                    preview: ""
+                })
+            }
+            .None => {}
+        }
+        if out.len() >= MAX_XREFS { break }
+        match ins.rip_target {
+            .Some(rt) => {
+                let sn = sym_map.get_cloned_str(hex_u64(rt)) ?? ""
+                let prev = preview_ro_string(b, info, rt)
+                out.push(Xref {
+                    from_addr: ins.addr
+                    to_addr: rt
+                    kind: "rip_data"
+                    sym_name: sn
+                    preview: prev
+                })
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn emit_xrefs_json(path: str, sha: str, xrefs: [Xref]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-xrefs/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", path, true)
+    push_kv_str(mut out, "sha256", sha, true)
+    push_kv_u64(mut out, "count", xrefs.len(), true)
+    push_kv_key(mut out, "xrefs", true)
+    out.push_byte(91u8)
+    for i in 0..xrefs.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let x = xrefs[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "from", hex_u64(x.from_addr), false)
+        push_kv_str(mut out, "to", hex_u64(x.to_addr), true)
+        push_kv_str(mut out, "kind", x.kind, true)
+        push_kv_str(mut out, "symbol", x.sym_name, true)
+        push_kv_str(mut out, "preview", x.preview, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}

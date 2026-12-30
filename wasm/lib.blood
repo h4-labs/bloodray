@@ -51,3 +51,27 @@ pub fn bray_sigs(input: [u8], filename: [u8], mut out_buf: [u8]) -> i32 {
     let fname = std.text.from_utf8_lossy(filename)
     write_result(bray_sigs_json(input, fname), mut out_buf)
 }
+
+@export("bray_cfg")
+pub fn bray_flow_export(input: [u8], filename: [u8], section: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let sec = std.text.from_utf8_lossy(section)
+    let lim = if max_insns == 0u32 { 512u64 } else { max_insns.to_u64() }
+    write_result(bray_cfg_out(input, fname, sec, lim, "json"), mut out_buf)
+}
+
+@export("bray_xrefs")
+pub fn bray_xrefs(input: [u8], filename: [u8], section: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let sec = std.text.from_utf8_lossy(section)
+    let lim = if max_insns == 0u32 { 1024u64 } else { max_insns.to_u64() }
+    write_result(bray_xrefs_json(input, fname, sec, lim), mut out_buf)
+}
+
+@export("bray_callgraph")
+pub fn bray_callgraph(input: [u8], filename: [u8], section: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let sec = std.text.from_utf8_lossy(section)
+    let lim = if max_insns == 0u32 { 1024u64 } else { max_insns.to_u64() }
+    write_result(bray_callgraph_out(input, fname, sec, lim, "json"), mut out_buf)
+}

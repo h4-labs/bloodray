@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -54,6 +54,136 @@ pub fn bray_sigs_json(b: [u8], path: str) -> str {
     let sha = sha256_hex(b)
     let matches = scan_signatures(b)
     emit_sigs_json(path, sha, matches.view_of())
+}
+
+priv fn decode_code_insns(b: [u8], path: str, target_section: str, max_insns: u64) -> (BinaryInfo, Vec<Insn>, str, str) {
+    let info = inspect_bytes(b, path)
+    let lim = if max_insns == 0u64 { 2048u64 } else if max_insns > 16384u64 { 16384u64 } else { max_insns }
+    if info.parse_error.len() > 0u64 {
+        let pe = info.parse_error.clone()
+        return (info, [], "", pe)
+    }
+    let fmt = info.format.clone()
+    let arch = info.arch.clone()
+    if fmt == "wasm32" {
+        let found = false
+        let off: u64 = 0u64
+        let sz: u64 = 0u64
+        for sec in info.sections {
+            if sec.name == "code" && sec.size > 0u64 {
+                off = sec.offset
+                sz = sec.size
+                found = true
+                break
+            }
+        }
+        if found {
+            let insns = disasm_wasm_code(b, off, sz, lim)
+            return (info, insns, "code", "")
+        }
+        return (info, [], "code", "no WASM code section found")
+    }
+    if arch == "x86_64" {
+        if fmt == "elf64" || fmt == "elf32" {
+            if target_section.len() > 0u64 {
+                let found = false
+                let va: u64 = 0u64
+                let off: u64 = 0u64
+                let sz: u64 = 0u64
+                let sname = ""
+                for sec in info.sections {
+                    if sec.name == target_section && sec.sec_type != "SHT_NOBITS" && sec.offset < b.len() {
+                        let avail = b.len() - sec.offset
+                        va = sec.vaddr
+                        off = sec.offset
+                        sz = if sec.size < avail { sec.size } else { avail }
+                        sname = sec.name.clone()
+                        found = true
+                        break
+                    }
+                }
+                if found {
+                    let insns = disasm_x86_64(b, va, off, sz, lim)
+                    return (info, insns, sname, "")
+                }
+                return (info, [], target_section.clone(), "section '$target_section' not found")
+            }
+            match find_default_code_range(info, b.len()) {
+                .Some(r) => {
+                    let insns = disasm_x86_64(b, r.0, r.1, r.2, lim)
+                    return (info, insns, r.3, "")
+                }
+                .None => return (info, [], "", "no executable code section found")
+            }
+        }
+        if fmt == "pe32+" || fmt == "pe32" || fmt == "macho64" || fmt == "macho64-fat" {
+            let want = if target_section.len() > 0u64 {
+                target_section.clone()
+            } else if fmt.starts_with("pe") {
+                ".text"
+            } else {
+                "__TEXT.__text"
+            }
+            let found = false
+            let va: u64 = 0u64
+            let off: u64 = 0u64
+            let sz: u64 = 0u64
+            let sname = ""
+            for sec in info.sections {
+                if sec.name == want && sec.size > 0u64 && sec.offset < b.len() {
+                    let avail = b.len() - sec.offset
+                    off = sec.offset
+                    sz = if sec.size < avail { sec.size } else { avail }
+                    va = if fmt.starts_with("pe") { std.u64.wrapping_add(info.image_base, sec.vaddr) } else { sec.vaddr }
+                    sname = sec.name.clone()
+                    found = true
+                    break
+                }
+            }
+            if found {
+                let insns = disasm_x86_64(b, va, off, sz, lim)
+                return (info, insns, sname, "")
+            }
+            return (info, [], want, "section '$target_section' not found")
+        }
+    }
+    if target_section == "raw" {
+        let insns = disasm_x86_64(b, 0u64, 0u64, b.len(), lim)
+        return (info, insns, "raw", "")
+    }
+    (info, [], "", "CFG/xref analysis requires x86_64 or wasm32 (got $arch)")
+}
+
+pub fn bray_cfg_out(b: [u8], path: str, target_section: str, max_insns: u64, fmt: str) -> str {
+    let res = decode_code_insns(b, path, target_section, max_insns)
+    if res.3.len() > 0u64 && fmt == "json" {
+        let out = std.bytes.Bytes.new()
+        out.push_byte(123u8)
+        push_kv_str(mut out, "schema", "bloodray-cfg/v1", false)
+        push_kv_str(mut out, "version", VERSION, true)
+        push_kv_str(mut out, "path", path, true)
+        push_kv_str(mut out, "error", res.3, true)
+        out.push_byte(125u8)
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    if res.3.len() > 0u64 { return "bloodray cfg error: ${res.3}\n" }
+    let cfg = build_flow_graph(res.2, res.1.view_of(), b)
+    if fmt == "dot" { return emit_cfg_dot(cfg) }
+    if fmt == "mermaid" { return emit_cfg_mermaid(cfg) }
+    emit_cfg_json(path, res.0.arch, cfg)
+}
+
+pub fn bray_xrefs_json(b: [u8], path: str, target_section: str, max_insns: u64) -> str {
+    let res = decode_code_insns(b, path, target_section, max_insns)
+    let xrefs = extract_xrefs(b, res.0, res.1.view_of())
+    emit_xrefs_json(path, res.0.sha256, xrefs.view_of())
+}
+
+pub fn bray_callgraph_out(b: [u8], path: str, target_section: str, max_insns: u64, fmt: str) -> str {
+    let res = decode_code_insns(b, path, target_section, max_insns)
+    let cg = build_callgraph(res.0, res.1.view_of(), b)
+    if fmt == "mermaid" { return emit_callgraph_mermaid(cg) }
+    emit_callgraph_json(path, res.0.sha256, cg)
 }
 
 pub fn bray_inspect_json(b: [u8], path: str) -> str {
