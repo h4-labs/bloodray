@@ -738,3 +738,59 @@ test "property: elf notes parser survives arbitrary bytes" (seed: u64, mut rando
     extract_elf_notes(raw.view_of(), mut info)
     assert info.warnings.len() <= 64u64
 }
+
+test "macho64 codesignature superblob flags, identifier, and risky entitlements" {
+    let b = std.bytes.Bytes.new()
+    // Build embedded signature SuperBlob (big-endian): 2 slots (CodeDirectory + Entitlements)
+    let ident = "com.example.tool"
+    let cd_len: u32 = 44u32 + ident.len().to_u32() + 1u32
+    let ent_xml = "<dict><key>com.apple.security.get-task-allow</key><true/><key>com.apple.security.cs.disable-library-validation</key><true/></dict>"
+    let ent_len: u32 = 8u32 + ent_xml.len().to_u32() + 1u32
+    let slot0_off: u32 = 28u32 // 12B hdr + 2*8B index
+    let slot1_off: u32 = slot0_off + cd_len
+    let total_len: u32 = slot1_off + ent_len
+    b.push_u32_be(0xfade0cc0u32) // CSMAGIC_EMBEDDED_SIGNATURE
+    b.push_u32_be(total_len)
+    b.push_u32_be(2u32)
+    b.push_u32_be(0u32); b.push_u32_be(slot0_off) // CSSLOT_CODEDIRECTORY
+    b.push_u32_be(5u32); b.push_u32_be(slot1_off) // CSSLOT_ENTITLEMENTS
+    // CodeDirectory blob
+    b.push_u32_be(0xfade0c02u32); b.push_u32_be(cd_len)
+    b.push_u32_be(0x20400u32)   // version
+    b.push_u32_be(0x00010202u32) // CS_ADHOC | CS_KILL | CS_RUNTIME
+    b.push_u32_be(0u32)         // hashOffset
+    b.push_u32_be(44u32)        // identOffset
+    while (b.len() < slot0_off.to_u64() + 44u64) { b.push_byte(0u8) }
+    b.push_str(ident); b.push_byte(0u8)
+    // Entitlements blob
+    b.push_u32_be(0xfade7171u32); b.push_u32_be(ent_len)
+    b.push_str(ent_xml); b.push_byte(0u8)
+    let raw: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { raw.push(v[i]) }
+    let info = empty_binary_info("app.macho", raw.len(), "", "macho64", "")
+    parse_macho_codesig(raw.view_of(), 0u64, raw.len(), 0u64, raw.len(), mut info)
+    assert info.soname == "com.example.tool"
+    let saw_adhoc = false
+    let saw_gta = false
+    let saw_dlv = false
+    let saw_rt = false
+    for w in info.warnings {
+        if w.contains("CS_ADHOC") { saw_adhoc = true }
+        if w.contains("get-task-allow") { saw_gta = true }
+        if w.contains("disable-library-validation") { saw_dlv = true }
+    }
+    for n in info.mitigations.notes {
+        if n.contains("CS_RUNTIME") { saw_rt = true }
+    }
+    assert saw_adhoc && saw_gta && saw_dlv && saw_rt
+}
+
+test "property: macho codesig parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(160u64)
+    let buf: Vec<u8> = [0xfau8, 0xdeu8, 0x0cu8, 0xc0u8]
+    for i in 0..raw.len() { buf.push(raw[i]) }
+    let info = empty_binary_info("fuzz.macho", buf.len(), "", "macho64", "")
+    parse_macho_codesig(buf.view_of(), 0u64, buf.len(), 0u64, buf.len(), mut info)
+    assert info.warnings.len() <= 64u64
+}

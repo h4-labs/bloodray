@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+- Upgraded `core/macho.blood` with a pure-Blood (`caps: []`) `LC_CODE_SIGNATURE` SuperBlob forensics parser: decodes `CodeDirectory` signing identifier and flags (`CS_ADHOC`, `CS_RUNTIME` Hardened Runtime, `CS_KILL`) plus embedded entitlements (`CSMAGIC_EMBEDDED_ENTITLEMENTS`) flagging risky capabilities (`get-task-allow`, `disable-library-validation`, `allow-unsigned-executable-memory`, `allow-dyld-environment-variables`, `allow-jit`).
+- Added unit and 200-seed `std.Tape` property fuzz tests (`34/34` tests, `12/12` properties = `2,400` adversarial cases).
+
 ## 1.3.0
 - Added `core/notes.blood`: pure-Blood (`caps: []`) ELF `PT_NOTE`/`SHT_NOTE` forensics parser extracting GNU Build-ID (`NT_GNU_BUILD_ID`), GNU ABI tag (`NT_GNU_ABI_TAG`), Go BuildID (`"Go"` type 4), FDO packaging metadata (`0xcafe1a7e`), and ELF Core note indicators (`NT_PRPSINFO`, `NT_AUXV`, `NT_FILE`).
 - Upgraded `core/pe.blood` with PE **Rich Header** validation & XOR key extraction (`DanS`..`Rich`), **CodeView RSDS PDB path** recovery from the Debug Data Directory, and deterministic **`imphash_sha256`** (lowercased `dll.func` clustering hash, explicitly non-FIPS).

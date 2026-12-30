@@ -35,6 +35,70 @@ priv fn is_unsafe_macho_rpath(s: str) -> bool {
     s == "." || s == "./" || s.starts_with("/tmp") || s.contains("@executable_path/..") || s.contains("@loader_path/..")
 }
 
+priv fn parse_macho_codesig(b: [u8], base_off: u64, s_end: u64, dataoff: u64, datasize: u64, mut info: BinaryInfo) {
+    let cs_off = base_off + dataoff
+    if datasize < 12u64 || datasize > 16777216u64 || !range_ok(s_end, cs_off, datasize) { return }
+    let magic = rd_u32_be(b, cs_off) ?? 0u32
+    if magic != 0xfade0cc0u32 { return } // CSMAGIC_EMBEDDED_SIGNATURE
+    let sb_len = (rd_u32_be(b, cs_off + 4u64) ?? 0u32).to_u64()
+    let count = (rd_u32_be(b, cs_off + 8u64) ?? 0u32).to_u64()
+    if sb_len < 12u64 || sb_len > datasize || count > 64u64 { return }
+    let sb_end = cs_off + sb_len
+    for i in 0..count {
+        let idx_off = cs_off + 12u64 + i * 8u64
+        if !range_ok(sb_end, idx_off, 8u64) { break }
+        let slot_off = (rd_u32_be(b, idx_off + 4u64) ?? 0u32).to_u64()
+        if slot_off >= sb_len { continue }
+        let blob_off = cs_off + slot_off
+        if !range_ok(sb_end, blob_off, 8u64) { continue }
+        let bmagic = rd_u32_be(b, blob_off) ?? 0u32
+        let blen = (rd_u32_be(b, blob_off + 4u64) ?? 0u32).to_u64()
+        if blen < 8u64 || !range_ok(sb_end, blob_off, blen) { continue }
+
+        if bmagic == 0xfade0c02u32 && blen >= 44u64 {
+            // CSMAGIC_CODEDIRECTORY
+            let cd_flags = rd_u32_be(b, blob_off + 12u64) ?? 0u32
+            let ident_off = (rd_u32_be(b, blob_off + 20u64) ?? 0u32).to_u64()
+            if ident_off > 0u64 && ident_off < blen {
+                let id_str = rd_cstr(b, blob_off + ident_off, blen - ident_off)
+                if id_str.len() > 0u64 && info.soname.len() == 0u64 {
+                    info.soname = id_str.clone()
+                }
+                if id_str.len() > 0u64 {
+                    info.mitigations.notes.push("CodeSig identifier: $id_str")
+                }
+            }
+            if (cd_flags & 0x00000002u32) != 0u32 {
+                info.warnings.push("Mach-O signed ad-hoc (CS_ADHOC)")
+            }
+            if (cd_flags & 0x00010000u32) != 0u32 {
+                info.mitigations.notes.push("Hardened Runtime (CS_RUNTIME) enabled")
+            }
+            if (cd_flags & 0x00000200u32) != 0u32 {
+                info.mitigations.notes.push("CodeSig CS_KILL enabled")
+            }
+        } else if bmagic == 0xfade7171u32 && blen > 8u64 && blen <= 65536u64 {
+            // CSMAGIC_EMBEDDED_ENTITLEMENTS (XML plist)
+            let xml = rd_cstr(b, blob_off + 8u64, blen - 8u64)
+            if xml.contains("get-task-allow") {
+                info.warnings.push("Mach-O entitlement: get-task-allow (debugger attach allowed)")
+            }
+            if xml.contains("disable-library-validation") {
+                info.warnings.push("Mach-O entitlement: disable-library-validation")
+            }
+            if xml.contains("allow-unsigned-executable-memory") {
+                info.warnings.push("Mach-O entitlement: allow-unsigned-executable-memory")
+            }
+            if xml.contains("allow-dyld-environment-variables") {
+                info.warnings.push("Mach-O entitlement: allow-dyld-environment-variables")
+            }
+            if xml.contains("allow-jit") {
+                info.warnings.push("Mach-O entitlement: allow-jit")
+            }
+        }
+    }
+}
+
 priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_len: u64, le: bool) -> BinaryInfo {
     if !range_ok(b.len(), base_off, 32u64) || slice_len < 32u64 {
         return empty_binary_info(path, b.len(), sha, "macho64", "truncated Mach-O 64 header")
@@ -166,6 +230,11 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
             nsyms = (rd_u32(b, pos + 12u64, le) ?? 0u32).to_u64()
             stroff = (rd_u32(b, pos + 16u64, le) ?? 0u32).to_u64()
             strsize = (rd_u32(b, pos + 20u64, le) ?? 0u32).to_u64()
+        } else if cmd == 0x1du32 && cmdsize >= 16u64 {
+            is_signed = true
+            let cs_dataoff = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()
+            let cs_datasize = (rd_u32(b, pos + 12u64, le) ?? 0u32).to_u64()
+            parse_macho_codesig(b, base_off, s_end, cs_dataoff, cs_datasize, mut info)
         } else if cmd == 0x1du32 {
             is_signed = true
         } else if cmd == 0x2cu32 && cmdsize >= 20u64 {
