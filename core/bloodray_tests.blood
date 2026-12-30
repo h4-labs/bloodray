@@ -982,7 +982,7 @@ test "structured decompiler recovers while loop and negates conditions" {
 test "property: structured decompiler survives arbitrary raw x86_64 bytes" (seed: u64, mut random: std.Tape) {
     let raw = random.bytes(96u64)
     let code = bray_decompile_out(raw.view_of(), "fuzz.bin", "raw", 48u64, false, "x86_64")
-    assert code.contains("fn raw()")
+    assert code.contains("fn raw(")
 }
 
 test "macho64 LC_UUID, LC_LOAD_DYLINKER, and LC_BUILD_VERSION metadata" {
@@ -1257,4 +1257,27 @@ test "property: macho LC_FUNCTION_STARTS survives arbitrary bytes" (seed: u64, m
     let off = if raw.len() > 0u64 { seed % raw.len() } else { 0u64 }
     let _ = parse_macho_func_starts(raw.view_of(), off, raw.len() - off, 0x100000000u64, raw.len(), mut info)
     assert info.symbols.len() <= MAX_SYMBOLS
+}
+
+test "decompiler infers live-in ABI parameters across x86_64 and aarch64" {
+    let s1: Vec<IrStmt> = [
+        IrStmt { addr: 0x100u64, op: "asm", dst: "movdqu", src: "xmm1, xmmword ptr [rsi]", pseudo: "", note: "" },
+        IrStmt { addr: 0x104u64, op: "asm", dst: "movdqu", src: "xmm0, xmmword ptr [rdi]", pseudo: "", note: "" },
+        IrStmt { addr: 0x108u64, op: "ret", dst: "", src: "", pseudo: "return;", note: "" },
+    ]
+    assert infer_abi_params("x86_64", s1.view_of()) == "rdi, rsi"
+
+    // Defined before use => NOT a parameter
+    let s2: Vec<IrStmt> = [
+        IrStmt { addr: 0x100u64, op: "assign", dst: "rdi", src: "0", pseudo: "rdi = 0;", note: "" },
+        IrStmt { addr: 0x104u64, op: "assign", dst: "rax", src: "rdi", pseudo: "rax = rdi;", note: "" },
+        IrStmt { addr: 0x108u64, op: "ret", dst: "", src: "", pseudo: "return;", note: "" },
+    ]
+    assert infer_abi_params("x86_64", s2.view_of()) == ""
+
+    let s3: Vec<IrStmt> = [
+        IrStmt { addr: 0x100u64, op: "alu", dst: "x0", src: "w1", pseudo: "x0 += w1;", note: "" },
+        IrStmt { addr: 0x104u64, op: "ret", dst: "", src: "", pseudo: "return;", note: "" },
+    ]
+    assert infer_abi_params("aarch64", s3.view_of()) == "x0, x1"
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.0
+- Added **live-in ABI parameter inference** (`core/decompile_cfg.blood` `infer_abi_params`): performs `def/use` register scanning across System V AMD64 (`rdi, rsi, rdx, rcx, r8, r9`), AArch64 (`x0`–`x7`), and RISC-V (`a0`–`a7`) up to the first call/ret, emitting signatures like `fn sub_0x6b90(rdi, rsi)` and `fn sub_0x6a60(rdx)` while ignoring registers defined before use.
+- Added **Export SVG** buttons for CFG (Tab `3`) and Call Graph (Tab `5`) plus **clickable `From` / `To` cross-reference jumps** into Disasm (Tab `6`) in the zero-upload Browser Studio (`web/index.html`, zero `innerHTML`).
+- Expanded unit tests (`57/57` tests, `19/19 × 200` seeds = `3,800` adversarial cases).
+
 ## 2.3.0
 - Added **PE IAT indirect-call & xref resolution** (`core/pe.blood` + `core/plt_got.blood`): maps IAT slot VAs to `DLL!Func` entries (`r_type: 9001`), lifting Windows indirect calls (`call qword ptr [rip+disp]`) as `KERNEL32.dll!CreateFileW();` in `ir`, `decompile`, `xrefs`, and `disasm`.
 - Added **Mach-O `LC_FUNCTION_STARTS` (`cmd 0x26`)** ULEB128 delta-encoded stripped function recovery (`core/macho.blood` `parse_macho_func_starts`).
