@@ -97,74 +97,81 @@ def main():
 
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "sample.c")
-        exe = os.path.join(td, "sample.elf")
         with open(src, "w") as f:
             f.write(SAMPLE_C)
-        subprocess.run([cc, "-O2", "-fPIE", "-pie", src, "-o", exe], check=True)
+        configs = [
+            ("default", [cc, "-O2", "-fPIE", "-pie", src]),
+            ("avx2", [cc, "-O2", "-mavx2", "-mfma", "-mbmi", "-mbmi2", "-fPIE", "-pie", src]),
+        ]
+        for label, cmd in configs:
+            exe = os.path.join(td, f"sample_{label}.elf")
+            subprocess.run(cmd + ["-o", exe], check=True)
+            verify_binary(bray, exe, label)
 
-        ref = parse_objdump(exe)
-        out = subprocess.run(
-            [bray, "disasm", exe, "--section", ".text", "--count", "4096"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        got = json.loads(out.stdout)
-        if got.get("error"):
-            print("FAIL: bloodray error:", got["error"], file=sys.stderr)
-            sys.exit(1)
 
-        total = len(got["instructions"])
-        if total < 20:
-            print(f"FAIL: expected >= 20 decoded insns, got {total}", file=sys.stderr)
-            sys.exit(1)
+def verify_binary(bray, exe, label):
+    ref = parse_objdump(exe)
+    out = subprocess.run(
+        [bray, "disasm", exe, "--section", ".text", "--count", "4096"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    got = json.loads(out.stdout)
+    if got.get("error"):
+        print(f"FAIL [{label}]: bloodray error:", got["error"], file=sys.stderr)
+        sys.exit(1)
 
-        len_mismatches = []
-        target_mismatches = []
-        invalid_count = 0
-        for ins in got["instructions"]:
-            addr = int(ins["addr"], 16)
-            if not ins["valid"]:
-                invalid_count += 1
-            if addr not in ref:
-                len_mismatches.append((hex(addr), ins["bytes"], "addr not in objdump"))
-                continue
-            r_len, r_raw, r_mnem, r_ops = ref[addr]
-            if ins["len"] != r_len or ins["bytes"] != r_raw:
-                len_mismatches.append(
-                    (hex(addr), f"got {ins['bytes']} ({ins['len']})", f"ref {r_raw} ({r_len}) {r_mnem} {r_ops}")
-                )
-            if ins["kind"] in ("call", "jmp", "jcc") and ins["target"] is not None:
-                m_tgt = re.match(r"([0-9a-f]+)", r_ops)
-                if m_tgt:
-                    ref_tgt = int(m_tgt.group(1), 16)
-                    got_tgt = int(ins["target"], 16)
-                    if got_tgt != ref_tgt:
-                        target_mismatches.append((hex(addr), ins["mnemonic"], hex(got_tgt), hex(ref_tgt)))
+    total = len(got["instructions"])
+    if total < 20:
+        print(f"FAIL [{label}]: expected >= 20 decoded insns, got {total}", file=sys.stderr)
+        sys.exit(1)
 
-        # Also inspect the synthetic ELF with readelf consistency check
-        ins_res = subprocess.run(
-            [bray, "inspect", exe], check=True, capture_output=True, text=True
-        )
-        insp = json.loads(ins_res.stdout)
-        if insp["format"] != "elf64" or insp["arch"] != "x86_64" or not insp["mitigations"]["pie"]:
-            print("FAIL: unexpected inspect metadata:", insp["format"], insp["arch"], insp["mitigations"], file=sys.stderr)
-            sys.exit(1)
+    len_mismatches = []
+    target_mismatches = []
+    invalid_count = 0
+    for ins in got["instructions"]:
+        addr = int(ins["addr"], 16)
+        if not ins["valid"]:
+            invalid_count += 1
+        if addr not in ref:
+            len_mismatches.append((hex(addr), ins["bytes"], "addr not in objdump"))
+            continue
+        r_len, r_raw, r_mnem, r_ops = ref[addr]
+        if ins["len"] != r_len or ins["bytes"] != r_raw:
+            len_mismatches.append(
+                (hex(addr), f"got {ins['bytes']} ({ins['len']})", f"ref {r_raw} ({r_len}) {r_mnem} {r_ops}")
+            )
+        if ins["kind"] in ("call", "jmp", "jcc") and ins["target"] is not None:
+            m_tgt = re.match(r"([0-9a-f]+)", r_ops)
+            if m_tgt:
+                ref_tgt = int(m_tgt.group(1), 16)
+                got_tgt = int(ins["target"], 16)
+                if got_tgt != ref_tgt:
+                    target_mismatches.append((hex(addr), ins["mnemonic"], hex(got_tgt), hex(ref_tgt)))
 
-        print(f"oracle_x86_64: decoded={total}, ref={len(ref)}, invalid={invalid_count}, len_mismatch={len(len_mismatches)}, target_mismatch={len(target_mismatches)}")
-        if len_mismatches:
-            for item in len_mismatches[:10]:
-                print("  LEN MISMATCH:", item, file=sys.stderr)
-            sys.exit(1)
-        if target_mismatches:
-            for item in target_mismatches[:10]:
-                print("  TARGET MISMATCH:", item, file=sys.stderr)
-            sys.exit(1)
-        if invalid_count > 0:
-            bad = [i for i in got["instructions"] if not i["valid"]][:10]
-            print("  INVALID:", bad, file=sys.stderr)
-            sys.exit(1)
-        print("PASS: x86-64 differential oracle matched GNU objdump 100% on boundaries & branch targets")
+    ins_res = subprocess.run(
+        [bray, "inspect", exe], check=True, capture_output=True, text=True
+    )
+    insp = json.loads(ins_res.stdout)
+    if insp["format"] != "elf64" or insp["arch"] != "x86_64" or not insp["mitigations"]["pie"]:
+        print(f"FAIL [{label}]: unexpected inspect metadata:", insp["format"], insp["arch"], insp["mitigations"], file=sys.stderr)
+        sys.exit(1)
+
+    print(f"oracle_x86_64[{label}]: decoded={total}, ref={len(ref)}, invalid={invalid_count}, len_mismatch={len(len_mismatches)}, target_mismatch={len(target_mismatches)}")
+    if len_mismatches:
+        for item in len_mismatches[:10]:
+            print("  LEN MISMATCH:", item, file=sys.stderr)
+        sys.exit(1)
+    if target_mismatches:
+        for item in target_mismatches[:10]:
+            print("  TARGET MISMATCH:", item, file=sys.stderr)
+        sys.exit(1)
+    if invalid_count > 0:
+        bad = [i for i in got["instructions"] if not i["valid"]][:10]
+        print("  INVALID:", bad, file=sys.stderr)
+        sys.exit(1)
+    print(f"PASS [{label}]: x86-64 differential oracle matched GNU objdump 100%")
 
 
 if __name__ == "__main__":

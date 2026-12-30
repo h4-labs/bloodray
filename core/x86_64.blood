@@ -399,6 +399,94 @@ priv fn sse_pfx_suffix(has_66: bool, has_f2: bool, has_f3: bool, op: u8) -> str 
     }
 }
 
+priv fn vec_reg_name(r: u8, vex_l: bool) -> str {
+    if vex_l { "ymm${r & 15u8}" } else { "xmm${r & 15u8}" }
+}
+
+priv fn vex_op_name(map_sel: u8, op: u8, pp: u8, vex_l: bool) -> str {
+    if map_sel == 1u8 {
+        return match op {
+            0x10u8 => if pp == 2u8 { "vmovss" } else if pp == 3u8 { "vmovsd" } else if pp == 1u8 { "vmovupd" } else { "vmovups" }
+            0x11u8 => if pp == 2u8 { "vmovss" } else if pp == 3u8 { "vmovsd" } else if pp == 1u8 { "vmovupd" } else { "vmovups" }
+            0x12u8 => if pp == 1u8 { "vmovlpd" } else if pp == 3u8 { "vmovddup" } else { "vmovlps" }
+            0x16u8 => if pp == 1u8 { "vmovhpd" } else { "vmovhps" }
+            0x28u8 => if pp == 1u8 { "vmovapd" } else { "vmovaps" }
+            0x29u8 => if pp == 1u8 { "vmovapd" } else { "vmovaps" }
+            0x2au8 => if pp == 3u8 { "vcvtsi2sd" } else if pp == 2u8 { "vcvtsi2ss" } else { "vcvtpi2ps" }
+            0x2cu8 => if pp == 3u8 { "vcvttsd2si" } else { "vcvttss2si" }
+            0x2du8 => if pp == 3u8 { "vcvtsd2si" } else { "vcvtss2si" }
+            0x2eu8 => if pp == 1u8 { "vucomisd" } else { "vucomiss" }
+            0x2fu8 => if pp == 1u8 { "vcomisd" } else { "vcomiss" }
+            0x51u8 => if pp == 3u8 { "vsqrtsd" } else if pp == 2u8 { "vsqrtss" } else if pp == 1u8 { "vsqrtpd" } else { "vsqrtps" }
+            0x54u8 => if pp == 1u8 { "vandpd" } else { "vandps" }
+            0x55u8 => if pp == 1u8 { "vandnpd" } else { "vandnps" }
+            0x56u8 => if pp == 1u8 { "vorpd" } else { "vorps" }
+            0x57u8 => if pp == 1u8 { "vxorpd" } else { "vxorps" }
+            0x58u8 => if pp == 3u8 { "vaddsd" } else if pp == 2u8 { "vaddss" } else if pp == 1u8 { "vaddpd" } else { "vaddps" }
+            0x59u8 => if pp == 3u8 { "vmulsd" } else if pp == 2u8 { "vmulss" } else if pp == 1u8 { "vmulpd" } else { "vmulps" }
+            0x5au8 => if pp == 3u8 { "vcvtsd2ss" } else if pp == 2u8 { "vcvtss2sd" } else if pp == 1u8 { "vcvtpd2ps" } else { "vcvtps2pd" }
+            0x5cu8 => if pp == 3u8 { "vsubsd" } else if pp == 2u8 { "vsubss" } else if pp == 1u8 { "vsubpd" } else { "vsubps" }
+            0x5du8 => if pp == 3u8 { "vminsd" } else if pp == 2u8 { "vminss" } else if pp == 1u8 { "vminpd" } else { "vminps" }
+            0x5eu8 => if pp == 3u8 { "vdivsd" } else if pp == 2u8 { "vdivss" } else if pp == 1u8 { "vdivpd" } else { "vdivps" }
+            0x5fu8 => if pp == 3u8 { "vmaxsd" } else if pp == 2u8 { "vmaxss" } else if pp == 1u8 { "vmaxpd" } else { "vmaxps" }
+            0x6eu8 => "vmovq"
+            0x6fu8 => if pp == 2u8 { "vmovdqu" } else { "vmovdqa" }
+            0x70u8 => if pp == 2u8 { "vpshufhw" } else if pp == 3u8 { "vpshuflw" } else { "vpshufd" }
+            0x74u8 => "vpcmpeqb"
+            0x75u8 => "vpcmpeqw"
+            0x76u8 => "vpcmpeqd"
+            0x77u8 => if vex_l { "vzeroall" } else { "vzeroupper" }
+            0x7eu8 => "vmovq"
+            0x7fu8 => if pp == 2u8 { "vmovdqu" } else { "vmovdqa" }
+            0xd6u8 => "vmovq"
+            0xd7u8 => "vpmovmskb"
+            0xdbu8 => "vpand"
+            0xdfu8 => "vpandn"
+            0xebu8 => "vpor"
+            0xefu8 => "vpxor"
+            0xfau8 => "vpsubd"
+            0xfbu8 => "vpsubq"
+            0xfeu8 => "vpaddd"
+            0xd4u8 => "vpaddq"
+            _ => "vex0f_${hex_u64_w(op.to_u64(), 2u64)}"
+        }
+    }
+    if map_sel == 2u8 {
+        return match op {
+            0x00u8 => "vpshufb"
+            0x17u8 => "vptest"
+            0x18u8 => "vbroadcastss"
+            0x19u8 => "vbroadcastsd"
+            0x29u8 => "vpcmpeqq"
+            0x58u8 => "vpbroadcastd"
+            0x59u8 => "vpbroadcastq"
+            0xf2u8 => "andn"
+            0xf3u8 => "blsr_grp"
+            0xf5u8 => if pp == 1u8 { "pdep" } else if pp == 3u8 { "pext" } else { "bzhi" }
+            0xf6u8 => "mulx"
+            0xf7u8 => if pp == 1u8 { "shlx" } else if pp == 2u8 { "sarx" } else if pp == 3u8 { "shrx" } else { "bextr" }
+            _ => "vex0f38_${hex_u64_w(op.to_u64(), 2u64)}"
+        }
+    }
+    if map_sel == 3u8 {
+        return match op {
+            0x00u8 => "vpermq"
+            0x08u8 => "vroundps"
+            0x09u8 => "vroundpd"
+            0x0au8 => "vroundss"
+            0x0bu8 => "vroundsd"
+            0x0fu8 => "vpalignr"
+            0x18u8 => "vinsertf128"
+            0x19u8 => "vextractf128"
+            0x38u8 => "vinserti128"
+            0x39u8 => "vextracti128"
+            0xf0u8 => "rorx"
+            _ => "vex0f3a_${hex_u64_w(op.to_u64(), 2u64)}"
+        }
+    }
+    "vex_op"
+}
+
 pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     let end = if limit_end < b.len() { limit_end } else { b.len() }
     if pos >= end {
@@ -456,6 +544,99 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     let addr64 = !has_67
     let w = op_width(rex_w, has_66)
     let lock_pfx = if has_lock { "lock " } else { "" }
+
+    // -----------------------------------------------------------------
+    // VEX 2-byte (C5) and 3-byte (C4) prefixes (AVX/AVX2/FMA/BMI1/BMI2)
+    // -----------------------------------------------------------------
+    if (op == 0xc5u8 || op == 0xc4u8) && !has_rex {
+        let map_sel: u8 = 1u8
+        let vr: u8 = 0u8
+        let vx: u8 = 0u8
+        let vb: u8 = 0u8
+        let vw = false
+        let vl = false
+        let vvvv: u8 = 0u8
+        let pp: u8 = 0u8
+        let vex_ok = true
+        if op == 0xc5u8 {
+            if !range_ok(max_end, cur, 2u64) { vex_ok = false }
+            else {
+                let b1 = b[cur]
+                cur += 1u64
+                vr = ((b1 >> 7u8) ^ 1u8) & 1u8
+                vvvv = ((b1 >> 3u8) ^ 0x0fu8) & 0x0fu8
+                vl = ((b1 >> 2u8) & 1u8) != 0u8
+                pp = b1 & 3u8
+            }
+        } else {
+            if !range_ok(max_end, cur, 3u64) { vex_ok = false }
+            else {
+                let b1 = b[cur]
+                let b2 = b[cur + 1u64]
+                cur += 2u64
+                vr = ((b1 >> 7u8) ^ 1u8) & 1u8
+                vx = ((b1 >> 6u8) ^ 1u8) & 1u8
+                vb = ((b1 >> 5u8) ^ 1u8) & 1u8
+                map_sel = b1 & 0x1fu8
+                vw = (b2 & 0x80u8) != 0u8
+                vvvv = ((b2 >> 3u8) ^ 0x0fu8) & 0x0fu8
+                vl = ((b2 >> 2u8) & 1u8) != 0u8
+                pp = b2 & 3u8
+                if map_sel < 1u8 || map_sel > 3u8 { vex_ok = false }
+            }
+        }
+        if vex_ok && cur < max_end {
+            let vop = b[cur]
+            cur += 1u64
+            let mn = vex_op_name(map_sel, vop, pp, vl)
+            if map_sel == 1u8 && vop == 0x77u8 {
+                return mk_insn(b, pos, cur, addr, mn, "", .Normal, .None, .None, "")
+            }
+            let is_gpr_vex = map_sel >= 2u8 && (vop == 0xf0u8 || vop == 0xf2u8 || vop == 0xf3u8 || vop == 0xf5u8 || vop == 0xf6u8 || vop == 0xf7u8)
+            if is_gpr_vex {
+                let gw: u8 = if vw { 8u8 } else { 4u8 }
+                let mr = decode_modrm(b, cur, max_end, vr, vx, vb, true, addr64, gw, seg_pfx, false)
+                if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
+                cur = mr.next_pos
+                if map_sel == 3u8 && vop == 0xf0u8 {
+                    if cur >= max_end { return new_invalid(b, pos, addr, 1u64) }
+                    let imm = b[cur]
+                    cur += 1u64
+                    return mk_insn(b, pos, cur, addr, mn, "${reg_sized(mr.reg_field, gw, true)}, ${mr.rm_text}, ${hex_u64(imm.to_u64())}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
+                }
+                return mk_insn(b, pos, cur, addr, mn, "${reg_sized(mr.reg_field, gw, true)}, ${reg_sized(vvvv, gw, true)}, ${mr.rm_text}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
+            }
+            let is_to_int = map_sel == 1u8 && (vop == 0x2cu8 || vop == 0x2du8 || vop == 0xd7u8)
+            let is_from_int = map_sel == 1u8 && (vop == 0x2au8 || vop == 0x6eu8)
+            let is_store = map_sel == 1u8 && (vop == 0x11u8 || vop == 0x29u8 || vop == 0x7fu8 || vop == 0x7eu8 || vop == 0xd6u8)
+            let mw: u8 = if vl { 32u8 }
+                else if map_sel == 1u8 && vop == 0x10u8 && pp == 3u8 { 8u8 }
+                else if map_sel == 1u8 && vop == 0x11u8 && pp == 3u8 { 8u8 }
+                else if map_sel == 1u8 && vop == 0x10u8 && pp == 2u8 { 4u8 }
+                else if map_sel == 1u8 && vop == 0x11u8 && pp == 2u8 { 4u8 }
+                else if is_from_int || is_to_int { if vw { 8u8 } else { 4u8 } }
+                else { 16u8 }
+            let mr = decode_modrm(b, cur, max_end, vr, vx, vb, true, addr64, mw, seg_pfx, !is_from_int)
+            if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
+            cur = mr.next_pos
+            let dst = if is_to_int { reg_sized(mr.reg_field, if vw { 8u8 } else { 4u8 }, true) } else { vec_reg_name(mr.reg_field, vl) }
+            let ops = if is_store {
+                "${mr.rm_text}, ${vec_reg_name(mr.reg_field, vl)}"
+            } else if map_sel == 1u8 && (vop == 0x10u8 || vop == 0x28u8 || vop == 0x6fu8 || vop == 0x6eu8 || vop == 0x2eu8 || vop == 0x2fu8 || vop == 0x51u8 || is_to_int) {
+                "$dst, ${mr.rm_text}"
+            } else {
+                "$dst, ${vec_reg_name(vvvv, vl)}, ${mr.rm_text}"
+            }
+            if map_sel == 3u8 || (map_sel == 1u8 && (vop == 0x70u8 || vop == 0x71u8 || vop == 0x72u8 || vop == 0x73u8 || vop == 0xc2u8 || vop == 0xc4u8 || vop == 0xc5u8 || vop == 0xc6u8)) {
+                if cur >= max_end { return new_invalid(b, pos, addr, 1u64) }
+                let imm = b[cur]
+                cur += 1u64
+                ops = "$ops, ${hex_u64(imm.to_u64())}"
+            }
+            return mk_insn(b, pos, cur, addr, mn, ops, .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
+        }
+        return new_invalid(b, pos, addr, 1u64)
+    }
 
     // -----------------------------------------------------------------
     // Two-byte (0F xx) and three-byte (0F 38 xx / 0F 3A xx) opcodes
