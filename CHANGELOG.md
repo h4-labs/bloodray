@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.2.0
+- Expanded `core/signatures.blood` with 9 XOR-masked (`0x5a`) modern crypto, archive, installer, and standalone JS runtime markers: `SHA-256 / BLAKE3 IV (LE)`, `Keccak/SHA-3 RC (LE)`, `Blowfish/Twofish Pi (LE/BE)`, `Nullsoft NSIS Installer`, `7-Zip Archive`, `XZ Stream`, `Bun Standalone Runtime`, and `Deno Standalone Runtime` (zero self-scan false positives).
+- Expanded `core/emulate.blood` x86-64 micro-emulator with `cmov*` conditional moves, `bswap`, `xchg`, and `cbw`/`cwde`/`cdqe` sign-extension ops.
+- Added unit tests for new signatures and x86-64 emulator ops (`77/77` unit tests, `24/24 × 200` seeds = `4,800` adversarial cases).
+
 ## 4.1.0
 - Expanded OASIS SARIF 2.1.0 security auditor from 18 to **20 rules (`BRAY001`–`BRAY020`)**: `BRAY019` (PE TLS directory pre-entry callback surface) and `BRAY020` (relaxed Mach-O code signing / ad-hoc / entitlement flags).
 - Expanded MITRE ATT&CK `capa` inference from 16 to **20 rules (`CAPA001`–`CAPA020`)**: `CAPA017` (`T1074.001` archive/compression staging), `CAPA018` (`T1134` token/privilege manipulation), `CAPA019` (`T1115` clipboard access), and `CAPA020` (`T1027.002` PE TLS pre-entry surface).

@@ -154,6 +154,54 @@ pub fn scan_signatures(b: [u8]) -> Vec<SigMatch> {
     let openssl_sig: [u8; 8] = [0x15u8, 0x2au8, 0x3fu8, 0x34u8, 0x09u8, 0x09u8, 0x16u8, 0x7au8]
     record_sig(b, scan_lim, openssl_sig, SigSpec { name: "TLS-OpenSSL-Banner", category: "crypto", confidence: "medium", detail: "OpenSSL-family TLS banner" }, mut matches)
 
+    // SHA-256 / BLAKE3 IV (LE) ^ 0x5a
+    let sha256_blake3_iv_le: [u8; 16] = [
+        0x3du8, 0xbcu8, 0x53u8, 0x30u8, 0xdfu8, 0xf4u8, 0x3du8, 0xe1u8,
+        0x28u8, 0xa9u8, 0x34u8, 0x66u8, 0x60u8, 0xafu8, 0x15u8, 0xffu8,
+    ]
+    record_sig(b, scan_lim, sha256_blake3_iv_le, SigSpec { name: "SHA-256 / BLAKE3 IV (LE)", category: "crypto", confidence: "high", detail: "Standard 32-bit initial chaining words (LE)" }, mut matches)
+
+    // Keccak / SHA-3 round constants [0..1] LE ^ 0x5a
+    let keccak_rc_le: [u8; 16] = [
+        0x5bu8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8,
+        0xd8u8, 0xdau8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8, 0x5au8,
+    ]
+    record_sig(b, scan_lim, keccak_rc_le, SigSpec { name: "Keccak/SHA-3 RC (LE)", category: "crypto", confidence: "medium", detail: "FIPS 202 Keccak-f[1600] round constants" }, mut matches)
+
+    // Blowfish / Twofish Pi initial P-box words (LE / BE) ^ 0x5a
+    let blowfish_pi_le: [u8; 16] = [
+        0xd2u8, 0x30u8, 0x65u8, 0x7eu8, 0x89u8, 0x52u8, 0xf9u8, 0xdfu8,
+        0x74u8, 0xd0u8, 0x43u8, 0x49u8, 0x1eu8, 0x29u8, 0x2au8, 0x59u8,
+    ]
+    record_sig(b, scan_lim, blowfish_pi_le, SigSpec { name: "Blowfish/Twofish Pi (LE)", category: "crypto", confidence: "high", detail: "Hex digits of pi cipher initialization constants (LE)" }, mut matches)
+    let blowfish_pi_be: [u8; 16] = [
+        0x7eu8, 0x65u8, 0x30u8, 0xd2u8, 0xdfu8, 0xf9u8, 0x52u8, 0x89u8,
+        0x49u8, 0x43u8, 0xd0u8, 0x74u8, 0x59u8, 0x2au8, 0x29u8, 0x1eu8,
+    ]
+    record_sig(b, scan_lim, blowfish_pi_be, SigSpec { name: "Blowfish/Twofish Pi (BE)", category: "crypto", confidence: "high", detail: "Hex digits of pi cipher initialization constants (BE)" }, mut matches)
+
+    // Nullsoft NSIS installer header ^ 0x5a
+    let nsis_magic: [u8; 16] = [
+        0xb5u8, 0xe4u8, 0xf7u8, 0x84u8, 0x14u8, 0x2fu8, 0x36u8, 0x36u8,
+        0x29u8, 0x35u8, 0x3cu8, 0x2eu8, 0x13u8, 0x34u8, 0x29u8, 0x2eu8,
+    ]
+    record_sig(b, scan_lim, nsis_magic, SigSpec { name: "Nullsoft NSIS Installer", category: "packer", confidence: "high", detail: "NSIS self-extracting installer header" }, mut matches)
+
+    // 7-Zip & XZ archive stream headers ^ 0x5a
+    let sevenzip_magic: [u8; 6] = [0x6du8, 0x20u8, 0xe6u8, 0xf5u8, 0x7du8, 0x46u8]
+    record_sig(b, scan_lim, sevenzip_magic, SigSpec { name: "7-Zip Archive", category: "encoding", confidence: "high", detail: "7z archive magic signature" }, mut matches)
+    let xz_magic: [u8; 6] = [0xa7u8, 0x6du8, 0x20u8, 0x02u8, 0x00u8, 0x5au8]
+    record_sig(b, scan_lim, xz_magic, SigSpec { name: "XZ Stream", category: "encoding", confidence: "high", detail: "XZ compressed stream header" }, mut matches)
+
+    // Bun & Deno standalone JS runtime markers ^ 0x5a
+    let bun_standalone: [u8; 14] = [
+        0x77u8, 0x77u8, 0x77u8, 0x77u8, 0x7au8, 0x18u8, 0x2fu8, 0x34u8,
+        0x7bu8, 0x7au8, 0x77u8, 0x77u8, 0x77u8, 0x77u8,
+    ]
+    record_sig(b, scan_lim, bun_standalone, SigSpec { name: "Bun Standalone Runtime", category: "compiler", confidence: "high", detail: "Bun compiled standalone JS executable trailer" }, mut matches)
+    let deno_standalone: [u8; 8] = [0x3eu8, 0x69u8, 0x34u8, 0x6au8, 0x36u8, 0x6eu8, 0x34u8, 0x3eu8]
+    record_sig(b, scan_lim, deno_standalone, SigSpec { name: "Deno Standalone Runtime", category: "compiler", confidence: "high", detail: "Deno compiled standalone JS executable trailer" }, mut matches)
+
     matches
 }
 
