@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "0.5.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -440,8 +440,37 @@ pub fn bray_disasm_section(
 }
 
 pub fn bray_audit_placeholder(b: [u8], path: str) -> str {
+    bray_audit_sarif(b, path)
+}
+
+pub fn bray_audit_sarif(b: [u8], path: str) -> str {
     let info = inspect_bytes(b, path)
-    emit_mitigations_json(info)
+    let sigs = scan_signatures(b)
+    let findings = audit_binary(info, sigs.view_of())
+    emit_sarif_json(info, findings.view_of())
+}
+
+pub fn bray_ir_out(b: [u8], path: str, target_section: str, max_insns: u64, as_json: bool) -> str {
+    let res = decode_code_insns(b, path, target_section, max_insns)
+    if res.3.len() > 0u64 {
+        if as_json {
+            let out = std.bytes.Bytes.new()
+            out.push_byte(123u8)
+            push_kv_str(mut out, "schema", "bloodray-ir/v1", false)
+            push_kv_str(mut out, "version", VERSION, true)
+            push_kv_str(mut out, "path", path, true)
+            push_kv_str(mut out, "error", res.3, true)
+            out.push_byte(125u8)
+            return std.text.from_utf8_lossy(out.view_of())
+        }
+        return "// bloodray ir error: ${res.3}\n"
+    }
+    let stmts = lift_to_ir(b, res.0, res.1.view_of())
+    if as_json {
+        emit_ir_json(path, res.0.arch, res.2, stmts.view_of())
+    } else {
+        emit_pseudocode_text(path, res.0.arch, res.2, stmts.view_of())
+    }
 }
 
 pub fn bray_diff_placeholder(a: [u8], b: [u8]) -> str {

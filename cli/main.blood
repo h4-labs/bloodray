@@ -27,6 +27,8 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray cfg <file> [--section NAME] [--count N] [--format json|dot|mermaid]\n")
     write_stdout("  bloodray xrefs <file> [--section NAME] [--count N]\n")
     write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--format json|mermaid]\n")
+    write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--format json|text]\n")
+    write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray mitigations <file> [--format json|text]\n")
     write_stdout("  bloodray hash <file> [--format json|text]\n")
     write_stdout("  bloodray version\n")
@@ -158,6 +160,36 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         }
         let sec_arg = if raw_mode { "raw" } else { section }
         let out = bray_callgraph_out(data.view_of(), file_path, sec_arg, max_insns, fmt)
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "ir" || cmd == "decompile" {
+        if fmt != "json" && fmt != "text" {
+            std.sys.Stdio.eprintln("bloodray: ir format must be json|text")
+            return 2u8
+        }
+        let sec_arg = if raw_mode { "raw" } else { section }
+        let out = bray_ir_out(data.view_of(), file_path, sec_arg, max_insns, fmt == "json")
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "audit" {
+        if fmt == "text" {
+            let info = inspect_bytes(data.view_of(), file_path)
+            let sigs = scan_signatures(data.view_of())
+            let findings = audit_binary(info, sigs.view_of())
+            let sb = std.bytes.Bytes.new()
+            sb.push_str("bloodray $VERSION audit — $file_path (${findings.len()} findings, grade=${info.mitigations.grade})\n")
+            for f in findings {
+                sb.push_str("  [${f.level}] ${f.rule_id} ${f.title}: ${f.message}\n")
+            }
+            let out = std.text.from_utf8_lossy(sb.view_of())
+            write_stdout(out)
+            return 0u8
+        }
+        let out = bray_audit_sarif(data.view_of(), file_path)
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8

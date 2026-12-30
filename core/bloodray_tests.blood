@@ -440,3 +440,31 @@ test "property: aarch64 and riscv64 decoders always advance" (seed: u64, mut ran
     for ins in rv { assert ins.bytes_len >= 1u64; tot_r += ins.bytes_len }
     assert tot_r == raw.len()
 }
+
+test "micro-IR lifter and SARIF 2.1.0 security auditor" {
+    let code: [u8; 10] = [
+        0x31u8, 0xc0u8,                   // xor eax, eax -> eax = 0;
+        0x83u8, 0xf8u8, 0x05u8,           // cmp eax, 0x5
+        0x74u8, 0x02u8,                   // je +2
+        0xe8u8, 0x10u8, 0x00u8,           // truncated call -> invalid
+    ]
+    let insns = disasm_x86_64(code, 0x1000u64, 0u64, code.len(), 16u64)
+    let info = empty_binary_info("weak.elf", 0u64, "", "elf64", "")
+    info.mitigations.rwx_segments = true
+    info.imports.push("system")
+    let stmts = lift_to_ir([], info, insns.view_of())
+    assert stmts.len() >= 3u64
+    assert stmts[0].pseudo == "eax = 0;"
+    assert stmts[2].pseudo.starts_with("if (eax == 0x5) goto")
+
+    let findings = audit_binary(info, [])
+    let saw_rwx = false
+    let saw_imp = false
+    for f in findings {
+        if f.rule_id == "BRAY001" { saw_rwx = true }
+        if f.rule_id == "BRAY009" { saw_imp = true }
+    }
+    assert saw_rwx && saw_imp
+    let sarif = emit_sarif_json(info, findings.view_of())
+    assert sarif.contains("sarif-2.1.0.json") && sarif.contains("BRAY001") && sarif.contains("BRAY018")
+}
