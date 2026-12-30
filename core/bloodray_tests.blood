@@ -925,3 +925,36 @@ test "property: eh_frame parser survives arbitrary bytes" (seed: u64, mut random
     let _ = parse_eh_frame_region(raw.view_of(), 0u64, 0x4000u64, raw.len(), ".eh_frame", true, true, mut info)
     assert info.symbols.len() <= MAX_SYMBOLS
 }
+
+test "capa engine maps imports and warnings to MITRE ATT&CK techniques without self-FPs" {
+    let info = empty_binary_info("implant.exe", 4096u64, "abcd", "pe32+", "")
+    info.imports.push("KERNEL32.dll!VirtualAllocEx")
+    info.imports.push("KERNEL32.dll!WriteProcessMemory")
+    info.imports.push("WS2_32.dll!socket")
+    info.imports.push("WS2_32.dll!connect")
+    info.imports.push("KERNEL32.dll!LoadLibraryA")
+    info.imports.push("KERNEL32.dll!GetProcAddress")
+    let caps = infer_capabilities(info, [])
+    let saw_inj = false
+    let saw_net = false
+    let saw_dyn = false
+    for c in caps {
+        if c.technique_id == "T1055" && c.confidence == "high" { saw_inj = true }
+        if c.technique_id == "T1071" && c.confidence == "high" { saw_net = true }
+        if c.technique_id == "T1140" { saw_dyn = true }
+    }
+    assert saw_inj && saw_net && saw_dyn
+
+    let clean = empty_binary_info("pure.wasm", 128u64, "0000", "wasm32", "")
+    let c2 = infer_capabilities(clean, [])
+    assert c2.len() == 0u64
+}
+
+test "property: capa engine handles arbitrary import names safely" (seed: u64, mut random: std.Tape) {
+    let info = empty_binary_info("fuzz.bin", 64u64, "seed", "elf64", "")
+    let raw = random.bytes(64u64)
+    let nm = std.text.from_utf8_lossy(raw.view_of())
+    info.imports.push(nm)
+    let caps = infer_capabilities(info, [])
+    assert caps.len() <= 12u64
+}

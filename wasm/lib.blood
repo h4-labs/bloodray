@@ -96,3 +96,9 @@ pub fn bray_scan_yara(input: [u8], filename: [u8], rules_bytes: [u8], mut out_bu
     let rsrc = std.text.from_utf8_lossy(rules_bytes)
     write_result(bray_scan_rules(input, fname, rsrc, 16u64), mut out_buf)
 }
+
+@export("bray_capa")
+pub fn bray_capa(input: [u8], filename: [u8], mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    write_result(bray_capa_json(input, fname), mut out_buf)
+}

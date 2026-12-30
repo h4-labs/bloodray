@@ -29,6 +29,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|mermaid] [--demangle]\n")
     write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
+    write_stdout("  bloodray capa <file> [--format json|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
     write_stdout("  bloodray scan <file> (--pattern \"4d 5a ?? ??\" | --rules <rules.yara>) [--count N]\n")
     write_stdout("  bloodray demangle <symbol>\n")
@@ -242,6 +243,16 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             return 0u8
         }
         let out = bray_audit_sarif(data.view_of(), file_path)
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "capa" {
+        if fmt != "json" && fmt != "text" {
+            std.sys.Stdio.eprintln("bloodray: capa format must be json|text")
+            return 2u8
+        }
+        let out = if fmt == "text" { bray_capa_text(data.view_of(), file_path) } else { bray_capa_json(data.view_of(), file_path) }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8

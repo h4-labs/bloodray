@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "1.6.0"
+pub const VERSION: str = "1.7.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -611,4 +611,18 @@ pub fn bray_scan_rules(b: [u8], path: str, rules_src: str, max_hits_per_str: u64
     let rules = parse_yara_rules(rules_src)
     let results = scan_yara_rules(b, rules.view_of(), max_hits_per_str)
     emit_yara_rules_json(path, results.view_of())
+}
+
+pub fn bray_capa_json(b: [u8], path: str) -> str {
+    let info = inspect_bytes(b, path)
+    let sigs = scan_signatures(b)
+    let items = infer_capabilities(info, sigs.view_of())
+    emit_capa_json(info, items.view_of())
+}
+
+pub fn bray_capa_text(b: [u8], path: str) -> str {
+    let info = inspect_bytes(b, path)
+    let sigs = scan_signatures(b)
+    let items = infer_capabilities(info, sigs.view_of())
+    emit_capa_text(info, items.view_of())
 }
