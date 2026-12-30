@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "0.8.0"
+pub const VERSION: str = "0.9.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -480,4 +480,9 @@ pub fn bray_diff_placeholder(a: [u8], b: [u8]) -> str {
 pub fn bray_diff_out(a: [u8], b: [u8], name_a: str, name_b: str, as_json: bool) -> str {
     let rep = diff_binaries(a, b, name_a, name_b)
     if as_json { emit_diff_json(rep) } else { emit_diff_text(rep) }
+}
+
+pub fn bray_scan_pattern(b: [u8], path: str, rule_name: str, hex_pat: str, max_hits: u64) -> str {
+    let hits = scan_hex_pattern(b, rule_name, hex_pat, max_hits)
+    emit_yara_hits_json(path, hex_pat, hits.view_of())
 }

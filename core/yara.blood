@@ -1,0 +1,94 @@
+// Embedded YARA-subset hex pattern rule engine (caps: []).
+// Supports exact bytes ("4d 5a") and single-byte wildcards ("??") with bounded
+// scan windows, zero regex backtracking, and zero-capability purity.
+
+pub const MAX_YARA_HITS: u64 = 256u64
+
+pub struct YaraHit {
+    pub rule_name: str
+    pub offset: u64
+    pub matched_len: u64
+}
+
+pub struct YaraByte {
+    pub val: u8
+    pub wildcard: bool
+}
+
+priv fn parse_hex_pattern(pat: str) -> Vec<YaraByte> {
+    let out: Vec<YaraByte> = []
+    let tokens = pat.trim().split(" ")
+    for tok in tokens {
+        let t = tok.trim()
+        if t.len() == 0u64 { continue }
+        if t == "??" || t == "?" {
+            out.push(YaraByte { val: 0u8, wildcard: true })
+        } else if t.len() == 2u64 {
+            match (std.enc.hex_nibble(t.byte(0)), std.enc.hex_nibble(t.byte(1))) {
+                (.Some(hi), .Some(lo)) => {
+                    let b = (hi << 4u8) | lo
+                    out.push(YaraByte { val: b, wildcard: false })
+                }
+                _ => return []
+            }
+        } else {
+            return []
+        }
+        if out.len() >= 128u64 { break }
+    }
+    out
+}
+
+pub fn scan_hex_pattern(b: [u8], rule_name: str, hex_pat: str, max_hits: u64) -> Vec<YaraHit> {
+    let hits: Vec<YaraHit> = []
+    let parsed = parse_hex_pattern(hex_pat)
+    if parsed.len() == 0u64 || parsed.len() > b.len() { return hits }
+    let lim = if max_hits == 0u64 || max_hits > MAX_YARA_HITS { MAX_YARA_HITS } else { max_hits }
+    let scan_cap = if b.len() > 16777216u64 { 16777216u64 } else { b.len() }
+    if parsed.len() > scan_cap { return hits }
+    let last = scan_cap - parsed.len()
+    let i: u64 = 0u64
+    while (i <= last && hits.len() < lim) {
+        let ok = for k in 0..parsed.len() {
+            let pb = parsed[k]
+            if !pb.wildcard && b[i + k] != pb.val { break false }
+        } else {
+            true
+        }
+        if ok {
+            hits.push(YaraHit {
+                rule_name: rule_name.clone()
+                offset: i
+                matched_len: parsed.len()
+            })
+            i += parsed.len()
+        } else {
+            i += 1u64
+        }
+    }
+    hits
+}
+
+pub fn emit_yara_hits_json(path: str, pattern: str, hits: [YaraHit]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-scan/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", path, true)
+    push_kv_str(mut out, "pattern", pattern, true)
+    push_kv_u64(mut out, "count", hits.len(), true)
+    push_kv_key(mut out, "hits", true)
+    out.push_byte(91u8)
+    for i in 0..hits.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let h = hits[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "rule", h.rule_name, false)
+        push_kv_str(mut out, "offset", hex_u64(h.offset), true)
+        push_kv_u64(mut out, "len", h.matched_len, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}

@@ -1,0 +1,142 @@
+// Pure-Blood symbol demangler for Itanium C++ (_Z...) and Rust legacy (_ZN...E)
+// symbols, plus Mach-O leading underscore normalization (caps: []).
+// Bounds-checked, iterative, zero recursion.
+
+priv fn read_len_prefixed(s: str, pos: u64) -> Option<(str, u64)> {
+    if pos >= s.len() { return .None }
+    let i = pos
+    let len: u64 = 0u64
+    let saw_digit = false
+    while (i < s.len()) {
+        let c = s.byte(i)
+        if c >= 48u8 && c <= 57u8 {
+            saw_digit = true
+            if len > 4096u64 { return .None }
+            len = len * 10u64 + (c - 48u8).to_u64()
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if !saw_digit || len == 0u64 || len > s.len() - i { return .None }
+    .Some((s[i..i + len].clone(), i + len))
+}
+
+priv fn decode_rust_hash_strip(parts: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let p = parts[i]
+        // Strip trailing Rust v0/legacy crate hash component (h + 16 hex digits)
+        if i + 1u64 == parts.len() && p.len() == 17u64 && p.byte(0) == 104u8 {
+            let all_hex = for k in 1..17u64 {
+                let c = p.byte(k)
+                let ok = (c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)
+                if !ok { break false }
+            } else {
+                true
+            }
+            if all_hex { continue }
+        }
+        out.push(p.clone())
+    }
+    out
+}
+
+priv fn itanium_builtin(c: u8) -> str {
+    match c {
+        118u8 => "void"
+        98u8 => "bool"
+        99u8 => "char"
+        97u8 => "signed char"
+        104u8 => "unsigned char"
+        115u8 => "short"
+        116u8 => "unsigned short"
+        105u8 => "int"
+        106u8 => "unsigned int"
+        108u8 => "long"
+        109u8 => "unsigned long"
+        120u8 => "long long"
+        121u8 => "unsigned long long"
+        102u8 => "float"
+        100u8 => "double"
+        101u8 => "long double"
+        _ => ""
+    }
+}
+
+pub fn demangle_symbol(raw: str) -> str {
+    if raw.len() < 3u64 { return raw.clone() }
+    let s = if raw.starts_with("__Z") { raw[1..raw.len()].clone() } else { raw.clone() }
+    if !s.starts_with("_Z") { return raw.clone() }
+
+    let pos: u64 = 2u64
+    let is_nested = pos < s.len() && s.byte(pos) == 78u8 // 'N'
+    let parts: Vec<str> = []
+    if is_nested {
+        pos += 1u64
+        // Optional CV qualifiers K/V/r
+        while (pos < s.len() && (s.byte(pos) == 75u8 || s.byte(pos) == 86u8 || s.byte(pos) == 114u8)) {
+            pos += 1u64
+        }
+        let guard: u64 = 0u64
+        while (pos < s.len() && s.byte(pos) != 69u8 && guard < 32u64) {
+            match read_len_prefixed(s, pos) {
+                .Some(r) => {
+                    parts.push(r.0)
+                    pos = r.1
+                }
+                .None => break
+            }
+            guard += 1u64
+        }
+        if pos < s.len() && s.byte(pos) == 69u8 { pos += 1u64 }
+    } else {
+        match read_len_prefixed(s, pos) {
+            .Some(r) => {
+                parts.push(r.0)
+                pos = r.1
+            }
+            .None => return raw.clone()
+        }
+    }
+    if parts.len() == 0u64 { return raw.clone() }
+
+    let clean = decode_rust_hash_strip(parts.view_of())
+    let out = std.bytes.Bytes.new()
+    for i in 0..clean.len() {
+        if i > 0u64 { out.push_str("::") }
+        out.push_str(clean[i])
+    }
+
+    // Decode simple trailing Itanium parameter list (skipping Rust hashes)
+    if pos < s.len() && clean.len() == parts.len() {
+        let params: Vec<str> = []
+        let p = pos
+        let pguard: u64 = 0u64
+        while (p < s.len() && pguard < 12u64) {
+            let bt = itanium_builtin(s.byte(p))
+            if bt.len() > 0u64 {
+                params.push(bt)
+                p += 1u64
+            } else {
+                match read_len_prefixed(s, p) {
+                    .Some(r) => {
+                        params.push(r.0)
+                        p = r.1
+                    }
+                    .None => break
+                }
+            }
+            pguard += 1u64
+        }
+        if params.len() > 0u64 {
+            out.push_byte(40u8)
+            for pi in 0..params.len() {
+                if pi > 0u64 { out.push_str(", ") }
+                out.push_str(params[pi])
+            }
+            out.push_byte(41u8)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

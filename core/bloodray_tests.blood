@@ -482,3 +482,18 @@ test "bindiff detects identical, mitigation deltas, and structural changes" {
     let j = emit_diff_json(chg)
     assert j.contains("bloodray-diff/v1") && j.contains("rwx_segments")
 }
+
+test "demangle Itanium C++ and Rust legacy symbols" {
+    assert demangle_symbol("_Z3addii") == "add(int, int)"
+    assert demangle_symbol("_ZN3std2io5print17h0123456789abcdefE") == "std::io::print"
+    assert demangle_symbol("plain_c_sym") == "plain_c_sym"
+}
+
+test "yara-subset hex pattern scanner with wildcards" {
+    let raw: [u8; 10] = [0x4du8, 0x5au8, 0x90u8, 0x00u8, 0x03u8, 0x00u8, 0x4du8, 0x5au8, 0xfeu8, 0x00u8]
+    let hits = scan_hex_pattern(raw, "mz_stub", "4d 5a ?? 00", 16u64)
+    assert hits.len() == 2u64
+    assert hits[0].offset == 0u64 && hits[1].offset == 6u64
+    let bad = scan_hex_pattern(raw, "bad", "zz 11", 16u64)
+    assert bad.len() == 0u64
+}

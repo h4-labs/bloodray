@@ -1,67 +1,92 @@
 # bloodray
 
-Zero-authority (`caps: []`, `deps: []`) offline reverse-engineering workbench and binary security analyzer written in pure Blood `0.0.28`.
+Zero-authority (`caps: []`, `deps: []`) offline reverse-engineering workbench and binary security platform written in pure Blood `0.0.28`.
+
+- **Live Browser Studio (0 bytes uploaded, 0 WASM imports):** https://h4-labs.github.io/bloodray/
+- **Releases:** https://github.com/h4-labs/bloodray/releases
 
 ```mermaid
 flowchart LR
-    B["Binary bytes (ELF32/64)"] --> C["bloodray_core (caps: [], deps: [])"]
-    C --> P["Parser, symbols, relocs, entropy, mitigations"]
-    C --> D["x86-64 Intel decoder"]
-    C --> O["Canonical JSON / text emitters"]
-    O --> CLI["CLI ([.Fs, .Stdio, .Env])"]
-    O --> W["bloodray.wasm (caps: [], 0 host imports)"]
-    W --> Web["Offline Browser Studio (GitHub Pages)"]
+    B["ELF / PE / Mach-O / WASM"] --> C["bloodray_core (caps: [], deps: [])"]
+    C --> P["Parsers + entropy + strings + sigs + YARA"]
+    C --> D["x86-64 (+AVX2/BMI2) / AArch64 / RV64IM+C / WASM"]
+    C --> A["CFG / dominators / loops / xrefs / SCC / Micro-IR / BinDiff / SARIF 2.1.0"]
+    A --> CLI["CLI + 10-tool MCP 2026-07-28 ([.Fs, .Stdio, .Env])"]
+    A --> W["bloodray.wasm (caps: [], 0 host imports)"]
+    W --> Web["Offline Interactive Browser Studio"]
 ```
 
-## Status (v0.2.0)
+## Capabilities Matrix
 
-- **Formats:**
-  - **ELF32 / ELF64** (LE/BE): headers, program headers, sections, `.gnu.property` (Intel CET IBT/SHSTK, `x86-64-v2/v3/v4`, AArch64 BTI/PAC), `.dynamic`, `.dynsym`/`.symtab` (`std.SecureMap`), `RELA`/`REL`, `GLIBC_*` version floor, per-section Shannon entropy & 64-bin heatmap.
-  - **PE32 / PE32+** (Windows COFF): DOS/COFF/Optional headers, sections, RWX & overlay detection, ILT/IAT `DLL!func` & ordinal imports, exports, TLS directory warning, Authenticode table presence, ASLR/DEP/CFG/HIGH_ENTROPY_VA/NO_SEH scoring.
-  - **Mach-O 64 & Fat/Universal**: slices, `LC_SEGMENT_64` + nested sections, dylibs, `LC_RPATH` hijack checks, `LC_MAIN`, `LC_SYMTAB`, `LC_CODE_SIGNATURE`, `LC_ENCRYPTION_INFO_64`, MH_PIE/NX/canary scoring.
-  - **WebAssembly v1**: full section table, exact 0-import authority audit, memory limits, custom sections, and bytecode disassembler (including `0xFC` bulk memory ops).
-- **Disassemblers (4 Architectures):**
-  - **x86-64** Intel decoder (legacy/REX + **VEX2/VEX3 AVX/AVX2/BMI1/BMI2**, ModRM/SIB/RIP-relative, ALU/MOV/LEA/CMOVcc/SETcc/branches/calls/SSE/SSE2/`0F 38`/`0F 3A`, `endbr64`, multi-byte NOPs, `syscall`), verified differentially against GNU `objdump -d -M intel` on both default and `-mavx2 -mfma -mbmi -mbmi2` GCC builds.
-  - **AArch64 (ARM64)** fixed-32-bit decoder (branches, `bti`/`pac`/`aut`, `svc`/`brk`, `adr`/`adrp`, `movz`/`movk`/`movn`, ALU/logic/bitfield, `csel`, `mul`/`madd`, `ldp`/`stp`, `ldr`/`str`/PC-rel literal).
-  - **RISC-V RV64IM + C** decoder (32-bit base + M-extension + 16-bit compressed instructions with ABI register names).
-  - **WebAssembly bytecode** decoder (self-disassembles `bloodray.wasm`).
-- **Strings & Signatures:** ASCII + UTF-16LE string extractor/classifier (`url`, `ip`, `path`, `registry`, `crypto`, `email`, `cmd`) and XOR-masked constant/packer/compiler signature scanner (AES S-boxes, SHA-256/512/1, MD5, ChaCha20, SipHash, CRC-32, Base64, UPX, PyInstaller, Go/Blood/Rust/AWS-LC/OpenSSL — zero self-matching false positives).
-- **Delivery:** Native CLI (`caps: [.Fs, .Stdio, .Env]`), reproducible zero-import `bloodray.wasm` (`caps: []`, `CLI === WASM` byte-for-byte parity), and offline browser shell.
-- **Integrity note:** Blood `0.0.28` `std.crypto` is pre-alpha and unaudited. SHA-256 digests are used strictly as integrity and change-detection hashes, not FIPS compliance.
+| Layer | Supported |
+|---|---|
+| **Formats** | ELF32/ELF64 (LE/BE), PE32/PE32+ (Windows COFF), Mach-O 64 & Fat/Universal, WebAssembly v1 |
+| **Architectures** | `x86-64` (incl. VEX2/VEX3 AVX/AVX2/BMI1/BMI2), `AArch64` (BTI/PAC), `RISC-V RV64IM+C` (16-bit compressed), `WASM` bytecode |
+| **Analysis** | Recursive/multi-root CFG, Cooper-Harvey-Kennedy dominators, natural loops, McCabe CC, RIP-rel xrefs + string previews, Tarjan SCC call graph, typed Micro-IR + C-like pseudocode, structural BinDiff (imports/sections/mitigations/3-gram Jaccard) |
+| **Security** | 18-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY018`), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, YARA-subset wildcard hex scanner, Itanium C++ / Rust demangling |
+| **Delivery** | Native CLI, 10-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte), offline GitHub Pages Studio |
 
-## Build & Verify
+## Measured Local Performance (Linux x86-64, 859 KB self-ELF / 566 KB WASM)
+
+Measured via `python3 scripts/bench.py ./bloodray ./web/bloodray.wasm` (median of 5 runs):
+
+| Operation | Median Latency |
+|---|---|
+| `inspect` (859 KB ELF64) | 3.51 ms |
+| `inspect` (566 KB `bloodray.wasm`) | 2.22 ms |
+| `strings` (ASCII + UTF-16LE) | 1.89 ms |
+| `disasm` (1,024 x86-64 insns) | 4.08 ms |
+| `cfg` (1,024 insns, dominators + loops) | 4.31 ms |
+| `xrefs` (1,024 insns + string previews) | 4.04 ms |
+| `callgraph` (1,024 insns + Tarjan SCC) | 4.18 ms |
+| `ir` (512 insns -> pseudocode) | 4.06 ms |
+| `sigs` (XOR-masked scan) | 5.18 ms |
+| `audit` (18-rule SARIF 2.1.0) | 6.75 ms |
+| `diff` (859 KB ELF64 vs 566 KB WASM) | 9.00 ms |
+
+## Verification Gates
+
+Every pull request runs:
+- `blood check` (`caps: []` / `deps: []` / `test_caps: []` enforced by compiler)
+- `blood lint --json` (`0` errors, `0` warnings)
+- `blood test` + `blood test --seeds 100` (`std.Tape` property fuzzing)
+- `tests/run_leak_controls.sh` (10 negative controls rejected with `service_wiring`)
+- `scripts/oracle_x86_64.py` (differential check vs GNU `objdump -d -M intel` on both default and `-mavx2 -mfma -mbmi -mbmi2` GCC builds)
+- `scripts/test_mcp_stdio.py` (MCP `2026-07-28` 10-tool stdio check)
+- Reproducible dual-build `bloodray.wasm` SHA-256 + `scripts/test_wasm_node.mjs` (`0` host imports, self-inspect + self-disasm)
+- `hashgraph-online/blood-scanner` (`v0.17.0` pinned SHA)
+
+## CLI & MCP Usage
 
 ```sh
-blood check
-blood lint --json
-blood test
-blood test --seeds 100
-bash tests/run_leak_controls.sh
-blood build main --release -o bloodray
-(cd wasm && blood build --target wasm32-unknown-unknown --emit cdylib -o ../web/bloodray.wasm)
-python3 scripts/oracle_x86_64.py ./bloodray
-node scripts/test_wasm_node.mjs ./bloodray
-```
-
-## Usage
-
-```sh
-./bloodray inspect ./binary
-./bloodray inspect ./binary --format text
-./bloodray disasm ./binary --section .text --count 64
-./bloodray disasm ./snippet.bin --raw --addr 0x1000
-./bloodray disasm ./bloodray.wasm --count 32
+./bloodray inspect ./binary [--format json|text]
+./bloodray disasm ./binary [--section .text] [--addr 0x1000] [--count 64] [--raw]
+./bloodray cfg ./binary --count 512 --format json|dot|mermaid
+./bloodray xrefs ./binary --count 1024
+./bloodray callgraph ./binary --count 2048 --format json|mermaid
+./bloodray ir ./binary --count 64 --format text|json
 ./bloodray strings ./binary --min-len 6
 ./bloodray sigs ./binary
-./bloodray cfg ./binary --count 512 --format mermaid
-./bloodray xrefs ./binary --count 1024
-./bloodray callgraph ./binary --count 2048 --format mermaid
-./bloodray ir ./binary --count 64 --format text
-./bloodray audit ./binary --format sarif
-./bloodray diff ./old.elf ./new.elf --format text
-./bloodray mitigations ./binary
-./bloodray hash ./binary
+./bloodray scan ./binary --pattern "4d 5a ?? 00"
+./bloodray demangle "_ZN3std2io5print17h0123456789abcdefE"
+./bloodray audit ./binary --format sarif|text
+./bloodray diff ./old.elf ./new.elf --format json|text
+./bloodray mcp
 ```
+
+### GitHub Action
+
+```yaml
+- uses: h4-labs/bloodray@v0.8.0
+  with:
+    target: dist/app
+    baseline: prev/app
+    sarif-file: bloodray.sarif.json
+```
+
+## Integrity Note
+
+Blood `0.0.28` `std.crypto` is pre-alpha and unaudited. SHA-256 digests are used strictly as integrity and change-detection hashes, not FIPS compliance.
 
 ## License
 

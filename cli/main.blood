@@ -30,6 +30,8 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
+    write_stdout("  bloodray scan <file> --pattern \"4d 5a ?? ??\" [--count N]\n")
+    write_stdout("  bloodray demangle <symbol>\n")
     write_stdout("  bloodray mcp\n")
     write_stdout("  bloodray mitigations <file> [--format json|text]\n")
     write_stdout("  bloodray hash <file> [--format json|text]\n")
@@ -55,9 +57,18 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     if cmd == "mcp" {
         return run_mcp_server()
     }
+    if cmd == "demangle" {
+        if args.len() < 2u64 {
+            std.sys.Stdio.eprintln("bloodray: demangle requires <symbol>")
+            return 2u8
+        }
+        write_stdout("${demangle_symbol(args[1].clone())}\n")
+        return 0u8
+    }
 
     let file_path = ""
     let file_b = ""
+    let pattern = ""
     let fmt = "json"
     let section = ""
     let addr_opt: Option<u64> = .None
@@ -120,6 +131,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
                     return 2u8
                 }
             }
+            i += 2u64
+        } else if a == "--pattern" || a == "-p" {
+            if i + 1u64 >= args.len() {
+                std.sys.Stdio.eprintln("bloodray: --pattern requires a hex byte pattern")
+                return 2u8
+            }
+            pattern = args[i + 1u64].clone()
             i += 2u64
         } else if a == "--raw" {
             raw_mode = true
@@ -214,6 +232,16 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         }
         let data_b = read_file_bytes(file_b) ?? { return 1u8 }
         let out = bray_diff_out(data.view_of(), data_b.view_of(), file_path, file_b, fmt == "json")
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "scan" {
+        if pattern.len() == 0u64 {
+            std.sys.Stdio.eprintln("bloodray: scan requires --pattern \"XX ?? YY\"")
+            return 2u8
+        }
+        let out = bray_scan_pattern(data.view_of(), file_path, "rule", pattern, max_insns)
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8
