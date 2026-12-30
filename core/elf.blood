@@ -299,9 +299,19 @@ pub fn find_default_code_range(info: BinaryInfo, buf_len: u64) -> Option<(u64, u
             }
         }
     }
-    // Fallback to executable PT_LOAD containing entry point.
+    // Fallback to executable PT_LOAD starting at entry point when inside the segment.
     for seg in info.segments {
         if seg.seg_type == "PT_LOAD" && (seg.flags & 1u32) != 0u32 && seg.filesz > 0u64 {
+            if info.entry >= seg.vaddr && info.entry < std.u64.wrapping_add(seg.vaddr, seg.filesz) {
+                let delta = info.entry - seg.vaddr
+                let start_off = seg.offset + delta
+                if start_off < buf_len {
+                    let avail = buf_len - start_off
+                    let rem = seg.filesz - delta
+                    let sz = if rem < avail { rem } else { avail }
+                    return .Some((info.entry, start_off, sz, "PT_LOAD@entry"))
+                }
+            }
             if seg.offset < buf_len {
                 let avail = buf_len - seg.offset
                 let sz = if seg.filesz < avail { seg.filesz } else { avail }

@@ -3,143 +3,951 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>bloodray — Offline Binary Analysis Workbench</title>
+  <title>bloodray — Zero-Authority Offline Binary Analysis Studio</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0b0e14; --panel: #121722; --line: #232c3d;
-      --fg: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --ok: #3fb950;
+      --bg: #080b10;
+      --panel: #0f141d;
+      --panel-2: #151c28;
+      --line: #222d3f;
+      --line-hi: #34445e;
+      --fg: #e6edf3;
+      --muted: #8b9bb4;
+      --accent: #58a6ff;
+      --accent-dim: rgba(88, 166, 255, 0.14);
+      --ok: #3fb950;
+      --ok-dim: rgba(63, 185, 80, 0.14);
+      --warn: #d29922;
+      --warn-dim: rgba(210, 153, 34, 0.15);
+      --err: #f85149;
+      --err-dim: rgba(248, 81, 73, 0.15);
+      --purple: #bc8cff;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--bg); color: var(--fg); }
-    header { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
-    .badge { font-size: 12px; color: var(--ok); border: 1px solid var(--ok); padding: 3px 8px; border-radius: 999px; }
-    main { max-width: 1120px; margin: 24px auto; padding: 0 20px; }
-    .drop { border: 1px dashed var(--line); background: var(--panel); padding: 24px; border-radius: 8px; text-align: center; cursor: pointer; }
-    .drop:hover { border-color: var(--accent); }
-    pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow: auto; font-size: 12px; max-height: 60vh; }
-    .tabs { display: flex; gap: 8px; margin: 16px 0 8px; }
-    button { background: var(--panel); color: var(--fg); border: 1px solid var(--line); padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 12px; }
-    button.active { border-color: var(--accent); color: var(--accent); }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font-family: var(--mono); font-size: 12.5px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel);
+      position: sticky; top: 0; z-index: 20;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 700; letter-spacing: 0.3px; }
+    .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+    .brand small { color: var(--muted); font-weight: 400; font-size: 11px; }
+    .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      font-size: 11px; padding: 3px 9px; border-radius: 999px;
+      border: 1px solid var(--line-hi); color: var(--muted); background: var(--panel-2);
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(63,185,80,.45); background: var(--ok-dim); }
+    .badge.warn { color: var(--warn); border-color: rgba(210,153,34,.45); background: var(--warn-dim); }
+    .badge.err { color: var(--err); border-color: rgba(248,81,73,.45); background: var(--err-dim); }
+    .badge.info { color: var(--accent); border-color: rgba(88,166,255,.45); background: var(--accent-dim); }
+    a.gh-link { color: var(--muted); text-decoration: none; font-size: 11px; border: 1px solid var(--line); padding: 3px 8px; border-radius: 6px; }
+    a.gh-link:hover { color: var(--fg); border-color: var(--accent); }
+
+    .toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      padding: 10px 18px; border-bottom: 1px solid var(--line); background: #0c1017;
+    }
+    .btn {
+      background: var(--panel-2); color: var(--fg); border: 1px solid var(--line-hi);
+      padding: 5px 10px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 11.5px;
+      transition: border-color .15s, background .15s;
+    }
+    .btn:hover { border-color: var(--accent); background: #1a2333; }
+    .btn.primary { border-color: rgba(88,166,255,.6); background: var(--accent-dim); color: #8cc4ff; }
+    .btn.active { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+    .sep { width: 1px; height: 20px; background: var(--line); margin: 0 2px; }
+    input[type="search"], input[type="text"], select {
+      background: var(--bg); color: var(--fg); border: 1px solid var(--line-hi);
+      padding: 5px 8px; border-radius: 6px; font: inherit; font-size: 11.5px; outline: none;
+    }
+    input[type="search"]:focus, input[type="text"]:focus, select:focus { border-color: var(--accent); }
+
+    .tabs {
+      display: flex; flex-wrap: wrap; gap: 2px; padding: 6px 18px 0;
+      border-bottom: 1px solid var(--line); background: var(--panel);
+    }
+    .tab {
+      background: transparent; color: var(--muted); border: 1px solid transparent;
+      border-bottom: none; padding: 7px 12px; cursor: pointer; font: inherit; font-size: 11.5px;
+      border-radius: 6px 6px 0 0; position: relative; top: 1px;
+    }
+    .tab:hover { color: var(--fg); background: var(--panel-2); }
+    .tab.active {
+      color: var(--accent); background: var(--bg);
+      border-color: var(--line); border-bottom-color: var(--bg);
+    }
+    .tab kbd { font-size: 9.5px; opacity: .55; margin-left: 4px; }
+
+    .container { padding: 14px 18px 40px; max-width: 1480px; margin: 0 auto; }
+    .dropzone {
+      border: 1px dashed var(--line-hi); border-radius: 8px; background: var(--panel);
+      padding: 14px 18px; display: flex; flex-wrap: wrap; align-items: center;
+      justify-content: space-between; gap: 10px; margin-bottom: 14px; cursor: pointer;
+    }
+    .dropzone.drag { border-color: var(--accent); background: var(--accent-dim); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+      padding: 12px 14px; overflow: hidden;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); }
+    .kv { display: grid; grid-template-columns: 125px 1fr; gap: 4px 8px; font-size: 11.5px; }
+    .kv .k { color: var(--muted); }
+    .kv .v { word-break: break-all; }
+    .score-big { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+    .grade { font-size: 28px; font-weight: 800; line-height: 1; }
+    .grade.A { color: var(--ok); }
+    .grade.B { color: #7ee787; }
+    .grade.C { color: var(--warn); }
+    .grade.D, .grade.F { color: var(--err); }
+    .mit-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid #182130; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+    tr:hover td { background: rgba(88, 166, 255, 0.05); }
+    tr.flash td { background: rgba(210, 153, 34, 0.22) !important; }
+    .table-wrap { max-height: 62vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+    .mnem { color: #79c0ff; font-weight: 600; }
+    .mnem.call, .mnem.icall { color: #d2a8ff; }
+    .mnem.jmp, .mnem.jcc, .mnem.ijmp { color: #ffa657; }
+    .mnem.ret { color: #f85149; }
+    .mnem.syscall, .mnem.trap { color: #ff7b72; }
+    .mnem.nop { color: #6e7681; }
+    .tgt-link { color: var(--accent); cursor: pointer; text-decoration: underline dotted; }
+    .hex-bytes { color: #6e7681; font-size: 11px; }
+    .cmt { color: #56d364; font-size: 11px; }
+    canvas#entCanvas { width: 100%; height: 92px; display: block; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); }
+    .ent-tip { font-size: 11px; color: var(--muted); margin-top: 4px; min-height: 16px; }
+    .svg-box {
+      width: 100%; height: 64vh; border: 1px solid var(--line); border-radius: 8px;
+      background: #070a0f; overflow: hidden; position: relative; cursor: grab;
+    }
+    .svg-box:active { cursor: grabbing; }
+    .svg-controls { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; z-index: 5; }
+    pre.code {
+      margin: 0; padding: 14px; background: var(--panel); border: 1px solid var(--line);
+      border-radius: 8px; overflow: auto; max-height: 66vh; font-size: 12px; line-height: 1.55;
+    }
+    .pseudo-kw { color: #ff7b72; }
+    .pseudo-str { color: #a5d6ff; }
+    .pseudo-cmt { color: #6e7681; }
+    .pseudo-addr { color: #4f5e76; }
+    .diff-add { color: var(--ok); }
+    .diff-rm { color: var(--err); }
+    .diff-mod { color: var(--warn); }
+    .muted { color: var(--muted); }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
   <header>
-    <div><strong>bloodray</strong> <span style="color:var(--muted)">v0.1.0 • Pure Blood 0.0.28</span></div>
-    <div class="badge" id="status">Loading bloodray.wasm…</div>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>bloodray</span>
+      <small id="verLabel">Offline Studio • Pure Blood 0.0.28</small>
+    </div>
+    <div class="header-right">
+      <span class="badge ok" id="wasmStatus">Loading bloodray.wasm…</span>
+      <a class="gh-link" href="https://github.com/h4-labs/bloodray" target="_blank" rel="noopener">GitHub</a>
+    </div>
   </header>
-  <main>
-    <div class="drop" id="drop">
-      Drop an ELF32/ELF64 binary or click to choose a local file (processed 100% offline in zero-import WASM).
-      <input type="file" id="file" hidden />
+
+  <div class="toolbar">
+    <span class="muted">Demos:</span>
+    <button class="btn primary" id="demoPie">ELF64 PIE + Loop</button>
+    <button class="btn" id="demoWeak">ELF64 Weak (RWX)</button>
+    <button class="btn" id="demoWasm">WASM Add</button>
+    <button class="btn" id="demoSelf">Self-Scan bloodray.wasm</button>
+    <div class="sep"></div>
+    <button class="btn" id="btnPickA">Open Binary A</button>
+    <button class="btn" id="btnPickB">Compare Binary B</button>
+    <button class="btn" id="btnDemoDiff">Demo BinDiff (PIE vs Weak)</button>
+    <input type="file" id="fileA" hidden />
+    <input type="file" id="fileB" hidden />
+    <div class="sep"></div>
+    <input type="search" id="searchBox" placeholder="Filter (/)" />
+    <select id="secSel" title="Section"></select>
+    <span class="muted" id="curFileLabel">no file loaded</span>
+  </div>
+
+  <div class="tabs" id="tabBar">
+    <button class="tab active" data-tab="overview">Overview<kbd>1</kbd></button>
+    <button class="tab" data-tab="disasm">Disasm<kbd>2</kbd></button>
+    <button class="tab" data-tab="cfg">CFG<kbd>3</kbd></button>
+    <button class="tab" data-tab="pseudo">Pseudocode<kbd>4</kbd></button>
+    <button class="tab" data-tab="callgraph">Call Graph<kbd>5</kbd></button>
+    <button class="tab" data-tab="xrefs">Xrefs<kbd>6</kbd></button>
+    <button class="tab" data-tab="strings">Strings &amp; Sigs<kbd>7</kbd></button>
+    <button class="tab" data-tab="hex">Hex Dump<kbd>8</kbd></button>
+    <button class="tab" data-tab="audit">SARIF &amp; Diff<kbd>9</kbd></button>
+  </div>
+
+  <div class="container">
+    <div class="dropzone" id="dropzone">
+      <div><strong>Drop any ELF32/64, PE32/32+, Mach-O 64/Fat, or WebAssembly binary</strong> — analyzed 100% locally in your browser with zero network uploads.</div>
+      <span class="badge info">caps: [] • deps: [] • 0 host imports</span>
     </div>
-    <div class="tabs">
-      <button id="t-inspect" class="active">Inspect</button>
-      <button id="t-disasm">Disasm (.text)</button>
-      <button id="t-audit">Mitigations</button>
-    </div>
-    <pre id="out">Waiting for input…</pre>
-  </main>
+
+    <div id="view-overview"></div>
+    <div id="view-disasm" class="hidden"></div>
+    <div id="view-cfg" class="hidden"></div>
+    <div id="view-pseudo" class="hidden"></div>
+    <div id="view-callgraph" class="hidden"></div>
+    <div id="view-xrefs" class="hidden"></div>
+    <div id="view-strings" class="hidden"></div>
+    <div id="view-hex" class="hidden"></div>
+    <div id="view-audit" class="hidden"></div>
+  </div>
+
   <script>
     const enc = new TextEncoder();
     const dec = new TextDecoder();
-    let wasm = null, curBytes = null, curName = "", mode = "inspect";
-    const statusEl = document.getElementById("status");
-    const outEl = document.getElementById("out");
+    let wasm = null, wasmRaw = null, wasmImportsCount = 0;
+    let binA = null, nameA = "", binB = null, nameB = "";
+    let cache = {};
+    let activeTab = "overview";
+    let hexOffset = 0;
+    let strCatFilter = "all";
+    let cfgZoom = 1, cfgTx = 20, cfgTy = 20;
+    let cgZoom = 1, cgTx = 20, cgTy = 20;
 
-    function callWasm(fnName, inputBytes, fname, sec) {
+    function el(tag, attrs, children) {
+      const n = document.createElement(tag);
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          if (k === "class") n.className = v;
+          else if (k === "text") n.textContent = v;
+          else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+          else n.setAttribute(k, v);
+        }
+      }
+      if (children) {
+        for (const c of children) {
+          if (c == null) continue;
+          n.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+        }
+      }
+      return n;
+    }
+
+    function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+    function makeSyntheticElf(entry, eType, stackFlags, withRelro) {
+      const buf = new Uint8Array(0x200);
+      const dv = new DataView(buf.buffer);
+      buf[0] = 0x7f; buf[1] = 0x45; buf[2] = 0x4c; buf[3] = 0x46;
+      buf[4] = 2; buf[5] = 1; buf[6] = 1; buf[7] = 0;
+      dv.setUint16(16, eType, true);
+      dv.setUint16(18, 62, true);
+      dv.setUint32(20, 1, true);
+      dv.setBigUint64(24, BigInt(entry), true);
+      dv.setBigUint64(32, 64n, true);
+      dv.setUint16(52, 64, true);
+      dv.setUint16(54, 56, true);
+      dv.setUint16(56, withRelro ? 3 : 2, true);
+      dv.setUint16(58, 64, true);
+
+      // PHDR 0: PT_LOAD RX
+      let p = 64;
+      dv.setUint32(p, 1, true); dv.setUint32(p + 4, 5, true);
+      dv.setBigUint64(p + 8, 0n, true); dv.setBigUint64(p + 16, 0x400000n, true);
+      dv.setBigUint64(p + 24, 0x400000n, true); dv.setBigUint64(p + 32, 0x200n, true);
+      dv.setBigUint64(p + 40, 0x200n, true); dv.setBigUint64(p + 48, 0x1000n, true);
+
+      // PHDR 1: PT_GNU_STACK
+      p = 120;
+      dv.setUint32(p, 0x6474e551, true); dv.setUint32(p + 4, stackFlags, true);
+      dv.setBigUint64(p + 48, 16n, true);
+
+      if (withRelro) {
+        p = 176;
+        dv.setUint32(p, 0x6474e552, true); dv.setUint32(p + 4, 4, true);
+        dv.setBigUint64(p + 16, 0x401000n, true); dv.setBigUint64(p + 24, 0x401000n, true);
+        dv.setBigUint64(p + 32, 0x100n, true); dv.setBigUint64(p + 40, 0x100n, true);
+      }
+
+      // x86-64 code at 0x100: endbr64; push rbp; mov rbp, rsp; xor eax, eax; cmp eax, 10; jge +4; inc eax; jmp -9; pop rbp; ret
+      const code = [
+        0xf3, 0x0f, 0x1e, 0xfa,
+        0x55, 0x48, 0x89, 0xe5,
+        0x31, 0xc0,
+        0x83, 0xf8, 0x0a,
+        0x7d, 0x04,
+        0xff, 0xc0,
+        0xeb, 0xf7,
+        0x5d, 0xc3,
+      ];
+      buf.fill(0x90, 0x100, 0x1c0);
+      buf.set(code, 0x100);
+      // Plant recognizable demo string + crypto constant for strings/sigs tabs
+      const msg = enc.encode("https://h4-labs.github.io/bloodray/\0expand 32-byte k");
+      buf.set(msg, 0x1c0);
+      return buf;
+    }
+
+    function makeDemoWasm() {
+      return new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+        0x03, 0x02, 0x01, 0x00,
+        0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00,
+        0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
+      ]);
+    }
+
+    function callWasm(fn, bytes, fname, sec, extraNum) {
       const w = wasm;
-      const fn = enc.encode(fname);
-      const inP = w.blood_alloc(Math.max(1, inputBytes.length), 16) >>> 0;
-      const fnP = w.blood_alloc(Math.max(1, fn.length), 16) >>> 0;
-      const secBytes = sec !== undefined ? enc.encode(sec) : null;
-      const secP = secBytes ? (w.blood_alloc(Math.max(1, secBytes.length), 16) >>> 0) : 0;
-      let outCap = 131072;
-      let outP = w.blood_alloc(outCap, 16) >>> 0;
+      const f = enc.encode(fname);
+      const s = sec !== undefined ? enc.encode(sec) : null;
+      const inP = w.blood_alloc(Math.max(1, bytes.length), 16) >>> 0;
+      const fP = w.blood_alloc(Math.max(1, f.length), 16) >>> 0;
+      const sP = s ? (w.blood_alloc(Math.max(1, s.length), 16) >>> 0) : 0;
+      let cap = 262144;
+      let oP = w.blood_alloc(cap, 16) >>> 0;
       let trapped = false;
       try {
-        new Uint8Array(w.memory.buffer, inP, inputBytes.length).set(inputBytes);
-        new Uint8Array(w.memory.buffer, fnP, fn.length).set(fn);
-        if (secBytes) new Uint8Array(w.memory.buffer, secP, secBytes.length).set(secBytes);
-        const invoke = () => fnName === "bray_disasm"
-          ? w.bray_disasm(inP, inputBytes.length, fnP, fn.length, secP, secBytes.length, 256, outP, outCap)
-          : w[fnName](inP, inputBytes.length, fnP, fn.length, outP, outCap);
+        new Uint8Array(w.memory.buffer, inP, bytes.length).set(bytes);
+        new Uint8Array(w.memory.buffer, fP, f.length).set(f);
+        if (s) new Uint8Array(w.memory.buffer, sP, s.length).set(s);
+        const invoke = () => {
+          if (s !== null) return w[fn](inP, bytes.length, fP, f.length, sP, s.length, extraNum, oP, cap);
+          if (extraNum !== undefined) return w[fn](inP, bytes.length, fP, f.length, extraNum, oP, cap);
+          return w[fn](inP, bytes.length, fP, f.length, oP, cap);
+        };
         let n = invoke();
         if (n < 0) {
           const need = -n;
-          w.blood_free(outP, outCap);
-          outCap = need + 64;
-          outP = w.blood_alloc(outCap, 16) >>> 0;
+          w.blood_free(oP, cap);
+          cap = need + 128;
+          oP = w.blood_alloc(cap, 16) >>> 0;
           n = invoke();
         }
-        if (n < 0) throw new Error("WASM call failed: " + n);
-        return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
+        if (n < 0) throw new Error(`${fn} returned ${n}`);
+        return dec.decode(new Uint8Array(w.memory.buffer, oP, n));
       } catch (e) {
         trapped = true;
         throw e;
       } finally {
         if (!trapped) {
-          w.blood_free(inP, Math.max(1, inputBytes.length));
-          w.blood_free(fnP, Math.max(1, fn.length));
-          if (secBytes) w.blood_free(secP, Math.max(1, secBytes.length));
-          w.blood_free(outP, outCap);
+          w.blood_free(inP, Math.max(1, bytes.length));
+          w.blood_free(fP, Math.max(1, f.length));
+          if (s) w.blood_free(sP, Math.max(1, s.length));
+          w.blood_free(oP, cap);
         }
       }
     }
 
-    function render() {
-      if (!wasm || !curBytes) return;
+    function callDiff(bytesA, bytesB) {
+      const w = wasm;
+      const pA = w.blood_alloc(Math.max(1, bytesA.length), 16) >>> 0;
+      const pB = w.blood_alloc(Math.max(1, bytesB.length), 16) >>> 0;
+      let cap = 262144;
+      let oP = w.blood_alloc(cap, 16) >>> 0;
+      let trapped = false;
       try {
-        let raw = "";
-        if (mode === "inspect") raw = callWasm("bray_inspect", curBytes, curName);
-        else if (mode === "disasm") raw = callWasm("bray_disasm", curBytes, curName, "");
-        else raw = callWasm("bray_audit", curBytes, curName);
-        outEl.textContent = JSON.stringify(JSON.parse(raw), null, 2);
+        new Uint8Array(w.memory.buffer, pA, bytesA.length).set(bytesA);
+        new Uint8Array(w.memory.buffer, pB, bytesB.length).set(bytesB);
+        let n = w.bray_diff(pA, bytesA.length, pB, bytesB.length, oP, cap);
+        if (n < 0) {
+          const need = -n;
+          w.blood_free(oP, cap);
+          cap = need + 128;
+          oP = w.blood_alloc(cap, 16) >>> 0;
+          n = w.bray_diff(pA, bytesA.length, pB, bytesB.length, oP, cap);
+        }
+        return JSON.parse(dec.decode(new Uint8Array(w.memory.buffer, oP, n)));
       } catch (e) {
-        outEl.textContent = String(e);
+        trapped = true;
+        throw e;
+      } finally {
+        if (!trapped) {
+          w.blood_free(pA, Math.max(1, bytesA.length));
+          w.blood_free(pB, Math.max(1, bytesB.length));
+          w.blood_free(oP, cap);
+        }
+      }
+    }
+
+    function loadBinaryA(bytes, fname) {
+      binA = bytes;
+      nameA = fname;
+      hexOffset = 0;
+      cache = {};
+      document.getElementById("curFileLabel").textContent = `${fname} (${bytes.length.toLocaleString()} B)`;
+      const insp = JSON.parse(callWasm("bray_inspect", binA, nameA));
+      cache.inspect = insp;
+      document.getElementById("verLabel").textContent = `v${insp.version} • Pure Blood 0.0.28`;
+
+      const sel = document.getElementById("secSel");
+      clear(sel);
+      sel.appendChild(el("option", { value: "", text: "(default code)" }));
+      for (const s of (insp.sections || [])) {
+        if (s.name) sel.appendChild(el("option", { value: s.name, text: `${s.name} (${s.perms})` }));
+      }
+      sel.appendChild(el("option", { value: "raw", text: "raw (flat)" }));
+      renderActive();
+    }
+
+    function getSec() { return document.getElementById("secSel").value || ""; }
+    function getQ() { return (document.getElementById("searchBox").value || "").trim().toLowerCase(); }
+
+    function ensureDisasm() {
+      const k = "dis:" + getSec();
+      if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_disasm", binA, nameA, getSec(), 512));
+      return cache[k];
+    }
+    function ensureCfg() {
+      const k = "cfg:" + getSec();
+      if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_cfg", binA, nameA, getSec(), 512));
+      return cache[k];
+    }
+    function ensureIr() {
+      const k = "ir:" + getSec();
+      if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_ir", binA, nameA, getSec(), 256));
+      return cache[k];
+    }
+    function ensureCg() {
+      const k = "cg:" + getSec();
+      if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_callgraph", binA, nameA, getSec(), 1024));
+      return cache[k];
+    }
+    function ensureXrefs() {
+      const k = "xr:" + getSec();
+      if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_xrefs", binA, nameA, getSec(), 1024));
+      return cache[k];
+    }
+    function ensureStrings() {
+      if (!cache.strings) cache.strings = JSON.parse(callWasm("bray_strings", binA, nameA, undefined, 4));
+      return cache.strings;
+    }
+    function ensureSigs() {
+      if (!cache.sigs) cache.sigs = JSON.parse(callWasm("bray_sigs", binA, nameA));
+      return cache.sigs;
+    }
+    function ensureAudit() {
+      if (!cache.audit) cache.audit = JSON.parse(callWasm("bray_audit", binA, nameA));
+      return cache.audit;
+    }
+
+    function drawEntropyCanvas(canvas, bins, tipEl) {
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth || 640, h = 92;
+      canvas.width = w * dpr; canvas.height = h * dpr;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+      ctx.fillStyle = "#080b10"; ctx.fillRect(0, 0, w, h);
+      if (!bins || !bins.length) return;
+      const bw = w / bins.length;
+      bins.forEach((m, i) => {
+        const val = m / 8000;
+        const bh = Math.max(2, val * (h - 14));
+        const col = m >= 7200 ? "#f85149" : m >= 6000 ? "#d29922" : m >= 3500 ? "#58a6ff" : "#3fb950";
+        ctx.fillStyle = col;
+        ctx.fillRect(i * bw + 0.5, h - bh - 4, Math.max(1, bw - 1), bh);
+      });
+      ctx.strokeStyle = "rgba(248,81,73,.45)";
+      ctx.setLineDash([4, 4]);
+      const y72 = h - (7200 / 8000) * (h - 14) - 4;
+      ctx.beginPath(); ctx.moveTo(0, y72); ctx.lineTo(w, y72); ctx.stroke();
+      canvas.onmousemove = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const idx = Math.min(bins.length - 1, Math.max(0, Math.floor(((ev.clientX - rect.left) / rect.width) * bins.length)));
+        const pctLo = Math.round((idx / bins.length) * 100);
+        const pctHi = Math.round(((idx + 1) / bins.length) * 100);
+        tipEl.textContent = `bin ${idx + 1}/${bins.length} (${pctLo}%–${pctHi}%): ${(bins[idx] / 1000).toFixed(3)} bits/byte`;
+      };
+    }
+
+    function renderOverview(root) {
+      const info = cache.inspect;
+      const m = info.mitigations;
+      const boolBadge = (label, ok) => el("span", { class: `badge ${ok ? "ok" : "err"}`, text: `${label}: ${ok ? "ON" : "OFF"}` });
+
+      const metaCard = el("div", { class: "card" }, [
+        el("h3", { text: "Binary Header" }),
+        el("div", { class: "kv" }, [
+          el("span", { class: "k", text: "format" }), el("span", { class: "v", text: `${info.format} (${info.bits}-bit, ${info.endian}-endian)` }),
+          el("span", { class: "k", text: "arch / type" }), el("span", { class: "v", text: `${info.arch} / ${info.file_type}` }),
+          el("span", { class: "k", text: "entry / base" }), el("span", { class: "v", text: `${info.entry} / ${info.image_base}` }),
+          el("span", { class: "k", text: "size / entropy" }), el("span", { class: "v", text: `${info.size_bytes.toLocaleString()} B / ${info.entropy} bits/byte` }),
+          el("span", { class: "k", text: "sha256" }), el("span", { class: "v", text: info.sha256 }),
+          el("span", { class: "k", text: "min_glibc" }), el("span", { class: "v", text: info.min_glibc || "—" }),
+        ]),
+      ]);
+
+      const mitCard = el("div", { class: "card" }, [
+        el("h3", { text: "Mitigation Posture" }),
+        el("div", { class: "score-big" }, [
+          el("span", { class: `grade ${m.grade}`, text: m.grade }),
+          el("span", { text: `${m.score} / 100` }),
+          el("span", { class: "badge info", text: `RELRO: ${m.relro}` }),
+        ]),
+        el("div", { class: "mit-grid" }, [
+          boolBadge("PIE/ASLR", m.pie),
+          boolBadge("NX/DEP", m.nx),
+          boolBadge("Canary", m.canary),
+          boolBadge("Fortify", m.fortify),
+          boolBadge("IBT/BTI", m.cet_ibt),
+          boolBadge("SHSTK/PAC", m.cet_shstk),
+          el("span", { class: `badge ${m.rwx_segments ? "err" : "ok"}`, text: m.rwx_segments ? "RWX: YES" : "RWX: NO" }),
+          el("span", { class: `badge ${m.stripped ? "warn" : "ok"}`, text: m.stripped ? "Stripped" : "Symbols" }),
+        ]),
+      ]);
+
+      const canvas = el("canvas", { id: "entCanvas" });
+      const tip = el("div", { class: "ent-tip", text: "Hover bars to inspect entropy (dashed red line = 7.200 packing threshold)" });
+      const entCard = el("div", { class: "card", style: "margin-bottom:12px" }, [
+        el("h3", { text: `Shannon Entropy Heatmap (${(info.entropy_bins || []).length} bins)` }),
+        canvas, tip,
+      ]);
+
+      root.appendChild(el("div", { class: "grid" }, [metaCard, mitCard]));
+      root.appendChild(entCard);
+      requestAnimationFrame(() => drawEntropyCanvas(canvas, info.entropy_bins || [], tip));
+
+      if (info.sections && info.sections.length) {
+        const rows = info.sections.map((s) => el("tr", null, [
+          el("td", { text: s.name || "(null)" }),
+          el("td", { text: s.perms }),
+          el("td", { text: s.vaddr }),
+          el("td", { text: s.offset }),
+          el("td", { text: s.size.toLocaleString() }),
+          el("td", { style: s.entropy_milli >= 7200 ? "color:var(--err)" : "", text: s.entropy }),
+        ]));
+        root.appendChild(el("div", { class: "table-wrap" }, [
+          el("table", null, [
+            el("thead", null, [el("tr", null, ["Section", "Perms", "VAddr", "Offset", "Size", "Entropy"].map((h) => el("th", { text: h })))]),
+            el("tbody", null, rows),
+          ]),
+        ]));
+      }
+      if (info.imports && info.imports.length) {
+        root.appendChild(el("div", { class: "card", style: "margin-top:12px" }, [
+          el("h3", { text: `Imports (${info.imports.length})` }),
+          el("div", { class: "muted", text: info.imports.slice(0, 80).join(", ") }),
+        ]));
+      }
+    }
+
+    function renderDisasm(root) {
+      const d = ensureDisasm();
+      if (d.error) { root.appendChild(el("div", { class: "card", text: d.error })); return; }
+      const q = getQ();
+      const rows = [];
+      for (const ins of d.instructions) {
+        if (q && !(`${ins.addr} ${ins.mnemonic} ${ins.operands} ${ins.comment}`.toLowerCase().includes(q))) continue;
+        const opCell = el("td");
+        if (ins.target) {
+          opCell.appendChild(el("span", {
+            class: "tgt-link",
+            text: ins.operands,
+            onclick: () => {
+              const row = document.getElementById("insn-" + ins.target);
+              if (row) { row.scrollIntoView({ block: "center" }); row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), 1100); }
+            },
+          }));
+        } else {
+          opCell.textContent = ins.operands;
+        }
+        rows.push(el("tr", { id: "insn-" + ins.addr }, [
+          el("td", { style: "color:var(--muted)", text: ins.addr }),
+          el("td", { class: "hex-bytes", text: ins.bytes }),
+          el("td", { class: `mnem ${ins.kind}`, text: ins.mnemonic }),
+          opCell,
+          el("td", { class: "cmt", text: ins.comment }),
+        ]));
+      }
+      root.appendChild(el("div", { class: "muted", style: "margin-bottom:6px", text: `${d.arch} • ${d.section} • ${rows.length}/${d.count} instructions shown` }));
+      root.appendChild(el("div", { class: "table-wrap" }, [
+        el("table", null, [
+          el("thead", null, [el("tr", null, ["Address", "Bytes", "Mnemonic", "Operands", "Note"].map((h) => el("th", { text: h })))]),
+          el("tbody", null, rows),
+        ]),
+      ]));
+    }
+
+    function makeInteractiveSvg(box, width, height, getState, setState) {
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("width", "100%");
+      svg.setAttribute("height", "100%");
+      const g = document.createElementNS(ns, "g");
+      const apply = () => {
+        const s = getState();
+        g.setAttribute("transform", `translate(${s.tx},${s.ty}) scale(${s.zoom})`);
+      };
+      apply();
+      svg.appendChild(g);
+      let dragging = false, sx = 0, sy = 0;
+      box.onmousedown = (e) => { dragging = true; sx = e.clientX; sy = e.clientY; };
+      window.addEventListener("mousemove", (e) => {
+        if (!dragging) return;
+        const s = getState();
+        setState(s.zoom, s.tx + (e.clientX - sx), s.ty + (e.clientY - sy));
+        sx = e.clientX; sy = e.clientY; apply();
+      });
+      window.addEventListener("mouseup", () => { dragging = false; });
+      box.onwheel = (e) => {
+        e.preventDefault();
+        const s = getState();
+        const nextZ = Math.min(3.0, Math.max(0.25, s.zoom * (e.deltaY < 0 ? 1.12 : 0.89)));
+        setState(nextZ, s.tx, s.ty); apply();
+      };
+      const ctrl = el("div", { class: "svg-controls" }, [
+        el("button", { class: "btn", text: "+", onclick: () => { const s = getState(); setState(Math.min(3, s.zoom * 1.2), s.tx, s.ty); apply(); } }),
+        el("button", { class: "btn", text: "−", onclick: () => { const s = getState(); setState(Math.max(0.25, s.zoom * 0.83), s.tx, s.ty); apply(); } }),
+        el("button", { class: "btn", text: "Reset", onclick: () => { setState(1, 20, 20); apply(); } }),
+      ]);
+      box.appendChild(ctrl);
+      box.appendChild(svg);
+      return { ns, g };
+    }
+
+    function renderCfg(root) {
+      const cfg = ensureCfg();
+      if (cfg.error) { root.appendChild(el("div", { class: "card", text: cfg.error })); return; }
+      const hdr = el("div", { style: "display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap" }, [
+        el("span", { class: "badge info", text: `Blocks: ${cfg.block_count}` }),
+        el("span", { class: "badge info", text: `Edges: ${cfg.edge_count}` }),
+        el("span", { class: `badge ${cfg.loop_count ? "warn" : "ok"}`, text: `Natural Loops: ${cfg.loop_count}` }),
+        el("span", { class: "badge", text: `McCabe CC: ${cfg.cyclomatic_complexity}` }),
+      ]);
+      root.appendChild(hdr);
+
+      const loopHdrs = new Set((cfg.loops || []).map((l) => l.header_id));
+      const blocks = (cfg.blocks || []).slice(0, 120);
+      const pos = new Map();
+      const cols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(blocks.length))));
+      blocks.forEach((b, i) => {
+        const col = i % cols, row = Math.floor(i / cols);
+        pos.set(b.id, { x: col * 210 + 16, y: row * 94 + 16 });
+      });
+
+      const box = el("div", { class: "svg-box" });
+      root.appendChild(box);
+      const { ns, g } = makeInteractiveSvg(box, 1000, 600, () => ({ zoom: cfgZoom, tx: cfgTx, ty: cfgTy }), (z, tx, ty) => { cfgZoom = z; cfgTx = tx; cfgTy = ty; });
+
+      for (const e of (cfg.edges || [])) {
+        const a = pos.get(e.src), b = pos.get(e.dst);
+        if (!a || !b) continue;
+        const path = document.createElementNS(ns, "path");
+        const x1 = a.x + 88, y1 = a.y + 58, x2 = b.x + 88, y2 = b.y;
+        const isBack = e.dst <= e.src;
+        path.setAttribute("d", isBack ? `M${x1},${y1} C${x1 + 90},${y1 + 30} ${x2 + 90},${y2 - 30} ${x2},${y2}` : `M${x1},${y1} C${x1},${y1 + 26} ${x2},${y2 - 26} ${x2},${y2}`);
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", isBack ? "#bc8cff" : e.kind === "branch_true" ? "#3fb950" : e.kind === "branch_false" ? "#f85149" : "#4b5b73");
+        path.setAttribute("stroke-width", isBack ? "2" : "1.4");
+        if (isBack) path.setAttribute("stroke-dasharray", "5,3");
+        g.appendChild(path);
+      }
+
+      for (const b of blocks) {
+        const p = pos.get(b.id);
+        const rect = document.createElementNS(ns, "rect");
+        rect.setAttribute("x", p.x); rect.setAttribute("y", p.y);
+        rect.setAttribute("width", "176"); rect.setAttribute("height", "58"); rect.setAttribute("rx", "6");
+        rect.setAttribute("fill", loopHdrs.has(b.id) ? "#231c36" : "#111824");
+        rect.setAttribute("stroke", loopHdrs.has(b.id) ? "#bc8cff" : "#2f3d56");
+        rect.setAttribute("stroke-width", loopHdrs.has(b.id) ? "1.8" : "1.1");
+        g.appendChild(rect);
+        const t1 = document.createElementNS(ns, "text");
+        t1.setAttribute("x", p.x + 8); t1.setAttribute("y", p.y + 18);
+        t1.setAttribute("fill", "#79c0ff"); t1.setAttribute("font-size", "11");
+        t1.textContent = `bb${b.id} ${b.start}${loopHdrs.has(b.id) ? " [LOOP]" : ""}`;
+        g.appendChild(t1);
+        const t2 = document.createElementNS(ns, "text");
+        t2.setAttribute("x", p.x + 8); t2.setAttribute("y", p.y + 36);
+        t2.setAttribute("fill", "#8b9bb4"); t2.setAttribute("font-size", "10.5");
+        t2.textContent = `${b.insn_count} insns • ${b.terminator} • idom=${b.idom}`;
+        g.appendChild(t2);
+      }
+    }
+
+    function renderPseudo(root) {
+      const ir = ensureIr();
+      if (ir.error) { root.appendChild(el("div", { class: "card", text: ir.error })); return; }
+      const pre = el("pre", { class: "code" });
+      pre.appendChild(el("span", { class: "pseudo-cmt", text: `// bloodray ${ir.version} lifted Micro-IR — ${ir.path} (${ir.arch}, ${ir.name})\n` }));
+      pre.appendChild(el("span", { class: "pseudo-kw", text: "fn " }));
+      pre.appendChild(document.createTextNode(`${ir.name}() {\n`));
+      for (const st of (ir.statements || [])) {
+        pre.appendChild(el("span", { class: "pseudo-addr", text: `  ${st.addr.padStart(8, " ")}:  ` }));
+        const txt = st.pseudo;
+        if (txt.startsWith("/*") || txt.startsWith("//")) pre.appendChild(el("span", { class: "pseudo-cmt", text: txt + "\n" }));
+        else if (txt.startsWith("if ") || txt.startsWith("goto ") || txt.startsWith("return")) pre.appendChild(el("span", { class: "pseudo-kw", text: txt + "\n" }));
+        else pre.appendChild(document.createTextNode(txt + "\n"));
+      }
+      pre.appendChild(document.createTextNode("}\n"));
+      root.appendChild(pre);
+    }
+
+    function renderCallGraph(root) {
+      const cg = ensureCg();
+      root.appendChild(el("div", { style: "display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap" }, [
+        el("span", { class: "badge info", text: `Nodes: ${cg.node_count}` }),
+        el("span", { class: "badge info", text: `Edges: ${cg.edge_count}` }),
+        el("span", { class: "badge", text: `SCCs: ${cg.scc_count}` }),
+        el("span", { class: `badge ${cg.has_cycles ? "warn" : "ok"}`, text: cg.has_cycles ? "Recursion/Cycles: YES" : "Acyclic DAG" }),
+      ]));
+      const nodes = (cg.nodes || []).slice(0, 80);
+      const pos = new Map();
+      const cols = Math.max(1, Math.min(5, Math.ceil(Math.sqrt(nodes.length || 1))));
+      nodes.forEach((n, i) => pos.set(n.id, { x: (i % cols) * 195 + 20, y: Math.floor(i / cols) * 76 + 20 }));
+      const box = el("div", { class: "svg-box", style: "height:44vh;margin-bottom:12px" });
+      root.appendChild(box);
+      const { ns, g } = makeInteractiveSvg(box, 1000, 400, () => ({ zoom: cgZoom, tx: cgTx, ty: cgTy }), (z, tx, ty) => { cgZoom = z; cgTx = tx; cgTy = ty; });
+      for (const e of (cg.edges || [])) {
+        const a = pos.get(e.caller), b = pos.get(e.callee);
+        if (!a || !b) continue;
+        const ln = document.createElementNS(ns, "line");
+        ln.setAttribute("x1", a.x + 85); ln.setAttribute("y1", a.y + 42);
+        ln.setAttribute("x2", b.x + 85); ln.setAttribute("y2", b.y);
+        ln.setAttribute("stroke", e.caller === e.callee ? "#f85149" : "#4f627d");
+        ln.setAttribute("stroke-width", "1.4");
+        g.appendChild(ln);
+      }
+      for (const n of nodes) {
+        const p = pos.get(n.id);
+        const r = document.createElementNS(ns, "rect");
+        r.setAttribute("x", p.x); r.setAttribute("y", p.y);
+        r.setAttribute("width", "170"); r.setAttribute("height", "42"); r.setAttribute("rx", "6");
+        r.setAttribute("fill", n.is_recursive ? "#2b161b" : "#111824");
+        r.setAttribute("stroke", n.is_recursive ? "#f85149" : "#2f3d56");
+        g.appendChild(r);
+        const t = document.createElementNS(ns, "text");
+        t.setAttribute("x", p.x + 8); t.setAttribute("y", p.y + 25);
+        t.setAttribute("fill", "#e6edf3"); t.setAttribute("font-size", "10.5");
+        t.textContent = n.name.slice(0, 22);
+        g.appendChild(t);
+      }
+      const rows = (cg.nodes || []).map((n) => el("tr", null, [
+        el("td", { text: n.name }), el("td", { text: n.addr }),
+        el("td", { text: String(n.in_degree) }), el("td", { text: String(n.out_degree) }),
+        el("td", { text: n.is_recursive ? `recursive (SCC ${n.scc_id})` : `SCC ${n.scc_id}` }),
+      ]));
+      root.appendChild(el("div", { class: "table-wrap", style: "max-height:24vh" }, [
+        el("table", null, [
+          el("thead", null, [el("tr", null, ["Function", "Addr", "In", "Out", "SCC"].map((h) => el("th", { text: h })))]),
+          el("tbody", null, rows),
+        ]),
+      ]));
+    }
+
+    function renderXrefs(root) {
+      const xr = ensureXrefs();
+      const q = getQ();
+      const rows = (xr.xrefs || []).filter((x) => !q || (`${x.from} ${x.to} ${x.kind} ${x.symbol} ${x.preview}`.toLowerCase().includes(q)))
+        .map((x) => el("tr", null, [
+          el("td", { text: x.from }), el("td", { text: x.to }),
+          el("td", { class: `mnem ${x.kind}`, text: x.kind }),
+          el("td", { text: x.symbol || "—" }),
+          el("td", { class: "cmt", text: x.preview || "" }),
+        ]));
+      root.appendChild(el("div", { class: "muted", style: "margin-bottom:6px", text: `${rows.length}/${xr.count} cross-references` }));
+      root.appendChild(el("div", { class: "table-wrap" }, [
+        el("table", null, [
+          el("thead", null, [el("tr", null, ["From", "To", "Kind", "Symbol", "String Preview"].map((h) => el("th", { text: h })))]),
+          el("tbody", null, rows),
+        ]),
+      ]));
+    }
+
+    function renderStrings(root) {
+      const st = ensureStrings();
+      const sg = ensureSigs();
+      const q = getQ();
+      if (sg.matches && sg.matches.length) {
+        root.appendChild(el("div", { class: "card", style: "margin-bottom:12px" }, [
+          el("h3", { text: `Crypto, Packer & Compiler Signatures (${sg.matches.length})` }),
+          el("table", null, [
+            el("thead", null, [el("tr", null, ["Offset", "Category", "Confidence", "Name", "Detail"].map((h) => el("th", { text: h })))]),
+            el("tbody", null, sg.matches.map((m) => el("tr", null, [
+              el("td", { text: m.offset }), el("td", { text: m.category }), el("td", { text: m.confidence }),
+              el("td", { style: "color:var(--accent)", text: m.name }), el("td", { class: "muted", text: m.detail }),
+            ]))),
+          ]),
+        ]));
+      }
+      const cats = ["all", "url", "ip", "path", "registry", "crypto", "email", "cmd", "plain"];
+      root.appendChild(el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px" },
+        cats.map((c) => el("button", { class: `btn ${strCatFilter === c ? "active" : ""}`, text: c, onclick: () => { strCatFilter = c; renderActive(); } }))
+      ));
+      const rows = (st.strings || []).filter((s) => (strCatFilter === "all" || s.category === strCatFilter) && (!q || s.value.toLowerCase().includes(q)))
+        .map((s) => el("tr", null, [
+          el("td", { text: s.offset }), el("td", { text: s.encoding }),
+          el("td", { class: "mnem", text: s.category }), el("td", { text: s.value }),
+        ]));
+      root.appendChild(el("div", { class: "table-wrap" }, [
+        el("table", null, [
+          el("thead", null, [el("tr", null, ["Offset", "Encoding", "Category", "Value"].map((h) => el("th", { text: h })))]),
+          el("tbody", null, rows),
+        ]),
+      ]));
+    }
+
+    function renderHex(root) {
+      const pageSize = 512;
+      const offInput = el("input", { type: "text", value: "0x" + hexOffset.toString(16), style: "width:110px" });
+      const goBtn = el("button", { class: "btn", text: "Go", onclick: () => {
+        const v = offInput.value.startsWith("0x") ? parseInt(offInput.value, 16) : parseInt(offInput.value, 10);
+        if (!Number.isNaN(v)) { hexOffset = Math.max(0, Math.min(Math.max(0, binA.length - pageSize), v)); renderActive(); }
+      }});
+      root.appendChild(el("div", { style: "display:flex;gap:6px;align-items:center;margin-bottom:8px" }, [
+        el("button", { class: "btn", text: "← Prev", onclick: () => { hexOffset = Math.max(0, hexOffset - pageSize); renderActive(); } }),
+        el("button", { class: "btn", text: "Next →", onclick: () => { hexOffset = Math.min(Math.max(0, binA.length - 16), hexOffset + pageSize); renderActive(); } }),
+        offInput, goBtn,
+        el("span", { class: "muted", text: `showing ${hexOffset}..${Math.min(binA.length, hexOffset + pageSize)} of ${binA.length.toLocaleString()} B` }),
+      ]));
+      const lines = [];
+      const end = Math.min(binA.length, hexOffset + pageSize);
+      for (let i = hexOffset; i < end; i += 16) {
+        let hx = "", asc = "";
+        for (let k = 0; k < 16; k++) {
+          if (i + k < end) {
+            const b = binA[i + k];
+            hx += b.toString(16).padStart(2, "0") + " ";
+            asc += (b >= 0x20 && b <= 0x7e) ? String.fromCharCode(b) : ".";
+          } else {
+            hx += "   "; asc += " ";
+          }
+          if (k === 7) hx += " ";
+        }
+        lines.push(`${i.toString(16).padStart(8, "0")}  ${hx} |${asc}|`);
+      }
+      root.appendChild(el("pre", { class: "code", text: lines.join("\n") }));
+    }
+
+    function renderAuditAndDiff(root) {
+      const sarif = ensureAudit();
+      const run = sarif.runs[0];
+      const dlBtn = el("button", { class: "btn primary", text: "Download SARIF 2.1.0", onclick: () => {
+        const blob = new Blob([JSON.stringify(sarif, null, 2)], { type: "application/json" });
+        const a = el("a", { href: URL.createObjectURL(blob), download: `${nameA || "binary"}.sarif.json` });
+        a.click();
+      }});
+      root.appendChild(el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" }, [
+        el("span", { class: "badge info", text: `SARIF 2.1.0 • ${run.tool.driver.rules.length} rules • ${run.results.length} findings` }),
+        dlBtn,
+      ]));
+      root.appendChild(el("div", { class: "table-wrap", style: "max-height:30vh;margin-bottom:14px" }, [
+        el("table", null, [
+          el("thead", null, [el("tr", null, ["Rule", "Level", "Message"].map((h) => el("th", { text: h })))]),
+          el("tbody", null, run.results.map((r) => el("tr", null, [
+            el("td", { text: r.ruleId }),
+            el("td", { class: r.level === "error" ? "diff-rm" : r.level === "warning" ? "diff-mod" : "muted", text: r.level }),
+            el("td", { text: r.message.text }),
+          ]))),
+        ]),
+      ]));
+
+      if (binB) {
+        const diff = callDiff(binA, binB);
+        root.appendChild(el("div", { class: "card" }, [
+          el("h3", { text: `Structural BinDiff: ${nameA} vs ${nameB}` }),
+          el("div", { class: "mit-grid", style: "margin-bottom:8px" }, [
+            el("span", { class: `badge ${diff.identical ? "ok" : "warn"}`, text: `Identical: ${diff.identical}` }),
+            el("span", { class: "badge info", text: `Code Similarity: ${diff.code_similarity_permille}/1000` }),
+            el("span", { class: "badge", text: `Size: ${diff.size_a} → ${diff.size_b} B` }),
+            el("span", { class: "badge", text: `Grade: ${diff.grade_a} (${diff.score_a}) → ${diff.grade_b} (${diff.score_b})` }),
+          ]),
+          ...(diff.mitigation_changes || []).map((c) => el("div", { class: "diff-mod", text: `~ ${c}` })),
+          ...(diff.added_imports || []).map((x) => el("div", { class: "diff-add", text: `+ import ${x}` })),
+          ...(diff.removed_imports || []).map((x) => el("div", { class: "diff-rm", text: `- import ${x}` })),
+          ...(diff.section_deltas || []).map((s) => el("div", { class: "muted", text: `[${s.status}] ${s.name}: ${s.size_a} → ${s.size_b} B (entropy ${s.entropy_a} → ${s.entropy_b})` })),
+        ]));
+      } else {
+        root.appendChild(el("div", { class: "card muted", text: "Load Binary B (or click 'Demo BinDiff (PIE vs Weak)') to run structural patch diffing." }));
+      }
+    }
+
+    function renderActive() {
+      const views = ["overview", "disasm", "cfg", "pseudo", "callgraph", "xrefs", "strings", "hex", "audit"];
+      for (const v of views) document.getElementById("view-" + v).classList.toggle("hidden", v !== activeTab);
+      for (const b of document.querySelectorAll(".tab")) b.classList.toggle("active", b.dataset.tab === activeTab);
+      if (!wasm || !binA) return;
+      const root = document.getElementById("view-" + activeTab);
+      clear(root);
+      try {
+        if (activeTab === "overview") renderOverview(root);
+        else if (activeTab === "disasm") renderDisasm(root);
+        else if (activeTab === "cfg") renderCfg(root);
+        else if (activeTab === "pseudo") renderPseudo(root);
+        else if (activeTab === "callgraph") renderCallGraph(root);
+        else if (activeTab === "xrefs") renderXrefs(root);
+        else if (activeTab === "strings") renderStrings(root);
+        else if (activeTab === "hex") renderHex(root);
+        else if (activeTab === "audit") renderAuditAndDiff(root);
+      } catch (e) {
+        root.appendChild(el("div", { class: "card diff-rm", text: String(e) }));
       }
     }
 
     async function init() {
       const resp = await fetch("bloodray.wasm");
-      const bytes = await resp.arrayBuffer();
-      const mod = await WebAssembly.compile(bytes);
+      wasmRaw = new Uint8Array(await resp.arrayBuffer());
+      const mod = await WebAssembly.compile(wasmRaw);
       const imps = WebAssembly.Module.imports(mod);
+      wasmImportsCount = imps.length;
       const inst = await WebAssembly.instantiate(mod, {});
       wasm = inst.exports;
       if (typeof wasm.__wasm_call_ctors === "function") wasm.__wasm_call_ctors();
-      statusEl.textContent = `0 bytes uploaded • ${imps.length} WASM imports • caps: []`;
+      const kb = (wasmRaw.length / 1024).toFixed(0);
+      const st = document.getElementById("wasmStatus");
+      st.textContent = `0 bytes uploaded • ${wasmImportsCount} WASM imports • ${kb} KB`;
+      st.className = wasmImportsCount === 0 ? "badge ok" : "badge err";
+      loadBinaryA(makeSyntheticElf(0x400100, 3, 6, true), "demo-pie.elf64");
     }
 
-    const drop = document.getElementById("drop");
-    const fileInput = document.getElementById("file");
-    drop.addEventListener("click", () => fileInput.click());
-    drop.addEventListener("dragover", (e) => e.preventDefault());
-    drop.addEventListener("drop", async (e) => {
-      e.preventDefault();
-      const f = e.dataTransfer.files[0];
-      if (!f) return;
-      curName = f.name;
-      curBytes = new Uint8Array(await f.arrayBuffer());
-      render();
-    });
-    fileInput.addEventListener("change", async () => {
-      const f = fileInput.files[0];
-      if (!f) return;
-      curName = f.name;
-      curBytes = new Uint8Array(await f.arrayBuffer());
-      render();
-    });
-    for (const [id, m] of [["t-inspect", "inspect"], ["t-disasm", "disasm"], ["t-audit", "audit"]]) {
-      document.getElementById(id).addEventListener("click", () => {
-        mode = m;
-        for (const bid of ["t-inspect", "t-disasm", "t-audit"]) {
-          document.getElementById(bid).classList.toggle("active", bid === id);
-        }
-        render();
-      });
+    document.getElementById("demoPie").onclick = () => loadBinaryA(makeSyntheticElf(0x400100, 3, 6, true), "demo-pie.elf64");
+    document.getElementById("demoWeak").onclick = () => loadBinaryA(makeSyntheticElf(0x400100, 2, 7, false), "demo-weak.elf64");
+    document.getElementById("demoWasm").onclick = () => loadBinaryA(makeDemoWasm(), "demo-add.wasm");
+    document.getElementById("demoSelf").onclick = () => wasmRaw && loadBinaryA(wasmRaw, "bloodray.wasm");
+    document.getElementById("btnDemoDiff").onclick = () => {
+      binB = makeSyntheticElf(0x400100, 2, 7, false); nameB = "demo-weak.elf64";
+      loadBinaryA(makeSyntheticElf(0x400100, 3, 6, true), "demo-pie.elf64");
+      activeTab = "audit"; renderActive();
+    };
+    document.getElementById("btnPickA").onclick = () => document.getElementById("fileA").click();
+    document.getElementById("btnPickB").onclick = () => document.getElementById("fileB").click();
+    document.getElementById("fileA").onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      loadBinaryA(new Uint8Array(await f.arrayBuffer()), f.name);
+    };
+    document.getElementById("fileB").onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      binB = new Uint8Array(await f.arrayBuffer()); nameB = f.name;
+      activeTab = "audit"; renderActive();
+    };
+    document.getElementById("searchBox").oninput = () => renderActive();
+    document.getElementById("secSel").onchange = () => renderActive();
+    for (const b of document.querySelectorAll(".tab")) {
+      b.onclick = () => { activeTab = b.dataset.tab; renderActive(); };
     }
-    init().catch((e) => { statusEl.textContent = "Failed: " + e; });
+    const dz = document.getElementById("dropzone");
+    dz.onclick = () => document.getElementById("fileA").click();
+    dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("drag"); };
+    dz.ondragleave = () => dz.classList.remove("drag");
+    dz.ondrop = async (e) => {
+      e.preventDefault(); dz.classList.remove("drag");
+      const f = e.dataTransfer.files[0]; if (!f) return;
+      loadBinaryA(new Uint8Array(await f.arrayBuffer()), f.name);
+    };
+    window.addEventListener("keydown", (e) => {
+      if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+      if (e.key === "/") { e.preventDefault(); document.getElementById("searchBox").focus(); return; }
+      const map = ["overview", "disasm", "cfg", "pseudo", "callgraph", "xrefs", "strings", "hex", "audit"];
+      const n = parseInt(e.key, 10);
+      if (n >= 1 && n <= 9) { activeTab = map[n - 1]; renderActive(); }
+    });
+    init().catch((e) => {
+      const st = document.getElementById("wasmStatus");
+      st.textContent = "Load failed: " + e;
+      st.className = "badge err";
+    });
   </script>
 </body>
 </html>
