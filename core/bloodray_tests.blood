@@ -2385,3 +2385,50 @@ test "IR and callgraph lift PE32+ jmp [rip+iat] indirect tail calls" {
     assert cg.nodes.len() == 2u64 && cg.edges.len() == 1u64
     assert cg.nodes[1].name == "KERNEL32.dll!WinExec"
 }
+
+test "PE32/32+ delay-load import directory parses RVA and VA descriptors" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..0x300 { b.push_byte(0u8) }
+    // Descriptor 0 at 0x100 (RVA 0x2000): RVA-based (attrs=1), SHELL32.dll!ShellExecuteA
+    b.put_u32_le(0x100u64, 1u32)
+    b.put_u32_le(0x104u64, 0x2080u32) // Name RVA -> file 0x180
+    b.put_u32_le(0x10cu64, 0x20c0u32) // DIAT RVA
+    b.put_u32_le(0x110u64, 0x20a0u32) // DINT RVA -> file 0x1a0
+    // Descriptor 1 at 0x120: VA-based (attrs=0, image_base=0x400000), ADVAPI32.dll!ord#42
+    b.put_u32_le(0x120u64, 0u32)
+    b.put_u32_le(0x124u64, 0x402100u32) // Name VA -> RVA 0x2100 -> file 0x200
+    b.put_u32_le(0x12cu64, 0x402140u32) // DIAT VA -> RVA 0x2140
+    b.put_u32_le(0x130u64, 0x402120u32) // DINT VA -> RVA 0x2120 -> file 0x220
+    // Strings and thunks (PE32 4-byte thunks so VA image_base fits u32 cleanly)
+    let dll1 = "SHELL32.dll"
+    for i in 0..dll1.len() { b.put_u32_le(0x180u64 + i, dll1.byte(i).to_u32()) }
+    // Wait: write null terminator by using put_u32_le across full buffer above (already zeroed)
+    b.put_u32_le(0x1a0u64, 0x20e0u32) // DINT[0] -> hint/name RVA 0x20e0 (file 0x1e0)
+    let fn1 = "ShellExecuteA"
+    for i in 0..fn1.len() { b.put_u32_le(0x1e2u64 + i, fn1.byte(i).to_u32()) }
+    let dll2 = "ADVAPI32.dll"
+    for i in 0..dll2.len() { b.put_u32_le(0x200u64 + i, dll2.byte(i).to_u32()) }
+    b.put_u32_le(0x220u64, 0x8000002au32) // ordinal 42
+
+    let info = empty_binary_info("delay.exe", b.len(), "0", "pe32", "")
+    info.image_base = 0x400000u64
+    info.sections.push(Section { name: ".didat", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x2000u64, offset: 0x100u64, size: 0x200u64, entsize: 0x200u64, entropy_milli: 0u64 })
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(derive_sip_key_bytes("test.delay", b.view_of()))
+    let n = pe_parse_delay_imports(b.view_of(), 0x2000u64, 96u64, 0x100u64, false, mut seen, mut info)
+    assert n == 2u64
+    assert info.imports[0] == "SHELL32.dll!ShellExecuteA"
+    assert info.imports[1] == "ADVAPI32.dll!ord#42"
+    assert info.relocs.len() == 2u64 && info.relocs[0].r_type == 9001u32 && info.relocs[0].section == ".didat"
+    assert info.relocs[1].offset == 0x402140u64
+}
+
+test "property: pe delay-import parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(192u64)
+    let info = empty_binary_info("fuzz_delay.exe", raw.len(), "seed", "pe32+", "")
+    info.image_base = 0x140000000u64
+    info.sections.push(Section { name: ".didat", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x2000u64, offset: 0u64, size: raw.len(), entsize: raw.len(), entropy_milli: 0u64 })
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(derive_sip_key_bytes("fuzz.delay", raw.view_of()))
+    let off = if raw.len() > 0u64 { seed % raw.len() } else { 0u64 }
+    let _ = pe_parse_delay_imports(raw.view_of(), 0x2000u64, raw.len() - off, 0u64, (seed & 1u64) == 0u64, mut seen, mut info)
+    assert info.imports.len() <= MAX_ENTRIES && info.relocs.len() <= MAX_RELOCS
+}

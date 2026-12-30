@@ -149,6 +149,101 @@ pub fn pe_parse_pdata_funcs(b: [u8], exc_rva: u64, exc_sz: u64, hdr_sz: u64, mut
     recovered
 }
 
+priv fn pe_delay_to_rva(val: u64, is_rva: bool, image_base: u64) -> Option<u64> {
+    if val == 0u64 { return .None }
+    if is_rva { .Some(val) }
+    else if val >= image_base { .Some(val - image_base) }
+    else { .None }
+}
+
+pub fn pe_parse_delay_imports(
+    b: [u8],
+    delay_rva: u64,
+    delay_sz: u64,
+    hdr_sz: u64,
+    is64: bool,
+    mut seen_imp: std.SecureMap<str, bool>,
+    mut info: BinaryInfo
+) -> u64 {
+    if delay_rva == 0u64 || delay_sz < 32u64 { return 0u64 }
+    let tbl_off = pe_rva_to_offset(info.sections.view_of(), delay_rva, hdr_sz) ?? { return 0u64 }
+    let max_desc = delay_sz / 32u64
+    let dlim = if max_desc < 256u64 { max_desc } else { 256u64 }
+    let step: u64 = if is64 { 8u64 } else { 4u64 }
+    let added: u64 = 0u64
+    for d in 0..dlim {
+        let desc = tbl_off + d * 32u64
+        if !range_ok(b.len(), desc, 32u64) { break }
+        let attrs = rd_u32_le(b, desc) ?? 0u32
+        let is_rva = (attrs & 1u32) != 0u32
+        let name_raw = (rd_u32_le(b, desc + 4u64) ?? 0u32).to_u64()
+        let diat_raw = (rd_u32_le(b, desc + 12u64) ?? 0u32).to_u64()
+        let dint_raw = (rd_u32_le(b, desc + 16u64) ?? 0u32).to_u64()
+        if name_raw == 0u64 && diat_raw == 0u64 && dint_raw == 0u64 { break }
+        let name_rva = pe_delay_to_rva(name_raw, is_rva, info.image_base) ?? { continue }
+        let dint_rva = pe_delay_to_rva(dint_raw, is_rva, info.image_base) ?? { continue }
+        let diat_rva = pe_delay_to_rva(diat_raw, is_rva, info.image_base) ?? 0u64
+        let dll_name = match pe_rva_to_offset(info.sections.view_of(), name_rva, hdr_sz) {
+            .Some(no) => rd_cstr(b, no, 128u64)
+            .None => "unknown.dll"
+        }
+        if dll_name.len() == 0u64 { continue }
+        push_unique_capped(mut info.needed, dll_name, MAX_ENTRIES)
+        match pe_rva_to_offset(info.sections.view_of(), dint_rva, hdr_sz) {
+            .Some(to) => {
+                for t in 0..512u64 {
+                    let ent_off = to + t * step
+                    if !range_ok(b.len(), ent_off, step) { break }
+                    let val = if is64 { rd_u64_le(b, ent_off) ?? 0u64 } else { (rd_u32_le(b, ent_off) ?? 0u32).to_u64() }
+                    if val == 0u64 { break }
+                    let is_ord = if is64 { (val & 0x8000000000000000u64) != 0u64 } else { (val & 0x80000000u64) != 0u64 }
+                    let fn_name = if is_ord {
+                        "ord#${val & 0xffffu64}"
+                    } else {
+                        let hn_raw = if is64 { val & 0x7fffffffffffffffu64 } else { val & 0x7fffffffu64 }
+                        let hn_rva = pe_delay_to_rva(hn_raw, is_rva, info.image_base) ?? 0u64
+                        if hn_rva == 0u64 { "" }
+                        else {
+                            match pe_rva_to_offset(info.sections.view_of(), hn_rva, hdr_sz) {
+                                .Some(ho) => if ho + 2u64 < b.len() { rd_cstr(b, ho + 2u64, 128u64) } else { "" }
+                                .None => ""
+                            }
+                        }
+                    }
+                    if fn_name.len() > 0u64 {
+                        let full = "$dll_name!$fn_name"
+                        if diat_rva > 0u64 && info.relocs.len() < MAX_RELOCS {
+                            let slot_va = std.u64.wrapping_add(info.image_base, std.u64.wrapping_add(diat_rva, t * step))
+                            info.relocs.push(Reloc {
+                                offset: slot_va
+                                r_type: 9001u32
+                                sym_name: full.clone()
+                                addend: 0i64
+                                section: ".didat"
+                            })
+                        }
+                        if !seen_imp.contains_str(full) {
+                            seen_imp.insert(full.clone(), true)
+                            if info.imports.len() < MAX_ENTRIES {
+                                info.imports.push(full.clone())
+                                added += 1u64
+                            }
+                            if info.symbols.len() < MAX_SYMBOLS {
+                                info.symbols.push(Symbol {
+                                    name: full, vaddr: 0u64, size: 0u64, bind: "DELAY_IMPORT",
+                                    sym_type: "FUNC", section: ".didat", is_import: true, is_export: false, is_dynamic: true
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    added
+}
+
 priv fn pe_find_pdb_path(b: [u8], secs: [Section], dbg_rva: u64, dbg_sz: u64, hdr_sz: u64) -> str {
     if dbg_rva == 0u64 || dbg_sz < 28u64 { return "" }
     let off = pe_rva_to_offset(secs, dbg_rva, hdr_sz) ?? { return "" }
@@ -431,7 +526,7 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
                         .Some(no) => rd_cstr(b, no, 128u64)
                         .None => "unknown.dll"
                     }
-                    push_unique_capped(mut info.needed, dll_name.clone(), MAX_ENTRIES)
+                    push_unique_capped(mut info.needed, dll_name, MAX_ENTRIES)
                     let thunk_rva = if ilt_rva != 0u64 { ilt_rva } else { iat_rva }
                     if thunk_rva == 0u64 { continue }
                     match pe_rva_to_offset(info.sections.view_of(), thunk_rva, size_of_headers) {
@@ -485,6 +580,13 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
             }
             .None => {}
         }
+    }
+
+    // Delay-Load Import Directory (index 13)
+    let delay_dd = pe_data_dir(b, dd_base, num_rvas, 13u64)
+    let n_delay = pe_parse_delay_imports(b, delay_dd.0, delay_dd.1, size_of_headers, is64, mut seen_imp, mut info)
+    if n_delay > 0u64 {
+        info.warnings.push("PE defines $n_delay delay-loaded imports")
     }
 
     // Certificate Table (index 4 — raw file offset, NOT RVA), Debug Directory (index 6), & TLS Directory (index 9)
