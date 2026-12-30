@@ -20,13 +20,13 @@ fn read_file_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Std
 fn print_help() needs { std.sys.Stdio } {
     write_stdout("bloodray ${VERSION} — Zero-authority binary analysis & disassembly in pure Blood\n\n")
     write_stdout("Usage:\n")
-    write_stdout("  bloodray inspect <file> [--format json|text]\n")
+    write_stdout("  bloodray inspect <file> [--format json|text] [--demangle]\n")
     write_stdout("  bloodray disasm <file> [--section NAME] [--addr HEX] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray strings <file> [--min-len N] [--count N] [--format json|text]\n")
     write_stdout("  bloodray sigs <file> [--format json|text]\n")
     write_stdout("  bloodray cfg <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|dot|mermaid]\n")
     write_stdout("  bloodray xrefs <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64]\n")
-    write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|mermaid]\n")
+    write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|mermaid] [--demangle]\n")
     write_stdout("  bloodray ir <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
@@ -77,6 +77,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let max_insns: u64 = 256u64
     let min_len: u64 = 4u64
     let raw_mode = false
+    let do_demangle = false
 
     let i: u64 = 1u64
     while (i < args.len()) {
@@ -163,6 +164,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         } else if a == "--raw" {
             raw_mode = true
             i += 1u64
+        } else if a == "--demangle" {
+            do_demangle = true
+            i += 1u64
         } else if a.starts_with("-") {
             std.sys.Stdio.eprintln("bloodray: unknown option '$a'")
             return 2u8
@@ -207,7 +211,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             return 2u8
         }
         let sec_arg = if raw_mode { "raw" } else { section }
-        let out = bray_callgraph_out(data.view_of(), file_path, sec_arg, max_insns, fmt)
+        let out = bray_callgraph_out_opt(data.view_of(), file_path, sec_arg, max_insns, fmt, do_demangle)
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8
@@ -284,6 +288,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     if cmd == "inspect" {
         let out = if as_json {
             bray_inspect_json(data.view_of(), file_path)
+        } else if do_demangle {
+            bray_inspect_text_demangled(data.view_of(), file_path)
         } else {
             bray_inspect_text(data.view_of(), file_path)
         }

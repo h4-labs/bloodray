@@ -48,6 +48,9 @@ pub fn emit_inspect_json(info: BinaryInfo) -> str {
     push_kv_str(mut out, "pdb_path", info.pdb_path, true)
     push_kv_str(mut out, "rich_xor_key", info.rich_xor_key, true)
     push_kv_str(mut out, "imphash_sha256", info.imphash_sha256, true)
+    push_kv_str(mut out, "authenticode", info.authenticode, true)
+    push_kv_str(mut out, "wasm_module_name", info.wasm_module_name, true)
+    push_kv_str(mut out, "wasm_producers", info.wasm_producers, true)
     push_kv_str(mut out, "parse_error", info.parse_error, true)
 
     push_kv_key(mut out, "needed", true)
@@ -174,6 +177,9 @@ pub fn emit_inspect_text(info: BinaryInfo) -> str {
     if info.pdb_path.len() > 0u64 { out.push_str("pdb_path: ${info.pdb_path}\n") }
     if info.rich_xor_key.len() > 0u64 { out.push_str("rich_xor_key: ${info.rich_xor_key}\n") }
     if info.imphash_sha256.len() > 0u64 { out.push_str("imphash_sha256: ${info.imphash_sha256} (clustering hash, non-FIPS)\n") }
+    if info.authenticode.len() > 0u64 { out.push_str("authenticode: ${info.authenticode}\n") }
+    if info.wasm_module_name.len() > 0u64 { out.push_str("wasm_module: ${info.wasm_module_name}\n") }
+    if info.wasm_producers.len() > 0u64 { out.push_str("wasm_producers: ${info.wasm_producers}\n") }
     if info.needed.len() > 0u64 {
         out.push_str("needed (${info.needed.len()}):")
         for n in info.needed { out.push_str(" $n") }

@@ -662,6 +662,12 @@
           info.rich_xor_key ? el("span", { class: "v", text: info.rich_xor_key }) : null,
           info.imphash_sha256 ? el("span", { class: "k", text: "imphash_sha256" }) : null,
           info.imphash_sha256 ? el("span", { class: "v", text: info.imphash_sha256 }) : null,
+          info.authenticode ? el("span", { class: "k", text: "authenticode" }) : null,
+          info.authenticode ? el("span", { class: "v", text: info.authenticode }) : null,
+          info.wasm_module_name ? el("span", { class: "k", text: "wasm_module" }) : null,
+          info.wasm_module_name ? el("span", { class: "v", text: info.wasm_module_name }) : null,
+          info.wasm_producers ? el("span", { class: "k", text: "wasm_producers" }) : null,
+          info.wasm_producers ? el("span", { class: "v", text: info.wasm_producers }) : null,
         ]),
       ]);
 

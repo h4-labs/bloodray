@@ -97,6 +97,9 @@ pub struct BinaryInfo {
     pub pdb_path: str
     pub rich_xor_key: str
     pub imphash_sha256: str
+    pub authenticode: str
+    pub wasm_module_name: str
+    pub wasm_producers: str
     pub needed: Vec<str>
     pub rpaths: Vec<str>
     pub segments: Vec<Segment>
@@ -199,6 +202,9 @@ pub fn empty_binary_info(path: str, size_bytes: u64, sha: str, fmt: str, err: st
         pdb_path: ""
         rich_xor_key: ""
         imphash_sha256: ""
+        authenticode: ""
+        wasm_module_name: ""
+        wasm_producers: ""
         needed: []
         rpaths: []
         segments: []

@@ -395,6 +395,86 @@ pub fn disasm_wasm_code(b: [u8], code_off: u64, code_sz: u64, max_insns: u64) ->
     out
 }
 
+pub fn parse_wasm_name_section(b: [u8], soff: u64, send: u64, mut info: BinaryInfo) {
+    let cur = soff
+    let sub_seen: u64 = 0u64
+    while (cur < send && sub_seen < 32u64) {
+        let sub_id = b[cur]
+        cur += 1u64
+        let ssz_r = rd_uleb128(b, cur) ?? { break }
+        let ssz = ssz_r.0
+        let sbase = ssz_r.1
+        if sbase > send || ssz > send - sbase { break }
+        let s_end = sbase + ssz
+        if sub_id == 0u8 {
+            match rd_wasm_name(b, sbase, s_end) {
+                .Some(mr) => {
+                    if mr.0.len() > 0u64 && mr.0.len() <= 256u64 {
+                        info.wasm_module_name = mr.0
+                    }
+                }
+                .None => {}
+            }
+        } else if sub_id == 1u8 {
+            match rd_uleb128(b, sbase) {
+                .Some(cnt_r) => {
+                    let p = cnt_r.1
+                    let lim = if cnt_r.0 < 256u64 { cnt_r.0 } else { 256u64 }
+                    for _ in 0..lim {
+                        let idx_r = rd_uleb128(b, p) ?? { break }
+                        let nm_r = rd_wasm_name(b, idx_r.1, s_end) ?? { break }
+                        p = nm_r.1
+                        if nm_r.0.len() > 0u64 && info.symbols.len() < MAX_SYMBOLS {
+                            info.symbols.push(Symbol {
+                                name: nm_r.0
+                                vaddr: idx_r.0
+                                size: 0u64
+                                bind: "NAME_SEC"
+                                sym_type: "FUNC"
+                                section: "custom:name"
+                                is_import: false
+                                is_export: false
+                                is_dynamic: false
+                            })
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        cur = s_end
+        sub_seen += 1u64
+    }
+}
+
+pub fn parse_wasm_producers_section(b: [u8], soff: u64, send: u64, mut info: BinaryInfo) {
+    let cnt_r = rd_uleb128(b, soff) ?? { return }
+    let cur = cnt_r.1
+    let f_lim = if cnt_r.0 < 16u64 { cnt_r.0 } else { 16u64 }
+    let sb = std.bytes.Bytes.new()
+    let written: u64 = 0u64
+    for _ in 0..f_lim {
+        let fn_r = rd_wasm_name(b, cur, send) ?? { break }
+        let vc_r = rd_uleb128(b, fn_r.1) ?? { break }
+        cur = vc_r.1
+        let v_lim = if vc_r.0 < 32u64 { vc_r.0 } else { 32u64 }
+        for _ in 0..v_lim {
+            let nm_r = rd_wasm_name(b, cur, send) ?? { break }
+            let vr_r = rd_wasm_name(b, nm_r.1, send) ?? { break }
+            cur = vr_r.1
+            if written < 24u64 && sb.len() < 512u64 {
+                if written > 0u64 { sb.push_str("; ") }
+                sb.push_str("${fn_r.0}: ${nm_r.0}")
+                if vr_r.0.len() > 0u64 { sb.push_str(" ${vr_r.0}") }
+                written += 1u64
+            }
+        }
+    }
+    if sb.len() > 0u64 {
+        info.wasm_producers = std.text.from_utf8_lossy(sb.view_of())
+    }
+}
+
 pub fn parse_wasm(b: [u8], path: str, sha: str) -> BinaryInfo {
     if b.len() < 8u64 {
         return empty_binary_info(path, b.len(), sha, "wasm32", "truncated WASM header")
@@ -434,7 +514,16 @@ pub fn parse_wasm(b: [u8], path: str, sha: str) -> BinaryInfo {
 
         if sid == 0u8 {
             match rd_wasm_name(b, soff, send) {
-                .Some(nr) => sname = "custom:${nr.0}"
+                .Some(nr) => {
+                    sname = "custom:${nr.0}"
+                    if nr.0 == "name" {
+                        parse_wasm_name_section(b, nr.1, send, mut info)
+                    } else if nr.0 == "producers" {
+                        parse_wasm_producers_section(b, nr.1, send, mut info)
+                    } else if nr.0 == "sourceMappingURL" || nr.0.starts_with(".debug_") {
+                        info.warnings.push("WASM embeds debug/source-map custom section: ${nr.0}")
+                    }
+                }
                 .None => {}
             }
         } else if sid == 2u8 {

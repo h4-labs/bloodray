@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+- Upgraded `core/pe.blood` with pure-Blood (`caps: []`) PE **Authenticode `WIN_CERTIFICATE`** Security Directory (index 4, raw file offset) parsing: decodes `dwLength`, `wRevision`, and `wCertificateType` (`PKCS_SIGNED_DATA`, `TS_STACK_SIGNED`, `X509`, `EFI_PKCS115`, `EFI_GUID`), rejects out-of-bounds tables, and surfaces `authenticode` metadata and warnings.
+- Upgraded `core/wasm_fmt.blood` with pure-Blood **WASM custom section metadata** parsing: extracts module name and function symbols from `name` subsections (`0`/`1`), parses `producers` tool/language provenance fields, and warns on `sourceMappingURL` / `.debug_*` custom sections.
+- Added CLI `--demangle` flag across `inspect --format text`, `callgraph`, and `disasm` to demangle Itanium C++ (`_Z`), Rust legacy (`_ZN`), and Rust v0 (`_R`) symbols inline.
+- Updated `core/emit_json.blood` and Browser Studio (`web/index.html`) Overview card with `authenticode`, `wasm_module_name`, and `wasm_producers`.
+- Bumped `actions/upload-artifact` to `v7.0.2` (SHA-pinned) in `.github/workflows/release.yml` and added `web/bloodray.wasm` to `.gitignore`.
+- Expanded unit and 200-seed `std.Tape` property fuzz tests (`36/36` tests, `14/14` properties = `2,800` adversarial cases).
+
 ## 1.4.0
 - Upgraded `core/macho.blood` with a pure-Blood (`caps: []`) `LC_CODE_SIGNATURE` SuperBlob forensics parser: decodes `CodeDirectory` signing identifier and flags (`CS_ADHOC`, `CS_RUNTIME` Hardened Runtime, `CS_KILL`) plus embedded entitlements (`CSMAGIC_EMBEDDED_ENTITLEMENTS`) flagging risky capabilities (`get-task-allow`, `disable-library-validation`, `allow-unsigned-executable-memory`, `allow-dyld-environment-variables`, `allow-jit`).
 - Added unit and 200-seed `std.Tape` property fuzz tests (`34/34` tests, `12/12` properties = `2,400` adversarial cases).

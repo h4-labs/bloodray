@@ -20,36 +20,36 @@ flowchart LR
 
 | Layer | Supported |
 |---|---|
-| **Formats** | ELF32/ELF64 (LE/BE), PE32/PE32+ (Windows COFF), Mach-O 64 & Fat/Universal, WebAssembly v1 |
+| **Formats** | ELF32/ELF64 (LE/BE, `PT_NOTE`/`SHT_NOTE` build-id/ABI/Go BuildID/FDO/CORE), PE32/PE32+ (Rich Header, CodeView RSDS PDB, `imphash_sha256`, Authenticode `WIN_CERTIFICATE`), Mach-O 64 & Fat/Universal (`LC_CODE_SIGNATURE` SuperBlob & entitlements), WebAssembly v1 (`name`/`producers` custom sections) |
 | **Architectures** | `x86-64` (incl. VEX2/VEX3 AVX/AVX2/BMI1/BMI2), `AArch64` (BTI/PAC, AdvSIMD/FP), `RISC-V RV64IM+C` (16-bit compressed), `WASM` bytecode |
 | **Analysis** | Recursive/multi-root CFG, Cooper-Harvey-Kennedy dominators, natural loops, McCabe CC, RIP-rel xrefs + string previews, Tarjan SCC call graph, typed Micro-IR + C-like pseudocode, structural BinDiff (imports/sections/mitigations/3-gram Jaccard), stripped Go `pclntab` symbol recovery (Go 1.2–1.20+) |
 | **Security** | 18-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY018`), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, multi-rule YARA-subset engine (hex wildcards, `wide`/`nocase`, boolean conditions), Itanium C++ / Rust legacy (`_ZN`) & v0 (`_R`) demangling |
 | **Delivery** | Native CLI, 12-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte), offline GitHub Pages Studio |
 
-## Measured Local Performance (Linux x86-64, 859 KB self-ELF / 566 KB WASM)
+## Measured Local Performance (Linux x86-64, 974 KB self-ELF / 667 KB WASM)
 
 Measured via `python3 scripts/bench.py ./bloodray ./web/bloodray.wasm` (median of 5 runs):
 
 | Operation | Median Latency |
 |---|---|
-| `inspect` (859 KB ELF64) | 3.51 ms |
-| `inspect` (566 KB `bloodray.wasm`) | 2.22 ms |
-| `strings` (ASCII + UTF-16LE) | 1.89 ms |
-| `disasm` (1,024 x86-64 insns) | 4.08 ms |
-| `cfg` (1,024 insns, dominators + loops) | 4.31 ms |
-| `xrefs` (1,024 insns + string previews) | 4.04 ms |
-| `callgraph` (1,024 insns + Tarjan SCC) | 4.18 ms |
-| `ir` (512 insns -> pseudocode) | 4.06 ms |
-| `sigs` (XOR-masked scan) | 5.18 ms |
-| `audit` (18-rule SARIF 2.1.0) | 6.75 ms |
-| `diff` (859 KB ELF64 vs 566 KB WASM) | 9.00 ms |
+| `inspect` (974 KB ELF64) | 3.80 ms |
+| `inspect` (667 KB `bloodray.wasm`) | 2.58 ms |
+| `strings` (ASCII + UTF-16LE) | 2.10 ms |
+| `disasm` (1,024 x86-64 insns) | 4.75 ms |
+| `cfg` (1,024 insns, dominators + loops) | 4.63 ms |
+| `xrefs` (1,024 insns + string previews) | 4.44 ms |
+| `callgraph` (1,024 insns + Tarjan SCC) | 4.38 ms |
+| `ir` (512 insns -> pseudocode) | 4.45 ms |
+| `sigs` (XOR-masked scan) | 5.84 ms |
+| `audit` (18-rule SARIF 2.1.0) | 7.63 ms |
+| `diff` (974 KB ELF64 vs 667 KB WASM) | 10.27 ms |
 
 ## Verification Gates
 
 Every pull request runs:
 - `blood check` (`caps: []` / `deps: []` / `test_caps: []` enforced by compiler)
 - `blood lint --json` (`0` errors, `0` warnings)
-- `blood test` + `blood test --seeds 200` (10 `std.Tape` properties = 2,000 adversarial cases)
+- `blood test` + `blood test --seeds 200` (38 unit tests; 14 `std.Tape` properties = 2,800 adversarial cases)
 - `tests/run_leak_controls.sh` (10 negative controls rejected with `service_wiring`)
 - `scripts/oracle_x86_64.py` (differential check vs GNU `objdump -d -M intel` on both default and `-mavx2 -mfma -mbmi -mbmi2` GCC builds)
 - `scripts/oracle_cross_arch.py` (`clang-21` AArch64 + RISC-V RV64GC decode coverage + GNU cross-`objdump` boundary check in CI)
@@ -60,11 +60,11 @@ Every pull request runs:
 ## CLI & MCP Usage
 
 ```sh
-./bloodray inspect ./binary [--format json|text]
+./bloodray inspect ./binary [--format json|text] [--demangle]
 ./bloodray disasm ./binary [--section .text] [--addr 0x1000] [--count 64] [--raw] [--arch x86_64|aarch64|riscv64]
 ./bloodray cfg ./binary --count 512 [--raw --arch aarch64] --format json|dot|mermaid
 ./bloodray xrefs ./binary --count 1024
-./bloodray callgraph ./binary --count 2048 --format json|mermaid
+./bloodray callgraph ./binary --count 2048 --format json|mermaid [--demangle]
 ./bloodray ir ./binary --count 64 --format text|json
 ./bloodray strings ./binary --min-len 6
 ./bloodray sigs ./binary
@@ -78,7 +78,7 @@ Every pull request runs:
 ### GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v1.4.0
+- uses: h4-labs/bloodray@v1.5.0
   with:
     target: dist/app
     baseline: prev/app
