@@ -1,6 +1,6 @@
 Package {
     name: "bloodray_core"
-    version: "4.5.0"
+    version: "4.6.0"
     caps: []
     test_caps: []
 }

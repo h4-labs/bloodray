@@ -144,17 +144,29 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
     let key = derive_sip_key_bytes("bloodray.ir.syms", b)
     let sym_map: std.SecureMap<str, str> = std.SecureMap.with_key(key)
     for sym in info.symbols {
-        if sym.vaddr > 0u64 && sym.name.len() > 0u64 {
+        let sn = sym.name
+        let is_mapping = sn == "$$x" || sn == "$$d" || sn == "$$a" || sn == "$$t"
+            || sn.starts_with("$$x.") || sn.starts_with("$$d.") || sn.starts_with("$$a.") || sn.starts_with("$$t.")
+        if sym.vaddr > 0u64 && sn.len() > 0u64 && !is_mapping {
             let k = hex_u64(sym.vaddr)
             if !sym_map.contains_str(k) {
-                sym_map.insert(k, sym.name.clone())
+                sym_map.insert(k, sn.clone())
             }
         }
     }
     add_got_relocs_to_sym_map(info, mut sym_map)
     let adrp_key = derive_sip_key_bytes("bloodray.ir.adrp", b)
     let adrp_map: std.SecureMap<str, u64> = std.SecureMap.with_key(adrp_key)
+    let lui_key = derive_sip_key_bytes("bloodray.ir.rvlui", b)
+    let lui_map: std.SecureMap<str, u64> = std.SecureMap.with_key(lui_key)
     let is_a64 = info.arch == "aarch64"
+    let is_rv64 = info.arch == "riscv" || info.arch == "riscv64"
+    let min_va: u64 = if insns.len() > 0u64 { insns[0].addr } else { 0u64 }
+    let max_va: u64 = if insns.len() > 0u64 { insns[insns.len() - 1u64].addr } else { 0u64 }
+    for ii in insns {
+        if ii.addr < min_va { min_va = ii.addr }
+        if ii.addr > max_va { max_va = ii.addr }
+    }
 
     let last_cmp_lhs = ""
     let last_cmp_rhs = ""
@@ -186,6 +198,46 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
                     }
                 }
                 .None => {}
+            }
+        }
+
+        if is_rv64 {
+            if mn == "lui" {
+                match emu_parse_signed_num(s) {
+                    .Some(imm) => {
+                        let sh = imm << 12u64
+                        let hi = if (sh & 0x80000000u64) != 0u64 { sh | 0xffffffff00000000u64 } else { sh & 0xffffffffu64 }
+                        lui_map.insert(d.clone(), hi)
+                    }
+                    .None => {}
+                }
+            } else if mn == "auipc" {
+                match ins.rip_target {
+                    .Some(pg) => { lui_map.insert(d.clone(), pg) }
+                    .None => {}
+                }
+            } else if mn == "addi" {
+                let p2 = split_two_ops(s)
+                let rs1 = p2.0
+                let imm_s = p2.1
+                match lui_map.get_cloned_str(rs1) {
+                    .Some(base_va) => match emu_parse_signed_num(imm_s) {
+                        .Some(off) => {
+                            let eff = std.u64.wrapping_add(base_va, off)
+                            let rs = preview_ro_string(b, info, eff)
+                            if rs.len() > 0u64 {
+                                note = "\"$rs\""
+                                ir_set_arg(info.arch, mut arg_hints, d, "\"$rs\"")
+                                out.push(IrStmt { addr: ins.addr, op: "addr", dst: d.clone(), src: hex_u64(eff), pseudo: "$d = \"$rs\";", note: note })
+                                continue
+                            }
+                        }
+                        .None => {}
+                    }
+                    .None => {}
+                }
+            } else if ins.kind == .Call || ins.kind == .Ret {
+                lui_map.clear()
             }
         }
 
@@ -254,11 +306,28 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             continue
         }
         if ins.kind == .Jump {
-            let tgt_s = match ins.target {
-                .Some(t) => hex_u64(t)
-                .None => d.clone()
+            match ins.target {
+                .Some(t) => {
+                    let is_external = insns.len() > 0u64 && (t < min_va || t > max_va)
+                    if is_external {
+                        match sym_map.get_cloned_str(hex_u64(t)) {
+                            .Some(sn) => {
+                                let args = ir_format_args(info.arch, arg_hints.view_of())
+                                out.push(IrStmt { addr: ins.addr, op: "call", dst: sn.clone(), src: args.clone(), pseudo: "$sn($args); /* tail */", note: "tail_call" })
+                                ir_clear_args(mut arg_hints)
+                                has_cmp = false
+                                continue
+                            }
+                            .None => {}
+                        }
+                    }
+                    let tgt_s = hex_u64(t)
+                    out.push(IrStmt { addr: ins.addr, op: "jmp", dst: tgt_s.clone(), src: "", pseudo: "goto lbl_$tgt_s;", note: "" })
+                }
+                .None => {
+                    out.push(IrStmt { addr: ins.addr, op: "jmp", dst: d.clone(), src: "", pseudo: "goto lbl_$d;", note: "" })
+                }
             }
-            out.push(IrStmt { addr: ins.addr, op: "jmp", dst: tgt_s.clone(), src: "", pseudo: "goto lbl_$tgt_s;", note: "" })
             ir_clear_args(mut arg_hints)
             continue
         }
@@ -324,6 +393,13 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
         if mn == "add" && note.len() > 0u64 {
             out.push(IrStmt { addr: ins.addr, op: "addr", dst: d.clone(), src: s, pseudo: "$d = $note;", note: note })
             continue
+        }
+        if mn == "addi" && d.len() > 0u64 && s.len() > 0u64 {
+            let p2 = split_two_ops(s)
+            if p2.1.len() > 0u64 {
+                out.push(IrStmt { addr: ins.addr, op: "assign", dst: d.clone(), src: "${p2.0} + ${p2.1}", pseudo: "$d = ${p2.0} + ${p2.1};", note: "" })
+                continue
+            }
         }
         if mn == "add" || mn == "sub" || mn == "and" || mn == "or" || mn == "xor" || mn == "shl" || mn == "shr" || mn == "sar" || mn == "imul" || mn == "mul" || mn == "addi" || mn == "c.addi" || mn == "c.add" || mn == "c.sub" {
             let op_sym = match mn {

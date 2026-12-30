@@ -103,10 +103,13 @@ pub fn extract_xrefs(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<Xref> {
     let key = derive_sip_key_bytes("bloodray.xrefs.syms", b)
     let sym_map: std.SecureMap<str, str> = std.SecureMap.with_key(key)
     for sym in info.symbols {
-        if sym.vaddr > 0u64 && sym.name.len() > 0u64 {
+        let sn = sym.name
+        let is_mapping = sn == "$$x" || sn == "$$d" || sn == "$$a" || sn == "$$t"
+            || sn.starts_with("$$x.") || sn.starts_with("$$d.") || sn.starts_with("$$a.") || sn.starts_with("$$t.")
+        if sym.vaddr > 0u64 && sn.len() > 0u64 && !is_mapping {
             let k = hex_u64(sym.vaddr)
             if !sym_map.contains_str(k) {
-                sym_map.insert(k, sym.name.clone())
+                sym_map.insert(k, sn.clone())
             }
         }
     }

@@ -165,29 +165,8 @@ priv fn taint_is_mem_tok(raw: str) -> bool {
 
 priv fn taint_classify_arg(arch: str, regs: std.SecureMap<str, str>, args: [str], idx: u64) -> (str, str) {
     // returns (kind: "const"|"imm"|"taint"|"dynamic"|"mem"|"unknown", source_detail)
-    if idx < args.len() {
-        let tok = args[idx].trim()
-        if tok.starts_with("\"") { return ("const", tok.clone()) }
-        if taint_is_imm_tok(tok) { return ("imm", tok.clone()) }
-        if taint_is_reg_tok(tok) {
-            let cr = taint_canon_reg(arch, tok)
-            match regs.get_cloned_str(cr) {
-                .Some(st) => {
-                    if st.starts_with("const:") { return ("const", st[6..st.len()].clone()) }
-                    if st.starts_with("imm:") { return ("imm", st[4..st.len()].clone()) }
-                    if st.starts_with("taint:") { return ("taint", st[6..st.len()].clone()) }
-                    if st.starts_with("mem:") { return ("mem", st[4..st.len()].clone()) }
-                    return ("dynamic", st)
-                }
-                .None => {
-                    if taint_is_abi_param(arch, cr) {
-                        return ("taint", "param:$cr")
-                    }
-                    return ("unknown", cr)
-                }
-            }
-        }
-    }
+    // Prefer exact live register provenance at the call site: IR arg hints can hold
+    // stale register names after register swaps (e.g., RV64 `a0 = a1; a1 = a2`).
     let areg = taint_arg_reg(arch, idx)
     match regs.get_cloned_str(areg) {
         .Some(st) => {
@@ -195,13 +174,17 @@ priv fn taint_classify_arg(arch: str, regs: std.SecureMap<str, str>, args: [str]
             if st.starts_with("imm:") { return ("imm", st[4..st.len()].clone()) }
             if st.starts_with("taint:") { return ("taint", st[6..st.len()].clone()) }
             if st.starts_with("mem:") { return ("mem", st[4..st.len()].clone()) }
-            ("dynamic", st)
+            return ("dynamic", st)
         }
-        .None => {
-            if taint_is_abi_param(arch, areg) { ("taint", "param:$areg") }
-            else { ("unknown", areg) }
-        }
+        .None => {}
     }
+    if idx < args.len() {
+        let tok = args[idx].trim()
+        if tok.starts_with("\"") { return ("const", tok.clone()) }
+        if taint_is_imm_tok(tok) { return ("imm", tok.clone()) }
+    }
+    if taint_is_abi_param(arch, areg) { ("taint", "param:$areg") }
+    else { ("unknown", areg) }
 }
 
 priv fn taint_find_reg_source(arch: str, regs: std.SecureMap<str, str>, expr: str) -> str {
