@@ -1,0 +1,79 @@
+// Pure-Blood ELF PT_NOTE / SHT_NOTE forensics parser (caps: []).
+// Extracts GNU Build-ID (NT_GNU_BUILD_ID), GNU ABI tag (NT_GNU_ABI_TAG),
+// Go BuildID ("Go" note, type 4), FDO packaging metadata (0xcafe1a7e),
+// and ELF Core note indicators (NT_PRPSINFO, NT_FILE, NT_AUXV).
+
+priv fn note_abi_os(os_id: u32) -> str {
+    match os_id {
+        0u32 => "Linux"
+        1u32 => "GNU/Hurd"
+        2u32 => "Solaris"
+        3u32 => "FreeBSD"
+        4u32 => "NetBSD"
+        5u32 => "Syllable"
+        6u32 => "NaCl"
+        _ => "OS($os_id)"
+    }
+}
+
+priv fn parse_note_region(b: [u8], off: u64, sz: u64, le: bool, mut info: BinaryInfo) {
+    if sz < 12u64 || sz > 262144u64 || !range_ok(b.len(), off, sz) { return }
+    let end = off + sz
+    let p = off
+    let guard: u64 = 0u64
+    while (range_ok(end, p, 12u64) && guard < 128u64) {
+        guard += 1u64
+        let namesz = (rd_u32(b, p, le) ?? 0u32).to_u64()
+        let descsz = (rd_u32(b, p + 4u64, le) ?? 0u32).to_u64()
+        let ntype = rd_u32(b, p + 8u64, le) ?? 0u32
+        let name_off = p + 12u64
+        if namesz > 65536u64 || descsz > 65536u64 { break }
+        let name_pad = (namesz + 3u64) & 0xfffffffffffffffcu64
+        let desc_off = name_off + name_pad
+        let desc_pad = (descsz + 3u64) & 0xfffffffffffffffcu64
+        if desc_off > end || !range_ok(end, desc_off, desc_pad) { break }
+        let nm = if namesz > 0u64 { rd_cstr(b, name_off, namesz) } else { "" }
+
+        if nm == "GNU" && ntype == 3u32 && descsz > 0u64 && descsz <= 64u64 && info.build_id.len() == 0u64 {
+            info.build_id = hex_slice(b, desc_off, descsz)
+        } else if nm == "GNU" && ntype == 1u32 && descsz >= 16u64 && info.abi_tag.len() == 0u64 {
+            let os_id = rd_u32(b, desc_off, le) ?? 0u32
+            let maj = rd_u32(b, desc_off + 4u64, le) ?? 0u32
+            let min = rd_u32(b, desc_off + 8u64, le) ?? 0u32
+            let sub = rd_u32(b, desc_off + 12u64, le) ?? 0u32
+            info.abi_tag = "${note_abi_os(os_id)} $maj.$min.$sub"
+        } else if nm == "Go" && ntype == 4u32 && descsz > 0u64 && descsz <= 256u64 && info.go_build_id.len() == 0u64 {
+            info.go_build_id = rd_cstr(b, desc_off, descsz)
+        } else if nm == "FDO" && ntype == 0xcafe1a7eu32 && descsz > 0u64 && descsz <= 4096u64 {
+            let meta = rd_cstr(b, desc_off, descsz)
+            if meta.len() > 0u64 {
+                push_unique_capped(mut info.warnings, "FDO package metadata note: $meta", 64u64)
+            }
+        } else if nm == "CORE" && (ntype == 3u32 || ntype == 6u32 || ntype == 0x46494c45u32) {
+            let label = match ntype {
+                3u32 => "NT_PRPSINFO"
+                6u32 => "NT_AUXV"
+                _ => "NT_FILE"
+            }
+            push_unique_capped(mut info.warnings, "ELF core note present ($label)", 64u64)
+        }
+        p = desc_off + desc_pad
+    }
+}
+
+pub fn extract_elf_notes(b: [u8], mut info: BinaryInfo) {
+    if (info.format != "elf64" && info.format != "elf32") || info.parse_error.len() > 0u64 {
+        return
+    }
+    let le = info.endian != "big"
+    for seg in info.segments {
+        if seg.seg_type == "PT_NOTE" && seg.filesz >= 12u64 {
+            parse_note_region(b, seg.offset, seg.filesz, le, mut info)
+        }
+    }
+    for sec in info.sections {
+        if sec.sec_type == "SHT_NOTE" && sec.size >= 12u64 {
+            parse_note_region(b, sec.offset, sec.size, le, mut info)
+        }
+    }
+}
