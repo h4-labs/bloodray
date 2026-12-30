@@ -30,10 +30,10 @@ jobs:
           blood check
           blood lint --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("lint:", d["errors"], "errors,", d["warnings"], "warnings,", d["advice"], "advice"); sys.exit(1 if d["errors"] or d["warnings"] else 0)'
 
-      - name: Unit and seeded property tests (100 seeds)
+      - name: Unit and seeded property tests (200 seeds)
         run: |
           blood test
-          blood test --seeds 100
+          blood test --seeds 200
 
       - name: Compile-time capability leak controls
         run: bash tests/run_leak_controls.sh

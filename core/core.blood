@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "0.9.0"
+pub const VERSION: str = "1.0.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -59,6 +59,11 @@ pub fn bray_sigs_json(b: [u8], path: str) -> str {
 priv fn decode_code_insns(b: [u8], path: str, target_section: str, max_insns: u64) -> (BinaryInfo, Vec<Insn>, str, str) {
     let info = inspect_bytes(b, path)
     let lim = if max_insns == 0u64 { 2048u64 } else if max_insns > 16384u64 { 16384u64 } else { max_insns }
+    if target_section == "raw" {
+        info.arch = "x86_64"
+        let insns = disasm_x86_64(b, 0u64, 0u64, b.len(), lim)
+        return (info, insns, "raw", "")
+    }
     if info.parse_error.len() > 0u64 {
         let pe = info.parse_error.clone()
         return (info, [], "", pe)

@@ -497,3 +497,18 @@ test "yara-subset hex pattern scanner with wildcards" {
     let bad = scan_hex_pattern(raw, "bad", "zz 11", 16u64)
     assert bad.len() == 0u64
 }
+
+test "property: demangler survives arbitrary _Z/_ZN inputs" (seed: u64, mut random: std.Tape) {
+    let tail = random.ascii(48u64)
+    let sym = if random.bool() { "_ZN$tail" } else { "_Z$tail" }
+    let out = demangle_symbol(sym)
+    assert out.len() > 0u64
+}
+
+test "property: yara hex scanner handles arbitrary bytes and patterns" (seed: u64, mut random: std.Tape) {
+    let buf = random.bytes(64u64)
+    let hits = scan_hex_pattern(buf.view_of(), "prop", "90 ?? c3", 32u64)
+    assert hits.len() <= 32u64
+    let pat = random.ascii(20u64)
+    let _ = scan_hex_pattern(buf.view_of(), "fuzz_pat", pat, 8u64)
+}

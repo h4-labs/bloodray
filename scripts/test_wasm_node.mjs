@@ -22,27 +22,36 @@ if (typeof w.__wasm_call_ctors === "function") {
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-function callInspect(inputBytes, fname) {
+function callBuf(fnName, inputBytes, fname, sec, extraNum) {
   const fn = enc.encode(fname);
+  const sb = sec !== undefined ? enc.encode(sec) : null;
   const inLen = Math.max(1, inputBytes.length);
   const fnLen = Math.max(1, fn.length);
+  const sbLen = sb ? Math.max(1, sb.length) : 0;
   const inP = w.blood_alloc(inLen, 16) >>> 0;
   const fnP = w.blood_alloc(fnLen, 16) >>> 0;
-  let outCap = 131072;
+  const sbP = sb ? (w.blood_alloc(sbLen, 16) >>> 0) : 0;
+  let outCap = 262144;
   let outP = w.blood_alloc(outCap, 16) >>> 0;
   let trapped = false;
   try {
     new Uint8Array(w.memory.buffer, inP, inputBytes.length).set(inputBytes);
     new Uint8Array(w.memory.buffer, fnP, fn.length).set(fn);
-    let n = w.bray_inspect(inP, inputBytes.length, fnP, fn.length, outP, outCap);
+    if (sb) new Uint8Array(w.memory.buffer, sbP, sb.length).set(sb);
+    const invoke = () => {
+      if (sb !== null) return w[fnName](inP, inputBytes.length, fnP, fn.length, sbP, sb.length, extraNum, outP, outCap);
+      if (extraNum !== undefined) return w[fnName](inP, inputBytes.length, fnP, fn.length, extraNum, outP, outCap);
+      return w[fnName](inP, inputBytes.length, fnP, fn.length, outP, outCap);
+    };
+    let n = invoke();
     if (n < 0) {
       const needed = -n;
       w.blood_free(outP, outCap);
-      outCap = needed + 64;
+      outCap = needed + 128;
       outP = w.blood_alloc(outCap, 16) >>> 0;
-      n = w.bray_inspect(inP, inputBytes.length, fnP, fn.length, outP, outCap);
+      n = invoke();
     }
-    if (n < 0) throw new Error(`bray_inspect failed with ${n}`);
+    if (n < 0) throw new Error(`${fnName} failed with ${n}`);
     return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
   } catch (err) {
     trapped = true;
@@ -51,45 +60,37 @@ function callInspect(inputBytes, fname) {
     if (!trapped) {
       w.blood_free(inP, inLen);
       w.blood_free(fnP, fnLen);
+      if (sb) w.blood_free(sbP, sbLen);
       w.blood_free(outP, outCap);
     }
   }
 }
 
-function callDisasm(inputBytes, fname, sec, maxInsns) {
-  const fn = enc.encode(fname);
-  const sb = enc.encode(sec);
-  const inLen = Math.max(1, inputBytes.length);
-  const fnLen = Math.max(1, fn.length);
-  const sbLen = Math.max(1, sb.length);
-  const inP = w.blood_alloc(inLen, 16) >>> 0;
-  const fnP = w.blood_alloc(fnLen, 16) >>> 0;
-  const sbP = w.blood_alloc(sbLen, 16) >>> 0;
-  let outCap = 131072;
+function callDiff(a, b) {
+  const pA = w.blood_alloc(Math.max(1, a.length), 16) >>> 0;
+  const pB = w.blood_alloc(Math.max(1, b.length), 16) >>> 0;
+  let outCap = 262144;
   let outP = w.blood_alloc(outCap, 16) >>> 0;
   let trapped = false;
   try {
-    new Uint8Array(w.memory.buffer, inP, inputBytes.length).set(inputBytes);
-    new Uint8Array(w.memory.buffer, fnP, fn.length).set(fn);
-    new Uint8Array(w.memory.buffer, sbP, sb.length).set(sb);
-    let n = w.bray_disasm(inP, inputBytes.length, fnP, fn.length, sbP, sb.length, maxInsns, outP, outCap);
+    new Uint8Array(w.memory.buffer, pA, a.length).set(a);
+    new Uint8Array(w.memory.buffer, pB, b.length).set(b);
+    let n = w.bray_diff(pA, a.length, pB, b.length, outP, outCap);
     if (n < 0) {
-      const needed = -n;
       w.blood_free(outP, outCap);
-      outCap = needed + 64;
+      outCap = -n + 128;
       outP = w.blood_alloc(outCap, 16) >>> 0;
-      n = w.bray_disasm(inP, inputBytes.length, fnP, fn.length, sbP, sb.length, maxInsns, outP, outCap);
+      n = w.bray_diff(pA, a.length, pB, b.length, outP, outCap);
     }
-    if (n < 0) throw new Error(`bray_disasm failed with ${n}`);
+    if (n < 0) throw new Error(`bray_diff failed with ${n}`);
     return dec.decode(new Uint8Array(w.memory.buffer, outP, n));
   } catch (err) {
     trapped = true;
     throw err;
   } finally {
     if (!trapped) {
-      w.blood_free(inP, inLen);
-      w.blood_free(fnP, fnLen);
-      w.blood_free(sbP, sbLen);
+      w.blood_free(pA, Math.max(1, a.length));
+      w.blood_free(pB, Math.max(1, b.length));
       w.blood_free(outP, outCap);
     }
   }
@@ -97,29 +98,51 @@ function callDisasm(inputBytes, fname, sec, maxInsns) {
 
 console.log(`PASS [wasm-node 1]: 0 host imports verified (${raw.length} bytes)`);
 
-// Disasm raw snippet inside 0-import WASM
-const snippet = new Uint8Array([0xf3, 0x0f, 0x1e, 0xfa, 0x55, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0xc3]);
-const wasmDis = callDisasm(snippet, "snip.bin", "raw", 64);
-const parsedDis = JSON.parse(wasmDis);
-if (parsedDis.instructions.length !== 5 || parsedDis.instructions[0].mnemonic !== "endbr64") {
-  throw new Error("unexpected WASM disasm: " + wasmDis);
+// Exercise ALL 10 WASM exports inside zero-import sandbox
+const loopCode = new Uint8Array([
+  0xf3, 0x0f, 0x1e, 0xfa, // endbr64
+  0x31, 0xc0,             // xor eax, eax
+  0x83, 0xf8, 0x0a,       // cmp eax, 10
+  0x7d, 0x04,             // jge +4
+  0xff, 0xc0,             // inc eax
+  0xeb, 0xf7,             // jmp -9
+  0xc3,                   // ret
+]);
+const disRaw = JSON.parse(callBuf("bray_disasm", loopCode, "loop.bin", "raw", 64));
+if (disRaw.instructions.length !== 7 || disRaw.instructions[0].mnemonic !== "endbr64") {
+  throw new Error("unexpected bray_disasm raw output");
 }
-console.log("PASS [wasm-node 2]: raw x86-64 disassembly inside 0-import WASM (5 insns)");
-
-// Self-inspect and self-disassemble bloodray.wasm INSIDE bloodray.wasm!
-const selfWasm = JSON.parse(callInspect(raw, "bloodray.wasm"));
+const cfgRaw = JSON.parse(callBuf("bray_cfg", loopCode, "loop.bin", "raw", 64));
+if (cfgRaw.loop_count !== 1) throw new Error(`expected 1 loop, got ${cfgRaw.loop_count}`);
+const xrRaw = JSON.parse(callBuf("bray_xrefs", loopCode, "loop.bin", "raw", 64));
+if (xrRaw.count < 2) throw new Error(`expected >= 2 xrefs, got ${xrRaw.count}`);
+const cgRaw = JSON.parse(callBuf("bray_callgraph", loopCode, "loop.bin", "raw", 64));
+if (cgRaw.node_count < 1) throw new Error("unexpected callgraph");
+const irRaw = JSON.parse(callBuf("bray_ir", loopCode, "loop.bin", "raw", 64));
+if (!irRaw.statements || irRaw.statements.length < 4) throw new Error("unexpected IR output");
+const selfWasm = JSON.parse(callBuf("bray_inspect", raw, "bloodray.wasm"));
 if (selfWasm.format !== "wasm32" || selfWasm.imports.length !== 0 || selfWasm.mitigations.grade !== "A") {
-  throw new Error("unexpected self WASM inspect: " + JSON.stringify(selfWasm.mitigations));
+  throw new Error("unexpected self WASM inspect");
 }
-const selfDis = JSON.parse(callDisasm(raw, "bloodray.wasm", "code", 16));
-if (!selfDis.instructions || selfDis.instructions.length === 0) {
-  throw new Error("self WASM disassembly returned 0 instructions");
+const selfDis = JSON.parse(callBuf("bray_disasm", raw, "bloodray.wasm", "code", 16));
+if (!selfDis.instructions.length) throw new Error("self WASM disasm empty");
+const selfStr = JSON.parse(callBuf("bray_strings", raw, "bloodray.wasm", undefined, 4));
+if (!selfStr.count) throw new Error("self WASM strings empty");
+const selfSig = JSON.parse(callBuf("bray_sigs", raw, "bloodray.wasm"));
+if (selfSig.schema !== "bloodray-signatures/v1") throw new Error("unexpected sigs schema");
+const selfSarif = JSON.parse(callBuf("bray_audit", raw, "bloodray.wasm"));
+if (selfSarif.version !== "2.1.0" || selfSarif.runs[0].tool.driver.rules.length !== 18) {
+  throw new Error("unexpected SARIF audit");
 }
-console.log(`PASS [wasm-node 3]: self-inspect + self-disasm bloodray.wasm (imports=0, exports=${selfWasm.exports.length}, insns=${selfDis.instructions.length})`);
+const selfDiff = JSON.parse(callDiff(raw, raw));
+if (!selfDiff.identical || selfDiff.code_similarity_permille !== 1000) {
+  throw new Error("unexpected self diff");
+}
+console.log("PASS [wasm-node 2]: all 10 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);
-  const wasmInsJson = callInspect(cliBytes, cliPath);
+  const wasmInsJson = callBuf("bray_inspect", cliBytes, cliPath);
   const cliInsJson = execFileSync(cliPath, ["inspect", cliPath, "--format", "json"], {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
@@ -127,9 +150,9 @@ if (cliPath && fs.existsSync(cliPath)) {
   if (wasmInsJson !== cliInsJson) {
     throw new Error(`CLI !== WASM inspect parity mismatch (wasm=${wasmInsJson.length}, cli=${cliInsJson.length})`);
   }
-  console.log(`PASS [wasm-node 3]: CLI === WASM byte-for-byte inspect parity on self ELF (${cliInsJson.length} bytes)`);
+  console.log(`PASS [wasm-node 3]: CLI === WASM byte-for-byte inspect parity (${cliInsJson.length} bytes)`);
 
-  const wasmDisJson = callDisasm(cliBytes, cliPath, ".text", 128);
+  const wasmDisJson = callBuf("bray_disasm", cliBytes, cliPath, ".text", 128);
   const cliDisJson = execFileSync(cliPath, ["disasm", cliPath, "--section", ".text", "--count", "128", "--format", "json"], {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
@@ -138,6 +161,16 @@ if (cliPath && fs.existsSync(cliPath)) {
     throw new Error(`CLI !== WASM disasm parity mismatch (wasm=${wasmDisJson.length}, cli=${cliDisJson.length})`);
   }
   console.log(`PASS [wasm-node 4]: CLI === WASM byte-for-byte disasm parity (${cliDisJson.length} bytes)`);
+
+  const wasmAudit = callBuf("bray_audit", cliBytes, cliPath);
+  const cliAudit = execFileSync(cliPath, ["audit", cliPath, "--format", "sarif"], {
+    encoding: "utf8",
+    maxBuffer: 32 * 1024 * 1024,
+  }).trim();
+  if (wasmAudit !== cliAudit) {
+    throw new Error(`CLI !== WASM SARIF audit parity mismatch (wasm=${wasmAudit.length}, cli=${cliAudit.length})`);
+  }
+  console.log(`PASS [wasm-node 5]: CLI === WASM byte-for-byte SARIF parity (${cliAudit.length} bytes)`);
 }
 
 console.log("ALL BLOODRAY WASM32 NODE TESTS PASSED");
