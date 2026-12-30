@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+- Added `cli/mcp_server.blood`: read-only stdio JSON-RPC 2.0 MCP (`2026-07-28`) server exposing 10 tools (`bray_inspect`, `bray_disasm`, `bray_cfg`, `bray_xrefs`, `bray_callgraph`, `bray_ir`, `bray_strings`, `bray_sigs`, `bray_audit`, `bray_diff`) inside `[.Fs, .Stdio, .Env]`.
+- Added composite GitHub Action (`action.yml`) with SHA-256 checksum verification for automated SARIF 2.1.0 audits and optional baseline BinDiff gates.
+- Added `scripts/test_mcp_stdio.py` (wired into CI) and `scripts/bench.py` for measured local throughput.
+
 ## 0.7.0
 - Replaced initial web shell with full offline interactive Browser Studio (`web/index.html`, zero external CDNs, zero uploads, safe DOM construction with zero `innerHTML`).
 - Added 1-click built-in sample binaries (`demo-pie.elf64`, `demo-weak.elf64`, `demo-add.wasm`, and self-scan `bloodray.wasm`), plus drag-and-drop Binary A / Compare Binary B.

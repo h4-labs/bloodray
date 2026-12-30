@@ -1,0 +1,58 @@
+name: "BloodRay Binary Security Audit"
+description: "Run zero-authority pure-Blood binary mitigation, signature, and SARIF 2.1.0 audits (optionally comparing against a baseline binary)."
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  target:
+    description: "Path to ELF, PE, Mach-O, or WebAssembly binary to audit"
+    required: true
+  baseline:
+    description: "Optional baseline binary path for structural BinDiff"
+    required: false
+    default: ""
+  sarif-file:
+    description: "Output path for SARIF 2.1.0 JSON report"
+    required: false
+    default: "bloodray.sarif.json"
+  version:
+    description: "BloodRay release tag to download (linux-x86_64)"
+    required: false
+    default: "v0.6.0"
+
+outputs:
+  sarif:
+    description: "Path to the generated SARIF 2.1.0 file"
+    value: ${{ inputs.sarif-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Download BloodRay release binary
+      shell: bash
+      env:
+        BRAY_VER: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        BASE="https://github.com/h4-labs/bloodray/releases/download/${BRAY_VER}"
+        TAR="bloodray-${BRAY_VER}-linux-x86_64.tar.gz"
+        TMP="$(mktemp -d)"
+        curl -fsSL "${BASE}/${TAR}" -o "${TMP}/${TAR}"
+        curl -fsSL "${BASE}/SHA256SUMS.txt" -o "${TMP}/SHA256SUMS.txt"
+        (cd "${TMP}" && grep " ${TAR}$" SHA256SUMS.txt | sha256sum -c -)
+        tar -xzf "${TMP}/${TAR}" -C "${TMP}" bloodray
+        echo "BRAY_BIN=${TMP}/bloodray" >> "$GITHUB_ENV"
+
+    - name: Audit binary and emit SARIF 2.1.0
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        BASELINE: ${{ inputs.baseline }}
+        SARIF_OUT: ${{ inputs.sarif-file }}
+      run: |
+        set -euo pipefail
+        "$BRAY_BIN" audit "$TARGET" --format sarif > "$SARIF_OUT"
+        if [ -n "$BASELINE" ]; then
+          "$BRAY_BIN" diff "$BASELINE" "$TARGET" --format text
+        fi
