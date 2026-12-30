@@ -30,7 +30,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray ir <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text] [--structured]\n")
     write_stdout("  bloodray decompile <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
-    write_stdout("  bloodray capa <file> [--format json|text]\n")
+    write_stdout("  bloodray dossier <file> [--format html|json]\n")
     write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw --arch x86_64|aarch64] [--format json|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
     write_stdout("  bloodray scan <file> (--pattern \"4d 5a ?? ??\" | --rules <rules.yara>) [--count N]\n")
@@ -277,6 +277,16 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             return 2u8
         }
         let out = if fmt == "text" { bray_capa_text(data.view_of(), file_path) } else { bray_capa_json(data.view_of(), file_path) }
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "dossier" {
+        if fmt != "html" && fmt != "json" && fmt != "text" {
+            std.sys.Stdio.eprintln("bloodray: dossier format must be html|json")
+            return 2u8
+        }
+        let out = bray_dossier_out(data.view_of(), file_path, fmt == "json")
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8

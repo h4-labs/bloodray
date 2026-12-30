@@ -1,0 +1,216 @@
+// Zero-authority offline binary intelligence dossier generator (caps: [], deps: []).
+// Emits a single self-contained HTML report (zero <script>, zero external CDNs, strict CSP,
+// full HTML-entity escaping on every binary-derived string) or compact JSON dossier.
+
+pub fn html_escape(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let bs = std.bytes.of_str(s)
+    for i in 0..bs.len() {
+        let c = bs[i]
+        if c == 38u8 { out.push_str("&amp;") }
+        else if c == 60u8 { out.push_str("&lt;") }
+        else if c == 62u8 { out.push_str("&gt;") }
+        else if c == 34u8 { out.push_str("&quot;") }
+        else if c == 39u8 { out.push_str("&#39;") }
+        else { out.push_byte(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn dossier_entropy_svg(bins: [u64]) -> str {
+    if bins.len() == 0u64 { return "" }
+    let w: u64 = 640u64
+    let h: u64 = 64u64
+    let n = bins.len()
+    let bw = if n > 0u64 { w / n } else { 10u64 }
+    let out = std.bytes.Bytes.new()
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $w $h\" width=\"100%\" height=\"64\" role=\"img\" aria-label=\"entropy sparkline\">")
+    for i in 0..n {
+        let e = if bins[i] > 8000u64 { 8000u64 } else { bins[i] }
+        let bh = (e * 56u64) / 8000u64
+        let y = (h - 4u64) - bh
+        let x = i * bw
+        let fill = if e >= 7200u64 { "#ef4444" } else if e >= 6000u64 { "#f59e0b" } else { "#38bdf8" }
+        let rw = if bw > 1u64 { bw - 1u64 } else { 1u64 }
+        out.push_str("<rect x=\"$x\" y=\"$y\" width=\"$rw\" height=\"$bh\" fill=\"$fill\" rx=\"1\"/>")
+    }
+    out.push_str("</svg>")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn dossier_badge(label: str, val: str, cls: str) -> str {
+    "<span class=\"b $cls\">${html_escape(label)}: ${html_escape(val)}</span>"
+}
+
+pub fn build_dossier_html(
+    info: BinaryInfo,
+    findings: [AuditFinding],
+    caps: [CapaMatch],
+    sigs: [SigMatch],
+    recovered: [RecoveredStr]
+) -> str {
+    let out = std.bytes.Bytes.new()
+    let p_esc = html_escape(info.path)
+    out.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">")
+    out.push_str("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">")
+    out.push_str("<title>bloodray $VERSION dossier — $p_esc</title>")
+    out.push_str("<style>")
+    out.push_str("body{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;background:#0b1120;color:#e2e8f0;margin:24px;line-height:1.45;font-size:13px}")
+    out.push_str("h1{font-size:18px;margin:0 0 6px;color:#38bdf8}h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:#94a3b8;margin:0 0 10px}")
+    out.push_str(".card{background:#111827;border:1px solid #1e293b;border-radius:8px;padding:14px 16px;margin-bottom:14px}")
+    out.push_str(".kv{display:grid;grid-template-columns:160px 1fr;gap:4px 12px}.k{color:#64748b}")
+    out.push_str(".b{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;margin:2px 6px 2px 0;background:#1e293b;border:1px solid #334155}")
+    out.push_str(".ok{color:#4ade80;border-color:#166534}.warn{color:#fbbf24;border-color:#92400e}.err{color:#f87171;border-color:#991b1b}")
+    out.push_str("table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #1e293b;vertical-align:top}th{color:#94a3b8;font-weight:600}")
+    out.push_str(".muted{color:#64748b;font-size:11px}")
+    out.push_str("</style></head><body>")
+
+    out.push_str("<div class=\"card\"><h1>bloodray $VERSION — Offline Binary Intelligence Dossier</h1>")
+    out.push_str("<div class=\"muted\">Pure-Blood caps: [] • zero scripts • zero external network fetches • SHA-256 is non-FIPS integrity hash</div></div>")
+
+    // Identity
+    out.push_str("<div class=\"card\"><h2>Binary Identity</h2><div class=\"kv\">")
+    out.push_str("<div class=\"k\">Path</div><div>$p_esc</div>")
+    out.push_str("<div class=\"k\">Format / Arch</div><div>${html_escape(info.format)} / ${html_escape(info.arch)} (${info.bits}-bit ${html_escape(info.endian)})</div>")
+    out.push_str("<div class=\"k\">File Type</div><div>${html_escape(info.file_type)}</div>")
+    out.push_str("<div class=\"k\">Size</div><div>${info.size_bytes} bytes</div>")
+    out.push_str("<div class=\"k\">SHA-256</div><div>${html_escape(info.sha256)}</div>")
+    out.push_str("<div class=\"k\">Entry / Base</div><div>${hex_u64(info.entry)} / ${hex_u64(info.image_base)}</div>")
+    out.push_str("<div class=\"k\">Overall Entropy</div><div>${format_entropy_milli(info.entropy_milli)} bits/byte</div>")
+    if info.build_id.len() > 0u64 { out.push_str("<div class=\"k\">Build-ID / UUID</div><div>${html_escape(info.build_id)}</div>") }
+    if info.abi_tag.len() > 0u64 { out.push_str("<div class=\"k\">ABI / Platform</div><div>${html_escape(info.abi_tag)}</div>") }
+    if info.pdb_path.len() > 0u64 { out.push_str("<div class=\"k\">Debug / PDB</div><div>${html_escape(info.pdb_path)}</div>") }
+    if info.imphash_sha256.len() > 0u64 { out.push_str("<div class=\"k\">imphash_sha256</div><div>${html_escape(info.imphash_sha256)}</div>") }
+    out.push_str("</div></div>")
+
+    // Mitigations
+    let m = info.mitigations
+    let sc_cls = if m.score >= 70u64 { "ok" } else if m.score >= 40u64 { "warn" } else { "err" }
+    out.push_str("<div class=\"card\"><h2>Mitigations &amp; Hardening</h2><div>")
+    out.push_str(dossier_badge("Score", "${m.score}/100 (${m.grade})", sc_cls))
+    out.push_str(dossier_badge("PIE", if m.pie { "ON" } else { "OFF" }, if m.pie { "ok" } else { "err" }))
+    out.push_str(dossier_badge("NX", if m.nx { "ON" } else { "OFF" }, if m.nx { "ok" } else { "err" }))
+    out.push_str(dossier_badge("RELRO", m.relro, if m.relro == "full" { "ok" } else if m.relro == "partial" { "warn" } else { "err" }))
+    out.push_str(dossier_badge("Canary", if m.canary { "ON" } else { "OFF" }, if m.canary { "ok" } else { "warn" }))
+    out.push_str(dossier_badge("FORTIFY", if m.fortify { "ON" } else { "OFF" }, if m.fortify { "ok" } else { "warn" }))
+    out.push_str(dossier_badge("IBT/BTI", if m.cet_ibt { "ON" } else { "OFF" }, if m.cet_ibt { "ok" } else { "" }))
+    out.push_str(dossier_badge("SHSTK/PAC", if m.cet_shstk { "ON" } else { "OFF" }, if m.cet_shstk { "ok" } else { "" }))
+    out.push_str(dossier_badge("RWX", if m.rwx_segments { "YES" } else { "NO" }, if m.rwx_segments { "err" } else { "ok" }))
+    out.push_str(dossier_badge("Stripped", if m.stripped { "YES" } else { "NO" }, if m.stripped { "warn" } else { "ok" }))
+    out.push_str("</div></div>")
+
+    // Entropy sparkline
+    if info.entropy_bins.len() > 0u64 {
+        out.push_str("<div class=\"card\"><h2>Entropy Profile (64 bins)</h2>")
+        out.push_str(dossier_entropy_svg(info.entropy_bins.view_of()))
+        out.push_str("</div>")
+    }
+
+    // Security Audit Findings
+    out.push_str("<div class=\"card\"><h2>Security Audit (${findings.len()} findings)</h2>")
+    if findings.len() == 0u64 {
+        out.push_str("<div class=\"muted\">No rule findings triggered.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Rule</th><th>Level</th><th>Title</th><th>Message</th></tr></thead><tbody>")
+        for f in findings {
+            let lcls = if f.level == "error" { "err" } else if f.level == "warning" { "warn" } else { "" }
+            out.push_str("<tr><td>${html_escape(f.rule_id)}</td><td><span class=\"b $lcls\">${html_escape(f.level)}</span></td><td>${html_escape(f.title)}</td><td>${html_escape(f.message)}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+    }
+    out.push_str("</div>")
+
+    // ATT&CK Behavioral Capabilities
+    out.push_str("<div class=\"card\"><h2>ATT&amp;CK Capabilities (${caps.len()})</h2>")
+    if caps.len() == 0u64 {
+        out.push_str("<div class=\"muted\">No behavioral capabilities inferred.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>ID</th><th>Technique</th><th>Confidence</th><th>Name</th><th>Evidence</th></tr></thead><tbody>")
+        for c in caps {
+            let ev_s = if c.evidence.len() > 0u64 { c.evidence[0] } else { "" }
+            out.push_str("<tr><td>${html_escape(c.id)}</td><td>${html_escape(c.technique_id)}</td><td>${html_escape(c.confidence)}</td><td>${html_escape(c.name)}</td><td>${html_escape(ev_s)}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+    }
+    out.push_str("</div>")
+
+    // Signatures & Recovered Deobf Strings
+    if sigs.len() > 0u64 {
+        out.push_str("<div class=\"card\"><h2>Signatures (${sigs.len()})</h2><table><thead><tr><th>Category</th><th>Name</th><th>Offset</th></tr></thead><tbody>")
+        for sg in sigs {
+            out.push_str("<tr><td>${html_escape(sg.category)}</td><td>${html_escape(sg.name)}</td><td>${hex_u64(sg.offset)}</td></tr>")
+        }
+        out.push_str("</tbody></table></div>")
+    }
+    if recovered.len() > 0u64 {
+        out.push_str("<div class=\"card\"><h2>Sandbox-Recovered Strings (${recovered.len()})</h2><table><thead><tr><th>Source</th><th>Addr</th><th>Value</th></tr></thead><tbody>")
+        for rs in recovered {
+            out.push_str("<tr><td>${html_escape(rs.source)}</td><td>${hex_u64(rs.addr)}</td><td>${html_escape(rs.value)}</td></tr>")
+        }
+        out.push_str("</tbody></table></div>")
+    }
+
+    // Sections (top 32)
+    out.push_str("<div class=\"card\"><h2>Sections (${info.sections.len()})</h2><table><thead><tr><th>Name</th><th>Type</th><th>Perms</th><th>VAddr</th><th>Size</th><th>Entropy</th></tr></thead><tbody>")
+    let sec_lim = if info.sections.len() < 32u64 { info.sections.len() } else { 32u64 }
+    for i in 0..sec_lim {
+        let s = info.sections[i]
+        out.push_str("<tr><td>${html_escape(s.name)}</td><td>${html_escape(s.sec_type)}</td><td>${html_escape(s.perms)}</td><td>${hex_u64(s.vaddr)}</td><td>${s.size}</td><td>${format_entropy_milli(s.entropy_milli)}</td></tr>")
+    }
+    out.push_str("</tbody></table></div>")
+
+    // Symbols (top 40)
+    if info.symbols.len() > 0u64 {
+        let sym_lim = if info.symbols.len() < 40u64 { info.symbols.len() } else { 40u64 }
+        out.push_str("<div class=\"card\"><h2>Symbols (showing $sym_lim of ${info.symbols.len()})</h2><table><thead><tr><th>Bind</th><th>Type</th><th>VAddr</th><th>Name</th></tr></thead><tbody>")
+        for i in 0..sym_lim {
+            let sym = info.symbols[i]
+            let dn = if should_demangle_sym(sym.name) { demangle_symbol(sym.name) } else { sym.name.clone() }
+            out.push_str("<tr><td>${html_escape(sym.bind)}</td><td>${html_escape(sym.sym_type)}</td><td>${hex_u64(sym.vaddr)}</td><td>${html_escape(dn)}</td></tr>")
+        }
+        out.push_str("</tbody></table></div>")
+    }
+
+    out.push_str("</body></html>\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
+    let info = inspect_bytes(b, path)
+    let sigs = scan_signatures(b)
+    let findings = audit_binary(info, sigs.view_of())
+    let caps = infer_capabilities(info, sigs.view_of())
+    let recovered: Vec<RecoveredStr> = []
+    if info.parse_error.len() == 0u64 && (info.arch == "x86_64" || info.arch == "aarch64") {
+        let res = decode_code_insns(b, path, "", 1024u64)
+        if res.1.len() > 0u64 {
+            let rw_base = res.1[0].addr
+            let rw_off = sym_vaddr_to_file_off(res.0, rw_base, b.len()) ?? 0u64
+            let rw_avail = if rw_off < b.len() { b.len() - rw_off } else { 0u64 }
+            let rw_sz = if rw_avail < EMU_RW_CAP { rw_avail } else { EMU_RW_CAP }
+            let rw_slice = if rw_sz > 0u64 && range_ok(b.len(), rw_off, rw_sz) { b[rw_off..rw_off + rw_sz] } else { b[0..0] }
+            let ro = find_rodata_window(b, res.0)
+            let ro_slice = if ro.2 > 0u64 && range_ok(b.len(), ro.1, ro.2) { b[ro.1..ro.1 + ro.2] } else { b[0..0] }
+            let rep = run_emu_dispatch(res.0.arch, EmuConfig { path: path.clone(), arch: res.0.arch.clone(), name: res.2, rw_base: rw_base, entry_va: 0u64, max_steps: 512u64 }, rw_slice, ro.0, ro_slice, res.1.view_of(), b)
+            for rs in rep.recovered { recovered.push(rs.clone()) }
+        }
+    }
+    if as_json {
+        let out = std.bytes.Bytes.new()
+        out.push_byte(123u8)
+        push_kv_str(mut out, "schema", "bloodray-dossier/v1", false)
+        push_kv_str(mut out, "version", VERSION, true)
+        push_kv_str(mut out, "path", info.path, true)
+        push_kv_str(mut out, "sha256", info.sha256, true)
+        push_kv_str(mut out, "format", info.format, true)
+        push_kv_str(mut out, "arch", info.arch, true)
+        push_kv_u64(mut out, "mitigation_score", info.mitigations.score, true)
+        push_kv_u64(mut out, "findings_count", findings.len(), true)
+        push_kv_u64(mut out, "capabilities_count", caps.len(), true)
+        push_kv_u64(mut out, "signatures_count", sigs.len(), true)
+        push_kv_u64(mut out, "recovered_strings_count", recovered.len(), true)
+        out.push_byte(125u8)
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    build_dossier_html(info, findings.view_of(), caps.view_of(), sigs.view_of(), recovered.view_of())
+}

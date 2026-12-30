@@ -49,7 +49,7 @@ Measured via `python3 scripts/bench.py ./bloodray ./web/bloodray.wasm` (median o
 Every pull request runs:
 - `blood check` (`caps: []` / `deps: []` / `test_caps: []` enforced by compiler)
 - `blood lint` (`ok: 0 lint findings` — 0 errors, 0 warnings, 0 advice)
-- `blood test` + `blood test --seeds 200` (69 unit tests; 22 `std.Tape` properties = 4,400 adversarial cases)
+- `blood test` + `blood test --seeds 200` (71 unit tests; 23 `std.Tape` properties = 4,600 adversarial cases)
 - `tests/run_leak_controls.sh` (10 negative controls rejected with `service_wiring`)
 - `scripts/oracle_x86_64.py` (differential check vs GNU `objdump -d -M intel` on both default and `-mavx2 -mfma -mbmi -mbmi2` GCC builds)
 - `scripts/oracle_cross_arch.py` (`clang-21` AArch64 + RISC-V RV64GC decode coverage + GNU cross-`objdump` boundary check in CI)
@@ -73,6 +73,7 @@ Every pull request runs:
 ./bloodray demangle "_RNvCs123_4core3foo"
 ./bloodray audit ./binary --format sarif|text
 ./bloodray capa ./binary --format json|text
+./bloodray dossier ./binary --format html|json
 ./bloodray emulate ./binary [--section .text | --func main|0x4020 | --raw] [--count 2048] --format json|text
 ./bloodray diff ./old.elf ./new.elf --format json|text
 ./bloodray mcp
@@ -81,7 +82,7 @@ Every pull request runs:
 ### GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v3.6.0
+- uses: h4-labs/bloodray@v3.7.0
   with:
     target: dist/app
     baseline: prev/app
