@@ -100,15 +100,75 @@ priv fn taint_norm_sym(raw: str) -> str {
     base
 }
 
-priv fn taint_is_source_api(sym: str) -> bool {
+priv fn taint_is_ret_source_api(sym: str) -> bool {
     match sym {
-        "getenv" => true, "secure_getenv" => true, "read" => true, "recv" => true, "recvfrom" => true,
-        "fgets" => true, "scanf" => true, "fscanf" => true, "getchar" => true, "getline" => true,
-        "ReadFile" => true, "InternetReadFile" => true, "WinHttpReadData" => true,
-        "GetEnvironmentVariableA" => true, "GetEnvironmentVariableW" => true,
-        "RegQueryValueExA" => true, "RegQueryValueExW" => true, "GetCommandLineA" => true, "GetCommandLineW" => true,
+        "getenv" => true, "secure_getenv" => true, "fgets" => true,
+        "getchar" => true, "getline" => true,
+        "GetCommandLineA" => true, "GetCommandLineW" => true,
         _ => false
     }
+}
+
+priv fn taint_out_param_index(sym: str) -> Option<u64> {
+    match sym {
+        "fgets" => .Some(0u64), "scanf" => .Some(0u64), "gets" => .Some(0u64), "getline" => .Some(0u64),
+        "read" => .Some(1u64), "recv" => .Some(1u64), "recvfrom" => .Some(1u64), "fscanf" => .Some(1u64),
+        "ReadFile" => .Some(1u64), "InternetReadFile" => .Some(1u64), "WinHttpReadData" => .Some(1u64),
+        "GetEnvironmentVariableA" => .Some(1u64), "GetEnvironmentVariableW" => .Some(1u64),
+        "RegQueryValueExA" => .Some(4u64), "RegQueryValueExW" => .Some(4u64),
+        _ => .None
+    }
+}
+
+priv fn taint_norm_mem(raw: str) -> str {
+    let s = raw.trim()
+    let stripped = if s.starts_with("xmmword ptr ") { s[12..s.len()].trim() }
+        else if s.starts_with("ymmword ptr ") { s[12..s.len()].trim() }
+        else if s.starts_with("qword ptr ") { s[10..s.len()].trim() }
+        else if s.starts_with("dword ptr ") { s[10..s.len()].trim() }
+        else if s.starts_with("word ptr ") { s[9..s.len()].trim() }
+        else if s.starts_with("byte ptr ") { s[9..s.len()].trim() }
+        else { s }
+    let out = std.bytes.Bytes.new()
+    for i in 0..stripped.len() {
+        let c = stripped.byte(i)
+        if c != 32u8 && c != 9u8 { out.push_byte(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn taint_propagate_out_param(
+    arch: str,
+    sym: str,
+    oidx: u64,
+    mut regs: std.SecureMap<str, str>,
+    mut mems: std.SecureMap<str, str>
+) {
+    let areg = taint_arg_reg(arch, oidx)
+    let val = match regs.get_cloned_str(areg) {
+        .Some(v) => v,
+        .None => return
+    }
+    if !val.starts_with("addr:") { return }
+    let tag = "taint:out:$sym"
+    let slot = val[5..val.len()].clone()
+    mems.insert(slot, tag.clone())
+    let mkeys: Vec<str> = []
+    for k in mems.keys() {
+        match mems.get_cloned_str(k) {
+            .Some(v) if v == val => mkeys.push(k.clone()),
+            _ => {}
+        }
+    }
+    for k in mkeys { mems.insert(k.clone(), tag.clone()) }
+    let rkeys: Vec<str> = []
+    for k in regs.keys() {
+        match regs.get_cloned_str(k) {
+            .Some(v) if v == val => rkeys.push(k.clone()),
+            _ => {}
+        }
+    }
+    for k in rkeys { regs.insert(k.clone(), tag.clone()) }
 }
 
 priv fn taint_split_call_args(raw: str) -> Vec<str> {
@@ -331,19 +391,20 @@ pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: 
             let d = st.dst.trim()
             let s = st.src.trim()
             if taint_is_mem_tok(d) {
+                let nd = taint_norm_mem(d)
                 if st.note.starts_with("\"") {
-                    mems.insert(d.clone(), "const:${st.note}")
+                    mems.insert(nd, "const:${st.note}")
                 } else if taint_is_reg_tok(s) {
                     let cs = taint_canon_reg(arch, s)
                     match regs.get_cloned_str(cs) {
-                        .Some(sv) => { mems.insert(d.clone(), sv) }
+                        .Some(sv) => { mems.insert(nd, sv) }
                         .None => {
-                            if taint_is_abi_param(arch, cs) { mems.insert(d.clone(), "taint:param:$cs") }
-                            else { let _ = mems.remove(d) }
+                            if taint_is_abi_param(arch, cs) { mems.insert(nd, "taint:param:$cs") }
+                            else { let _ = mems.remove(nd) }
                         }
                     }
                 } else if taint_is_imm_tok(s) {
-                    mems.insert(d.clone(), "imm:$s")
+                    mems.insert(nd, "imm:$s")
                 }
                 continue
             }
@@ -355,17 +416,26 @@ pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: 
                 regs.insert(cd, "imm:$s")
             } else if taint_is_reg_tok(s) {
                 let cs = taint_canon_reg(arch, s)
-                match regs.get_cloned_str(cs) {
-                    .Some(sv) => { regs.insert(cd, sv) }
-                    .None => {
-                        if taint_is_abi_param(arch, cs) { regs.insert(cd, "taint:param:$cs") }
-                        else { regs.insert(cd, "dynamic:$cs") }
+                if (cs == "rsp" || cs == "sp") && cd != "rsp" && cd != "sp" {
+                    let slot = "[$cs+0]"
+                    match mems.get_cloned_str(slot) {
+                        .Some(mv) if mv.starts_with("taint:") => { regs.insert(cd, mv) }
+                        _ => { regs.insert(cd, "addr:$slot") }
+                    }
+                } else {
+                    match regs.get_cloned_str(cs) {
+                        .Some(sv) => { regs.insert(cd, sv) }
+                        .None => {
+                            if taint_is_abi_param(arch, cs) { regs.insert(cd, "taint:param:$cs") }
+                            else { regs.insert(cd, "dynamic:$cs") }
+                        }
                     }
                 }
             } else if taint_is_mem_tok(s) {
-                match mems.get_cloned_str(s) {
+                let ns = taint_norm_mem(s)
+                match mems.get_cloned_str(ns) {
                     .Some(mv) => { regs.insert(cd, mv) }
-                    .None => { regs.insert(cd, "mem:$s") }
+                    .None => { regs.insert(cd, "mem:$ns") }
                 }
             } else {
                 regs.insert(cd, "dynamic:$s")
@@ -378,6 +448,19 @@ pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: 
             let cd = taint_canon_reg(arch, d)
             if st.note.starts_with("\"") {
                 regs.insert(cd, "const:${st.note}")
+            } else if taint_is_mem_tok(st.src) {
+                let nslot = taint_norm_mem(st.src)
+                match mems.get_cloned_str(nslot) {
+                    .Some(mv) if mv.starts_with("taint:") => { regs.insert(cd, mv) }
+                    _ => {
+                        let ts = taint_find_reg_source(arch, regs, st.src)
+                        if ts.len() > 0u64 {
+                            regs.insert(cd, ts)
+                        } else {
+                            regs.insert(cd, "addr:$nslot")
+                        }
+                    }
+                }
             } else {
                 let ts = taint_find_reg_source(arch, regs, st.src)
                 if ts.len() > 0u64 {
@@ -407,7 +490,11 @@ pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: 
             let sym = taint_norm_sym(st.dst)
             let call_args = taint_split_call_args(st.src)
             taint_check_sink(arch, cur_fn, st.addr, sym, regs, call_args.view_of(), mut out)
-            if taint_is_source_api(sym) {
+            match taint_out_param_index(sym) {
+                .Some(oidx) => taint_propagate_out_param(arch, sym, oidx, mut regs, mut mems),
+                .None => {}
+            }
+            if taint_is_ret_source_api(sym) {
                 regs.insert(ret_r.clone(), "taint:ret:$sym")
             } else {
                 regs.insert(ret_r.clone(), "ret:$sym")

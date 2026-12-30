@@ -2046,3 +2046,17 @@ test "ELF mapping symbols do not shadow real functions in callgraph or dossier" 
     let html = build_dossier_html_with_taint(info, [], [], [], [], [])
     assert html.contains("Symbols (showing 1 of 1)") && html.contains("printf") && !html.contains(">$$x<")
 }
+
+test "taint propagates out-param buffers across stack spills and width prefixes" {
+    let stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x100u64, op: "addr", dst: "rax", src: "[rbp-0x40]", pseudo: "rax = &[rbp-0x40];", note: "" },
+        IrStmt { addr: 0x104u64, op: "assign", dst: "qword ptr [rbp-0x8]", src: "rax", pseudo: "", note: "" },
+        IrStmt { addr: 0x108u64, op: "assign", dst: "rsi", src: "rax", pseudo: "rsi = rax;", note: "" },
+        IrStmt { addr: 0x10bu64, op: "call", dst: "read@plt", src: "rdi, rsi, 0x40", pseudo: "read@plt(rdi, rsi, 0x40);", note: "" },
+        IrStmt { addr: 0x110u64, op: "assign", dst: "rdi", src: "dword ptr [rbp-0x8]", pseudo: "", note: "" },
+        IrStmt { addr: 0x114u64, op: "call", dst: "system@plt", src: "rdi", pseudo: "system@plt(rdi);", note: "" },
+    ]
+    let fs = analyze_taint_ir("x86_64", "unsafe_read", stmts.view_of(), [])
+    assert fs.len() == 1u64 && fs[0].rule_id == "TAINT001" && fs[0].provenance == "taint" && fs[0].source == "out:read"
+    assert rv_norm_mem("-96(s0)") == "[s0-96]" && rv_norm_mem("88(sp)") == "[sp+88]"
+}

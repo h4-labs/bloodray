@@ -101,6 +101,26 @@ priv fn ir_is_simple_reg(raw: str) -> bool {
     (c0 >= 97u8 && c0 <= 122u8)
 }
 
+pub fn rv_norm_mem(raw: str) -> str {
+    let t = raw.trim()
+    if !t.ends_with(")") { return t.clone() }
+    let lp_opt: Option<u64> = try { .Some(t.find("(")?) } catch { std.NotFound { .. } => .None }
+    match lp_opt {
+        .Some(lp) if lp + 2u64 < t.len() => {
+            let off = t[0..lp].trim()
+            let base = t[lp + 1u64..t.len() - 1u64].trim()
+            if off.starts_with("-") { "[$base$off]" }
+            else { "[$base+$off]" }
+        }
+        _ => t.clone()
+    }
+}
+
+priv fn is_frame_base_reg(r: str) -> bool {
+    let t = r.trim()
+    t == "sp" || t == "rsp" || t == "rbp" || t == "x29" || t == "fp" || t == "s0"
+}
+
 priv fn ir_is_imm(raw: str) -> bool {
     let s = raw.trim()
     if s.len() == 0u64 || s.len() > 18u64 { return false }
@@ -392,9 +412,46 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             out.push(IrStmt { addr: ins.addr, op: "addr", dst: d.clone(), src: s, pseudo: "$d = $note;", note: note })
             continue
         }
-        if mn == "addi" && d.len() > 0u64 && s.len() > 0u64 {
+        if is_a64 && (mn == "ldr" || mn == "ldrb" || mn == "ldrh" || mn == "ldrsb" || mn == "ldrsh" || mn == "ldrsw" || mn == "ldur" || mn == "ldurb" || mn == "ldurh" || mn == "ldursb" || mn == "ldursh" || mn == "ldursw") && d.len() > 0u64 && s.len() > 0u64 {
+            if note.len() == 0u64 { ir_set_arg(info.arch, mut arg_hints, d, "") }
+            out.push(IrStmt { addr: ins.addr, op: "assign", dst: d.clone(), src: s.clone(), pseudo: "$d = $s;", note: note })
+            continue
+        }
+        if is_a64 && (mn == "str" || mn == "strb" || mn == "strh" || mn == "stur" || mn == "sturb" || mn == "sturh") && d.len() > 0u64 && s.len() > 0u64 {
+            out.push(IrStmt { addr: ins.addr, op: "assign", dst: s.clone(), src: d.clone(), pseudo: "$s = $d;", note: note })
+            continue
+        }
+        if is_a64 && (mn == "add" || mn == "sub") && d.len() > 0u64 && s.len() > 0u64 {
+            let p2 = split_two_ops(s)
+            if p2.1.len() > 0u64 && is_frame_base_reg(p2.0) && !is_frame_base_reg(d) {
+                let sign = if mn == "sub" { "-" } else { "" }
+                let msrc = "[${p2.0}, $sign${p2.1}]"
+                ir_set_arg(info.arch, mut arg_hints, d, "&$msrc")
+                out.push(IrStmt { addr: ins.addr, op: "addr", dst: d.clone(), src: msrc.clone(), pseudo: "$d = &$msrc;", note: "" })
+                continue
+            }
+        }
+        if is_rv64 && (mn == "ld" || mn == "lw" || mn == "lwu" || mn == "lh" || mn == "lhu" || mn == "lb" || mn == "lbu" || mn == "c.ldsp" || mn == "c.lwsp" || mn == "c.ld" || mn == "c.lw") && d.len() > 0u64 && s.len() > 0u64 {
+            let ms = rv_norm_mem(s)
+            ir_set_arg(info.arch, mut arg_hints, d, "")
+            out.push(IrStmt { addr: ins.addr, op: "assign", dst: d.clone(), src: ms.clone(), pseudo: "$d = $ms;", note: note })
+            continue
+        }
+        if is_rv64 && (mn == "sd" || mn == "sw" || mn == "sh" || mn == "sb" || mn == "c.sdsp" || mn == "c.swsp" || mn == "c.sd" || mn == "c.sw") && d.len() > 0u64 && s.len() > 0u64 {
+            let ms = rv_norm_mem(s)
+            out.push(IrStmt { addr: ins.addr, op: "assign", dst: ms.clone(), src: d.clone(), pseudo: "$ms = $d;", note: note })
+            continue
+        }
+        if (mn == "addi" || mn == "c.addi4spn") && d.len() > 0u64 && s.len() > 0u64 {
             let p2 = split_two_ops(s)
             if p2.1.len() > 0u64 {
+                if is_frame_base_reg(p2.0) && !is_frame_base_reg(d) {
+                    let off = p2.1.trim()
+                    let msrc = if off.starts_with("-") { "[${p2.0}$off]" } else { "[${p2.0}+$off]" }
+                    ir_set_arg(info.arch, mut arg_hints, d, "&$msrc")
+                    out.push(IrStmt { addr: ins.addr, op: "addr", dst: d.clone(), src: msrc.clone(), pseudo: "$d = &$msrc;", note: "" })
+                    continue
+                }
                 out.push(IrStmt { addr: ins.addr, op: "assign", dst: d.clone(), src: "${p2.0} + ${p2.1}", pseudo: "$d = ${p2.0} + ${p2.1};", note: "" })
                 continue
             }
