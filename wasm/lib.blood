@@ -149,3 +149,10 @@ pub fn bray_wasm_dossier(input: [u8], filename: [u8], as_json: u32, mut out_buf:
     let fname = std.text.from_utf8_lossy(filename)
     write_result(bray_dossier_out(input, fname, as_json != 0u32), mut out_buf)
 }
+
+@export("bray_dossier_diff")
+pub fn bray_wasm_dossier_diff(base_bytes: [u8], base_name: [u8], tgt_bytes: [u8], tgt_name: [u8], as_json: u32, mut out_buf: [u8]) -> i32 {
+    let bn = std.text.from_utf8_lossy(base_name)
+    let tn = std.text.from_utf8_lossy(tgt_name)
+    write_result(bray_dossier_diff_out(base_bytes, bn, tgt_bytes, tn, as_json != 0u32), mut out_buf)
+}

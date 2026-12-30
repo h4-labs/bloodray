@@ -1631,6 +1631,35 @@ test "riscv64 sandbox emulator recovers XOR-decrypted payload via compressed loo
     assert out.contains("\"arch\":\"riscv64\"") && out.contains("\"source\":\"decoded\"") && out.contains("\"rv64-ok!\"")
 }
 
+test "dossier diff HTML escapes untrusted names and reports finding and mitigation deltas" {
+    let info_a = empty_binary_info("<a&b>.elf", 512u64, "aaaa", "elf64", "")
+    info_a.mitigations.score = 80u64
+    info_a.mitigations.grade = "A"
+    info_a.entropy_bins.push(4200u64)
+    let info_b = empty_binary_info("<c\"d>.elf", 640u64, "bbbb", "elf64", "")
+    info_b.mitigations.score = 45u64
+    info_b.mitigations.grade = "D"
+    info_b.entropy_bins.push(7400u64)
+    let d = BinDiffReport {
+        sha_a: "aaaa", sha_b: "bbbb", identical: false,
+        format_a: "elf64", format_b: "elf64",
+        size_a: 512u64, size_b: 640u64, ent_a: 4200u64, ent_b: 7400u64,
+        score_a: 80u64, score_b: 45u64, grade_a: "A", grade_b: "D",
+        code_sim_permille: 650u64,
+        added_imports: ["system"], removed_imports: [],
+        added_exports: [], removed_exports: [],
+        section_deltas: [], added_funcs: [], removed_funcs: [],
+        unchanged_funcs: 1u64, changed_funcs: [],
+        mitigation_changes: ["PIE: true -> false"],
+    }
+    let af: Vec<AuditFinding> = [AuditFinding { rule_id: "BRAY002", level: "warning", title: "RWX <seg>", message: "m", location: ".text" }]
+    let ac: Vec<CapaMatch> = [CapaMatch { id: "CAPA001", technique_id: "T1059", tactic: "Execution", name: "cmd", confidence: "high", evidence: ["system"] }]
+    let html = build_dossier_diff_html(info_a, info_b, d, af.view_of(), [], ac.view_of(), [])
+    assert !html.contains("<script") && !html.contains("<a&b>") && !html.contains("RWX <seg>")
+    assert html.contains("&lt;a&amp;b&gt;.elf") && html.contains("&lt;c&quot;d&gt;.elf")
+    assert html.contains("650/1000") && html.contains("BRAY002") && html.contains("T1059") && html.contains("default-src 'none'")
+}
+
 test "property: riscv64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
     let raw = random.bytes(96u64)
     let insns = disasm_riscv64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)

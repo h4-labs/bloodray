@@ -24,6 +24,8 @@ def main():
         {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "bray_emulate", "arguments": {"path": bray, "count": 32}}},
         {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "bray_dossier", "arguments": {"path": bray, "format": "json"}}},
         {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "bray_dossier", "arguments": {"path": bray, "format": "html"}}},
+        {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "bray_dossier", "arguments": {"path": bray, "baseline": bray, "format": "json"}}},
+        {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "bray_dossier", "arguments": {"path": bray, "baseline": bray, "format": "html"}}},
     ]
     payload = "\n".join(json.dumps(r) for r in requests) + "\n"
     res = subprocess.run([bray, "mcp"], input=payload, text=True, capture_output=True, check=True)
@@ -50,7 +52,11 @@ def main():
     assert dos_j["schema"] == "bloodray-dossier/v1" and dos_j["format"] == "elf64"
     dos_h = by_id[11]["result"]["content"][0]["text"]
     assert "<script" not in dos_h.lower() and "default-src 'none'" in dos_h and "<svg " in dos_h
-    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara+capa+emulate+dossier OK)")
+    ddos_j = json.loads(by_id[12]["result"]["content"][0]["text"])
+    assert ddos_j["schema"] == "bloodray-dossier-diff/v1" and ddos_j["identical"] is True
+    ddos_h = by_id[13]["result"]["content"][0]["text"]
+    assert "<script" not in ddos_h.lower() and "default-src 'none'" in ddos_h and "Patch Summary" in ddos_h
+    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara+capa+emulate+dossier+dossier_diff OK)")
 
 
 if __name__ == "__main__":

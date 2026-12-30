@@ -181,7 +181,8 @@ pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
     let findings = audit_binary(info, sigs.view_of())
     let caps = infer_capabilities(info, sigs.view_of())
     let recovered: Vec<RecoveredStr> = []
-    if info.parse_error.len() == 0u64 && (info.arch == "x86_64" || info.arch == "aarch64") {
+    let emu_arch = if info.arch == "riscv" { "riscv64" } else { info.arch.clone() }
+    if info.parse_error.len() == 0u64 && (emu_arch == "x86_64" || emu_arch == "aarch64" || emu_arch == "riscv64") {
         let res = decode_code_insns(b, path, "", 1024u64)
         if res.1.len() > 0u64 {
             let rw_base = res.1[0].addr
@@ -191,7 +192,7 @@ pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
             let rw_slice = if rw_sz > 0u64 && range_ok(b.len(), rw_off, rw_sz) { b[rw_off..rw_off + rw_sz] } else { b[0..0] }
             let ro = find_rodata_window(b, res.0)
             let ro_slice = if ro.2 > 0u64 && range_ok(b.len(), ro.1, ro.2) { b[ro.1..ro.1 + ro.2] } else { b[0..0] }
-            let rep = run_emu_dispatch(res.0.arch, EmuConfig { path: path.clone(), arch: res.0.arch.clone(), name: res.2, rw_base: rw_base, entry_va: 0u64, max_steps: 512u64 }, rw_slice, ro.0, ro_slice, res.1.view_of(), b)
+            let rep = run_emu_dispatch(emu_arch, EmuConfig { path: path.clone(), arch: emu_arch.clone(), name: res.2, rw_base: rw_base, entry_va: 0u64, max_steps: 512u64 }, rw_slice, ro.0, ro_slice, res.1.view_of(), b)
             for rs in rep.recovered { recovered.push(rs.clone()) }
         }
     }
@@ -213,4 +214,186 @@ pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
         return std.text.from_utf8_lossy(out.view_of())
     }
     build_dossier_html(info, findings.view_of(), caps.view_of(), sigs.view_of(), recovered.view_of())
+}
+
+priv fn diff_findings_sets(base: [AuditFinding], tgt: [AuditFinding], key: std.crypto.SipKey) -> (Vec<AuditFinding>, Vec<AuditFinding>) {
+    let sb: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let st: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    for f in base {
+        let k = "${f.rule_id}|${f.title}"
+        if !sb.contains_str(k) { sb.insert(k, true) }
+    }
+    for f in tgt {
+        let k = "${f.rule_id}|${f.title}"
+        if !st.contains_str(k) { st.insert(k, true) }
+    }
+    let added: Vec<AuditFinding> = []
+    let removed: Vec<AuditFinding> = []
+    for f in tgt {
+        if !sb.contains_str("${f.rule_id}|${f.title}") { added.push(f.clone()) }
+    }
+    for f in base {
+        if !st.contains_str("${f.rule_id}|${f.title}") { removed.push(f.clone()) }
+    }
+    (added, removed)
+}
+
+priv fn diff_caps_sets(base: [CapaMatch], tgt: [CapaMatch], key: std.crypto.SipKey) -> (Vec<CapaMatch>, Vec<CapaMatch>) {
+    let sb: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let st: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    for c in base {
+        if !sb.contains_str(c.id) { sb.insert(c.id.clone(), true) }
+    }
+    for c in tgt {
+        if !st.contains_str(c.id) { st.insert(c.id.clone(), true) }
+    }
+    let added: Vec<CapaMatch> = []
+    let removed: Vec<CapaMatch> = []
+    for c in tgt {
+        if !sb.contains_str(c.id) { added.push(c.clone()) }
+    }
+    for c in base {
+        if !st.contains_str(c.id) { removed.push(c.clone()) }
+    }
+    (added, removed)
+}
+
+pub fn build_dossier_diff_html(
+    info_a: BinaryInfo,
+    info_b: BinaryInfo,
+    d: BinDiffReport,
+    added_findings: [AuditFinding],
+    removed_findings: [AuditFinding],
+    added_caps: [CapaMatch],
+    removed_caps: [CapaMatch]
+) -> str {
+    let out = std.bytes.Bytes.new()
+    let pa = html_escape(info_a.path)
+    let pb = html_escape(info_b.path)
+    out.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">")
+    out.push_str("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">")
+    out.push_str("<title>bloodray $VERSION diff dossier — $pa vs $pb</title>")
+    out.push_str("<style>")
+    out.push_str("body{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;background:#0b1120;color:#e2e8f0;margin:24px;line-height:1.45;font-size:13px}")
+    out.push_str("h1{font-size:18px;margin:0 0 6px;color:#38bdf8}h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:#94a3b8;margin:0 0 10px}")
+    out.push_str(".card{background:#111827;border:1px solid #1e293b;border-radius:8px;padding:14px 16px;margin-bottom:14px}")
+    out.push_str(".grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}")
+    out.push_str(".b{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;margin:2px 6px 2px 0;background:#1e293b;border:1px solid #334155}")
+    out.push_str(".ok{color:#4ade80;border-color:#166534}.warn{color:#fbbf24;border-color:#92400e}.err{color:#f87171;border-color:#991b1b}")
+    out.push_str("table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid #1e293b;vertical-align:top}th{color:#94a3b8;font-weight:600}")
+    out.push_str(".muted{color:#64748b;font-size:11px}.add{color:#4ade80}.rm{color:#f87171}")
+    out.push_str("</style></head><body>")
+
+    out.push_str("<div class=\"card\"><h1>bloodray $VERSION — Differential Patch &amp; Security Dossier</h1>")
+    out.push_str("<div class=\"muted\">$pa → $pb • Pure-Blood caps: [] • zero scripts • zero external fetches • SHA-256 is non-FIPS integrity hash</div></div>")
+
+    let sim_cls = if d.code_sim_permille >= 850u64 { "ok" } else if d.code_sim_permille >= 500u64 { "warn" } else { "err" }
+    let sc_cls = if d.score_b > d.score_a { "ok" } else if d.score_b == d.score_a { "" } else { "err" }
+    out.push_str("<div class=\"card\"><h2>Patch Summary</h2><div>")
+    out.push_str(dossier_badge("Identical", if d.identical { "YES" } else { "NO" }, if d.identical { "ok" } else { "warn" }))
+    out.push_str(dossier_badge("Code Sim", "${d.code_sim_permille}/1000", sim_cls))
+    out.push_str(dossier_badge("Mitigation", "${d.grade_a} (${d.score_a}) -> ${d.grade_b} (${d.score_b})", sc_cls))
+    out.push_str(dossier_badge("Size", "${d.size_a} -> ${d.size_b} B", ""))
+    out.push_str(dossier_badge("Entropy", "${format_entropy_milli(d.ent_a)} -> ${format_entropy_milli(d.ent_b)}", ""))
+    out.push_str("</div><div class=\"muted\" style=\"margin-top:8px\">A SHA-256: ${html_escape(d.sha_a)} | B SHA-256: ${html_escape(d.sha_b)}</div></div>")
+
+    out.push_str("<div class=\"grid\">")
+    out.push_str("<div class=\"card\"><h2>Baseline Entropy ($pa)</h2>")
+    out.push_str(dossier_entropy_svg(info_a.entropy_bins.view_of()))
+    out.push_str("</div><div class=\"card\"><h2>Target Entropy ($pb)</h2>")
+    out.push_str(dossier_entropy_svg(info_b.entropy_bins.view_of()))
+    out.push_str("</div></div>")
+
+    out.push_str("<div class=\"card\"><h2>Security Audit Finding Deltas (+${added_findings.len()} / -${removed_findings.len()})</h2>")
+    if added_findings.len() == 0u64 && removed_findings.len() == 0u64 {
+        out.push_str("<div class=\"muted\">No audit rule deltas.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Delta</th><th>Rule</th><th>Level</th><th>Title</th></tr></thead><tbody>")
+        for f in added_findings {
+            out.push_str("<tr><td class=\"rm\">+NEW</td><td>${html_escape(f.rule_id)}</td><td>${html_escape(f.level)}</td><td>${html_escape(f.title)}</td></tr>")
+        }
+        for f in removed_findings {
+            out.push_str("<tr><td class=\"add\">-FIXED</td><td>${html_escape(f.rule_id)}</td><td>${html_escape(f.level)}</td><td>${html_escape(f.title)}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+    }
+    out.push_str("</div>")
+
+    out.push_str("<div class=\"card\"><h2>ATT&amp;CK Capability Deltas (+${added_caps.len()} / -${removed_caps.len()})</h2>")
+    if added_caps.len() == 0u64 && removed_caps.len() == 0u64 {
+        out.push_str("<div class=\"muted\">No ATT&amp;CK capability deltas.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Delta</th><th>ID</th><th>Technique</th><th>Name</th></tr></thead><tbody>")
+        for c in added_caps {
+            out.push_str("<tr><td class=\"rm\">+ADDED</td><td>${html_escape(c.id)}</td><td>${html_escape(c.technique_id)}</td><td>${html_escape(c.name)}</td></tr>")
+        }
+        for c in removed_caps {
+            out.push_str("<tr><td class=\"add\">-REMOVED</td><td>${html_escape(c.id)}</td><td>${html_escape(c.technique_id)}</td><td>${html_escape(c.name)}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+    }
+    out.push_str("</div>")
+
+    out.push_str("<div class=\"card\"><h2>Mitigation &amp; Import Deltas</h2>")
+    if d.mitigation_changes.len() == 0u64 && d.added_imports.len() == 0u64 && d.removed_imports.len() == 0u64 {
+        out.push_str("<div class=\"muted\">No mitigation or import deltas.</div>")
+    } else {
+        for mc in d.mitigation_changes { out.push_str("<div>~ ${html_escape(mc)}</div>") }
+        for ai in d.added_imports { out.push_str("<div class=\"add\">+ import ${html_escape(ai)}</div>") }
+        for ri in d.removed_imports { out.push_str("<div class=\"rm\">- import ${html_escape(ri)}</div>") }
+    }
+    out.push_str("</div>")
+
+    if d.section_deltas.len() > 0u64 {
+        out.push_str("<div class=\"card\"><h2>Section Deltas (${d.section_deltas.len()})</h2><table><thead><tr><th>Status</th><th>Name</th><th>Size A</th><th>Size B</th><th>Ent A</th><th>Ent B</th></tr></thead><tbody>")
+        for sd in d.section_deltas {
+            out.push_str("<tr><td>${html_escape(sd.status)}</td><td>${html_escape(sd.name)}</td><td>${sd.size_a}</td><td>${sd.size_b}</td><td>${format_entropy_milli(sd.ent_a)}</td><td>${format_entropy_milli(sd.ent_b)}</td></tr>")
+        }
+        out.push_str("</tbody></table></div>")
+    }
+
+    if d.changed_funcs.len() > 0u64 {
+        out.push_str("<div class=\"card\"><h2>Changed Functions (${d.changed_funcs.len()})</h2><table><thead><tr><th>Name</th><th>Similarity</th><th>Size A</th><th>Size B</th></tr></thead><tbody>")
+        for cf in d.changed_funcs {
+            out.push_str("<tr><td>${html_escape(cf.name)}</td><td>${cf.sim_permille}/1000</td><td>${cf.size_a}</td><td>${cf.size_b}</td></tr>")
+        }
+        out.push_str("</tbody></table></div>")
+    }
+
+    out.push_str("</body></html>\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn bray_dossier_diff_out(base_b: [u8], base_path: str, tgt_b: [u8], tgt_path: str, as_json: bool) -> str {
+    let info_a = inspect_bytes(base_b, base_path)
+    let info_b = inspect_bytes(tgt_b, tgt_path)
+    let sigs_a = scan_signatures(base_b)
+    let sigs_b = scan_signatures(tgt_b)
+    let fa = audit_binary(info_a, sigs_a.view_of())
+    let fb = audit_binary(info_b, sigs_b.view_of())
+    let ca = infer_capabilities(info_a, sigs_a.view_of())
+    let cb = infer_capabilities(info_b, sigs_b.view_of())
+    let d = diff_binaries(base_b, tgt_b, base_path, tgt_path)
+    let key = derive_sip_key_bytes("bloodray.dossier.diff", base_b)
+    let fd = diff_findings_sets(fa.view_of(), fb.view_of(), key)
+    let cd = diff_caps_sets(ca.view_of(), cb.view_of(), key)
+    if as_json {
+        let out = std.bytes.Bytes.new()
+        out.push_byte(123u8)
+        push_kv_str(mut out, "schema", "bloodray-dossier-diff/v1", false)
+        push_kv_str(mut out, "version", VERSION, true)
+        push_kv_str(mut out, "baseline", base_path, true)
+        push_kv_str(mut out, "target", tgt_path, true)
+        push_kv_bool(mut out, "identical", d.identical)
+        push_kv_u64(mut out, "code_similarity_permille", d.code_sim_permille, true)
+        push_kv_u64(mut out, "score_baseline", d.score_a, true)
+        push_kv_u64(mut out, "score_target", d.score_b, true)
+        push_kv_u64(mut out, "added_findings", fd.0.len(), true)
+        push_kv_u64(mut out, "removed_findings", fd.1.len(), true)
+        push_kv_u64(mut out, "added_capabilities", cd.0.len(), true)
+        push_kv_u64(mut out, "removed_capabilities", cd.1.len(), true)
+        out.push_byte(125u8)
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    build_dossier_diff_html(info_a, info_b, d, fd.0.view_of(), fd.1.view_of(), cd.0.view_of(), cd.1.view_of())
 }
