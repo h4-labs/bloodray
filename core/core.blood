@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "1.5.0"
+pub const VERSION: str = "1.6.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -29,6 +29,7 @@ pub fn inspect_bytes(b: [u8], path: str) -> BinaryInfo {
     if fmt == "elf64" || fmt == "elf32" || fmt == "elf" {
         let info = parse_elf(b, path, sha)
         extract_elf_notes(b, mut info)
+        let _ = extract_eh_frame_funcs(b, mut info)
         let go_res = recover_gopclntab(b, mut info)
         if go_res.0 > 0u64 {
             info.warnings.push("recovered ${go_res.0} Go symbols from pclntab (${go_res.1})")
@@ -45,6 +46,7 @@ pub fn inspect_bytes(b: [u8], path: str) -> BinaryInfo {
     }
     if fmt == "macho" {
         let info = parse_macho(b, path, sha)
+        let _ = extract_eh_frame_funcs(b, mut info)
         let go_res = recover_gopclntab(b, mut info)
         if go_res.0 > 0u64 {
             info.warnings.push("recovered ${go_res.0} Go symbols from pclntab (${go_res.1})")

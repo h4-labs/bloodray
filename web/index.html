@@ -718,10 +718,12 @@
         ]));
       }
       const goWarn = (info.warnings || []).find((w) => w.includes("pclntab"));
-      if (goWarn) {
-        root.appendChild(el("div", { style: "margin-bottom:10px" }, [
-          el("span", { class: "badge info", style: "color:#bc8cff;border-color:rgba(188,140,255,.5)", text: `Go pclntab: ${goWarn}` }),
-        ]));
+      const ehWarn = (info.warnings || []).find((w) => w.includes(".eh_frame"));
+      if (goWarn || ehWarn) {
+        const badgeRow = [];
+        if (goWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#bc8cff;border-color:rgba(188,140,255,.5);margin-right:8px", text: `Go pclntab: ${goWarn}` }));
+        if (ehWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#79c0ff;border-color:rgba(121,192,255,.5)", text: `.eh_frame: ${ehWarn}` }));
+        root.appendChild(el("div", { style: "margin-bottom:10px" }, badgeRow));
       }
       if (info.imports && info.imports.length) {
         root.appendChild(el("div", { class: "card", style: "margin-top:12px" }, [

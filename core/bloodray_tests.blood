@@ -877,3 +877,51 @@ test "property: wasm custom name and producers parsers survive arbitrary bytes" 
     parse_wasm_producers_section(raw.view_of(), 0u64, raw.len(), mut info)
     assert info.symbols.len() <= MAX_SYMBOLS
 }
+
+test "eh_frame CIE zR sdata4|pcrel recovers exact stripped function ranges" {
+    let b = std.bytes.Bytes.new()
+    // CIE at offset 0: length=0x10 (16B body): cie_id=0, ver=1, aug="zR\0", code=1, data=-8(0x78), ra=16, aug_len=1, fde_enc=0x1b (sdata4|pcrel)
+    b.push_u32_le(16u32)
+    b.push_u32_le(0u32)
+    b.push_byte(1u8)
+    b.push_str("zR"); b.push_byte(0u8)
+    b.push_byte(1u8); b.push_byte(0x78u8); b.push_byte(16u8)
+    b.push_byte(1u8); b.push_byte(0x1bu8)
+    while (b.len() < 20u64) { b.push_byte(0u8) } // DW_CFA_nop pad
+
+    // FDE at offset 20 (0x14): length=12, cie_ptr=24 (24-24=0), pc_rel=+0x100 (from va 0x201c -> 0x211c), range=0x40
+    b.push_u32_le(12u32)
+    b.push_u32_le(24u32)
+    b.push_u32_le(0x100u32)
+    b.push_u32_le(0x40u32)
+
+    // FDE at offset 36 (0x24): length=12, cie_ptr=40 (40-40=0), pc_rel=+0x200 (from va 0x202c -> 0x222c), range=0x88
+    b.push_u32_le(12u32)
+    b.push_u32_le(40u32)
+    b.push_u32_le(0x200u32)
+    b.push_u32_le(0x88u32)
+
+    // Terminator
+    b.push_u32_le(0u32)
+
+    let raw: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { raw.push(v[i]) }
+    let info = empty_binary_info("stripped.elf", raw.len(), "", "elf64", "")
+    info.bits = 64u64
+    info.endian = "little"
+    let n = parse_eh_frame_region(raw.view_of(), 0u64, 0x2000u64, raw.len(), ".eh_frame", true, true, mut info)
+    assert n == 2u64
+    assert info.symbols.len() == 2u64
+    assert info.symbols[0].vaddr == 0x211cu64 && info.symbols[0].size == 0x40u64
+    assert info.symbols[1].vaddr == 0x222cu64 && info.symbols[1].size == 0x88u64
+}
+
+test "property: eh_frame parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(200u64)
+    let info = empty_binary_info("fuzz.elf", raw.len(), "", "elf64", "")
+    info.bits = 64u64
+    info.endian = "little"
+    let _ = parse_eh_frame_region(raw.view_of(), 0u64, 0x4000u64, raw.len(), ".eh_frame", true, true, mut info)
+    assert info.symbols.len() <= MAX_SYMBOLS
+}

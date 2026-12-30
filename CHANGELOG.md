@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0
+- Added `core/eh_frame.blood`: pure-Blood (`caps: []`) DWARF `.eh_frame` CIE/FDE parser recovering exact stripped function start VAs and byte lengths across ELF and Mach-O (`"zR"` / `"zPLR"` augmentation, `DW_EH_PE_*` `absptr`/`uleb128`/`udata2`/`udata4`/`udata8`/`sleb128`/`sdata2`/`sdata4`/`sdata8` with `abs`/`pcrel`/`datarel` addressing, `std.SecureMap` HashDoS-safe dedup).
+- Integrated recovered `.eh_frame` function boundaries into `inspect_bytes` (`info.symbols` with `bind: "EH_FRAME"`), automatically enriching Call Graph, CFG, Overview Symbols, and BinDiff on stripped C/C++/Rust/Blood binaries.
+- Added `.eh_frame` recovery badge in Browser Studio (`web/index.html`) next to Go `pclntab`.
+- Expanded unit and 200-seed `std.Tape` property fuzz tests (`40/40` tests, `15/15` properties = `3,000` adversarial cases).
+
 ## 1.5.0
 - Upgraded `core/pe.blood` with pure-Blood (`caps: []`) PE **Authenticode `WIN_CERTIFICATE`** Security Directory (index 4, raw file offset) parsing: decodes `dwLength`, `wRevision`, and `wCertificateType` (`PKCS_SIGNED_DATA`, `TS_STACK_SIGNED`, `X509`, `EFI_PKCS115`, `EFI_GUID`), rejects out-of-bounds tables, and surfaces `authenticode` metadata and warnings.
 - Upgraded `core/wasm_fmt.blood` with pure-Blood **WASM custom section metadata** parsing: extracts module name and function symbols from `name` subsections (`0`/`1`), parses `producers` tool/language provenance fields, and warns on `sourceMappingURL` / `.debug_*` custom sections.
