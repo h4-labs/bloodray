@@ -59,6 +59,11 @@ pub fn bray_sigs_json(b: [u8], path: str) -> str {
 priv fn decode_code_insns(b: [u8], path: str, target_section: str, max_insns: u64) -> (BinaryInfo, Vec<Insn>, str, str) {
     let info = inspect_bytes(b, path)
     let lim = if max_insns == 0u64 { 2048u64 } else if max_insns > 16384u64 { 16384u64 } else { max_insns }
+    if target_section == "raw" {
+        info.arch = "x86_64"
+        let insns = disasm_x86_64(b, 0u64, 0u64, b.len(), lim)
+        return (info, insns, "raw", "")
+    }
     if info.parse_error.len() > 0u64 {
         let pe = info.parse_error.clone()
         return (info, [], "", pe)
