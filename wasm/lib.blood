@@ -126,3 +126,11 @@ pub fn bray_wasm_func_decompile(input: [u8], filename: [u8], func_bytes: [u8], m
     let lim = if max_insns == 0u32 { 512u64 } else { max_insns.to_u64() }
     write_result(bray_func_decompile(input, fname, fq, lim, true), mut out_buf)
 }
+
+@export("bray_emulate")
+pub fn bray_wasm_emulate(input: [u8], filename: [u8], section: [u8], max_steps: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let sec = std.text.from_utf8_lossy(section)
+    let lim = if max_steps == 0u32 { 2048u64 } else { max_steps.to_u64() }
+    write_result(bray_emulate_sec(input, fname, sec, lim, true), mut out_buf)
+}

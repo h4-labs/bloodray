@@ -31,6 +31,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray decompile <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray capa <file> [--format json|text]\n")
+    write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw] [--format json|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
     write_stdout("  bloodray scan <file> (--pattern \"4d 5a ?? ??\" | --rules <rules.yara>) [--count N]\n")
     write_stdout("  bloodray demangle <symbol>\n")
@@ -276,6 +277,22 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             return 2u8
         }
         let out = if fmt == "text" { bray_capa_text(data.view_of(), file_path) } else { bray_capa_json(data.view_of(), file_path) }
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "emulate" {
+        if fmt != "json" && fmt != "text" {
+            std.sys.Stdio.eprintln("bloodray: emulate format must be json|text")
+            return 2u8
+        }
+        let sec_arg = if raw_mode { "raw" } else { section }
+        let steps_arg = if max_insns == 256u64 { 2048u64 } else { max_insns }
+        let out = if func_name.len() > 0u64 {
+            bray_emulate_func(data.view_of(), file_path, func_name, steps_arg, fmt == "json")
+        } else {
+            bray_emulate_sec(data.view_of(), file_path, sec_arg, steps_arg, fmt == "json")
+        }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8

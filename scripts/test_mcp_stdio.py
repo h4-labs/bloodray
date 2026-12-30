@@ -21,6 +21,7 @@ def main():
         {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "bray_demangle", "arguments": {"symbol": "_RNvCs123_4core3foo"}}},
         {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "bray_scan_yara", "arguments": {"path": bray, "pattern": "7f 45 4c 46", "count": 4}}},
         {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "bray_capa", "arguments": {"path": bray}}},
+        {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "bray_emulate", "arguments": {"path": bray, "count": 32}}},
     ]
     payload = "\n".join(json.dumps(r) for r in requests) + "\n"
     res = subprocess.run([bray, "mcp"], input=payload, text=True, capture_output=True, check=True)
@@ -28,7 +29,7 @@ def main():
     by_id = {r["id"]: r for r in lines}
     assert by_id[1]["result"]["protocolVersion"] == "2026-07-28"
     tools = by_id[2]["result"]["tools"]
-    assert len(tools) == 13, f"expected 13 tools, got {len(tools)}"
+    assert len(tools) == 14, f"expected 14 tools, got {len(tools)}"
     insp = json.loads(by_id[3]["result"]["content"][0]["text"])
     assert insp["format"] == "elf64"
     sarif = json.loads(by_id[4]["result"]["content"][0]["text"])
@@ -41,7 +42,9 @@ def main():
     assert yara["count"] >= 1 and yara["hits"][0]["offset"] == "0x0"
     capa = json.loads(by_id[8]["result"]["content"][0]["text"])
     assert capa["schema"] == "bloodray-capa/v1"
-    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara+capa OK)")
+    emu = json.loads(by_id[9]["result"]["content"][0]["text"])
+    assert emu["schema"] == "bloodray-emulate/v1" and emu["steps"] <= 32
+    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara+capa+emulate OK)")
 
 
 if __name__ == "__main__":

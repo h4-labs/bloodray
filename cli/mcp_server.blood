@@ -125,7 +125,8 @@ priv fn tools_list_json() -> str {
     out.push_str("{\"name\":\"bray_diff\",\"description\":\"Structural BinDiff comparing imports, sections, mitigations, and mnemonic 3-gram similarity.\",\"inputSchema\":$p_diff},")
     out.push_str("{\"name\":\"bray_demangle\",\"description\":\"Demangle Itanium C++ (_Z), Rust legacy (_ZN), and Rust v0 (_R) symbols.\",\"inputSchema\":$p_dem},")
     out.push_str("{\"name\":\"bray_scan_yara\",\"description\":\"Scan binary using hex+wildcard patterns or a multi-rule YARA-subset file.\",\"inputSchema\":$p_yara},")
-    out.push_str("{\"name\":\"bray_capa\",\"description\":\"Infer behavioral capabilities mapped to MITRE ATT&CK techniques from parsed imports, metadata, entropy, and signatures.\",\"inputSchema\":$p_file}")
+    out.push_str("{\"name\":\"bray_capa\",\"description\":\"Infer behavioral capabilities mapped to MITRE ATT&CK techniques from parsed imports, metadata, entropy, and signatures.\",\"inputSchema\":$p_file},")
+    out.push_str("{\"name\":\"bray_emulate\",\"description\":\"Run zero-authority sandboxed x86-64 micro-emulation to decrypt stack strings and XOR/ADD/ROL-obfuscated payloads.\",\"inputSchema\":$p_code}")
     out.push_str("]}")
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -202,6 +203,14 @@ priv fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.F
         "bray_sigs" => mcp_tool_text(id_raw, bray_sigs_json(data.view_of(), path), false)
         "bray_audit" => mcp_tool_text(id_raw, bray_audit_sarif(data.view_of(), path), false)
         "bray_capa" => mcp_tool_text(id_raw, bray_capa_json(data.view_of(), path), false)
+        "bray_emulate" => {
+            let steps = json_u64_or(args, "count", 2048u64)
+            if func_q.len() > 0u64 {
+                mcp_tool_text(id_raw, bray_emulate_func(data.view_of(), path, func_q, steps, true), false)
+            } else {
+                mcp_tool_text(id_raw, bray_emulate_sec(data.view_of(), path, sec, steps, true), false)
+            }
+        }
         "bray_scan_yara" => {
             let rp = json_str_or(args, "rules_path", "")
             if rp.len() > 0u64 {
