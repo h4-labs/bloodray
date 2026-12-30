@@ -107,6 +107,42 @@ priv fn pe_find_pdb_path(b: [u8], secs: [Section], dbg_rva: u64, dbg_sz: u64, hd
     ""
 }
 
+priv fn pe_cert_type_name(ct: u16) -> str {
+    match ct {
+        0x0001u16 => "X509"
+        0x0002u16 => "PKCS_SIGNED_DATA"
+        0x0003u16 => "RESERVED_1"
+        0x0004u16 => "TS_STACK_SIGNED"
+        0x0ef0u16 => "EFI_PKCS115"
+        0x0ef1u16 => "EFI_GUID"
+        _ => "UNKNOWN(${hex_u64(ct.to_u64())})"
+    }
+}
+
+pub fn pe_parse_authenticode(b: [u8], cert_off: u64, cert_sz: u64, mut info: BinaryInfo) -> bool {
+    if cert_off == 0u64 || cert_sz == 0u64 { return false }
+    if !range_ok(b.len(), cert_off, 8u64) {
+        info.warnings.push("PE Authenticode directory offset extends past EOF")
+        return false
+    }
+    if !range_ok(b.len(), cert_off, cert_sz) {
+        info.warnings.push("PE Authenticode certificate table truncated past EOF")
+    }
+    let dw_len = (rd_u32_le(b, cert_off) ?? 0u32).to_u64()
+    let rev = rd_u16_le(b, cert_off + 4u64) ?? 0u16
+    let ctype = rd_u16_le(b, cert_off + 6u64) ?? 0u16
+    if dw_len < 8u64 || !range_ok(b.len(), cert_off, dw_len) {
+        info.warnings.push("PE WIN_CERTIFICATE dwLength invalid or out of bounds")
+        return false
+    }
+    let cname = pe_cert_type_name(ctype)
+    info.authenticode = "$cname rev=${hex_u64_w(rev.to_u64(), 4u64)} len=$dw_len"
+    if ctype != 0x0002u16 {
+        info.warnings.push("PE Authenticode certificate type is $cname (expected PKCS_SIGNED_DATA)")
+    }
+    true
+}
+
 pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     if b.len() < 0x40u64 {
         return empty_binary_info(path, b.len(), sha, "pe", "truncated DOS header")
@@ -317,9 +353,9 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
         }
     }
 
-    // Certificate Table (index 4), Debug Directory (index 6), & TLS Directory (index 9)
+    // Certificate Table (index 4 — raw file offset, NOT RVA), Debug Directory (index 6), & TLS Directory (index 9)
     let cert_dd = pe_data_dir(b, dd_base, num_rvas, 4u64)
-    let has_cert = cert_dd.0 > 0u64 && cert_dd.1 > 0u64
+    let has_cert = pe_parse_authenticode(b, cert_dd.0, cert_dd.1, mut info)
     let dbg_dd = pe_data_dir(b, dd_base, num_rvas, 6u64)
     info.pdb_path = pe_find_pdb_path(b, info.sections.view_of(), dbg_dd.0, dbg_dd.1, size_of_headers)
     info.rich_xor_key = pe_find_rich_key(b, pe_off)

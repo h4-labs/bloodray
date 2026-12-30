@@ -794,3 +794,86 @@ test "property: macho codesig parser survives arbitrary bytes" (seed: u64, mut r
     parse_macho_codesig(buf.view_of(), 0u64, buf.len(), 0u64, buf.len(), mut info)
     assert info.warnings.len() <= 64u64
 }
+
+test "pe authenticode WIN_CERTIFICATE parsing and bounds checks" {
+    let b = std.bytes.Bytes.new()
+    // 8-byte header padding so cert_off > 0 (0 means absent in PE Data Directory)
+    b.push_u64_le(0u64)
+    // Valid PKCS_SIGNED_DATA WIN_CERTIFICATE: dwLength=24, wRevision=0x0200, wCertificateType=2
+    b.push_u32_le(24u32)
+    b.push_u16_le(0x0200u16)
+    b.push_u16_le(0x0002u16)
+    for _ in 0..16 { b.push_byte(0x30u8) }
+    let raw: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { raw.push(v[i]) }
+    let info = empty_binary_info("signed.exe", raw.len(), "", "pe32+", "")
+    let ok = pe_parse_authenticode(raw.view_of(), 8u64, 24u64, mut info)
+    assert ok
+    assert info.authenticode == "PKCS_SIGNED_DATA rev=0x0200 len=24"
+
+    let bad = empty_binary_info("oob.exe", raw.len(), "", "pe32+", "")
+    let ok2 = pe_parse_authenticode(raw.view_of(), 100u64, 24u64, mut bad)
+    assert !ok2
+    assert bad.warnings.len() == 1u64
+}
+
+test "wasm custom sections extract name, functions, producers, and debug warning" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(0x0061736du32) // \0asm
+    b.push_u32_le(1u32)          // version 1
+
+    // Custom section "name": sub 0 module="demo", sub 1 func[0]="entry_fn"
+    let nm = std.bytes.Bytes.new()
+    nm.push_byte(4u8); nm.push_str("name")
+    nm.push_byte(0u8); nm.push_byte(5u8); nm.push_byte(4u8); nm.push_str("demo")
+    nm.push_byte(1u8); nm.push_byte(11u8); nm.push_byte(1u8); nm.push_byte(0u8); nm.push_byte(8u8); nm.push_str("entry_fn")
+    b.push_byte(0u8); b.push_byte(nm.len().to_u8()); b.push_bytes(nm.view_of())
+
+    // Custom section "producers": language -> Blood 0.0.28
+    let pr = std.bytes.Bytes.new()
+    pr.push_byte(9u8); pr.push_str("producers")
+    pr.push_byte(1u8) // 1 field
+    pr.push_byte(8u8); pr.push_str("language")
+    pr.push_byte(1u8) // 1 value
+    pr.push_byte(5u8); pr.push_str("Blood")
+    pr.push_byte(6u8); pr.push_str("0.0.28")
+    b.push_byte(0u8); b.push_byte(pr.len().to_u8()); b.push_bytes(pr.view_of())
+
+    // Custom section "sourceMappingURL"
+    let sm = std.bytes.Bytes.new()
+    sm.push_byte(16u8); sm.push_str("sourceMappingURL")
+    sm.push_byte(5u8); sm.push_str("a.map")
+    b.push_byte(0u8); b.push_byte(sm.len().to_u8()); b.push_bytes(sm.view_of())
+
+    let raw: Vec<u8> = []
+    let v = b.view_of()
+    for i in 0..v.len() { raw.push(v[i]) }
+    let info = inspect_bytes(raw.view_of(), "meta.wasm")
+    assert info.wasm_module_name == "demo"
+    assert info.wasm_producers == "language: Blood 0.0.28"
+    let saw_fn = false
+    for s in info.symbols {
+        if s.name == "entry_fn" && s.bind == "NAME_SEC" { saw_fn = true }
+    }
+    let saw_dbg = false
+    for w in info.warnings {
+        if w.contains("sourceMappingURL") { saw_dbg = true }
+    }
+    assert saw_fn && saw_dbg
+}
+
+test "property: pe authenticode parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(128u64)
+    let info = empty_binary_info("fuzz.pe", raw.len(), "", "pe32+", "")
+    let _ = pe_parse_authenticode(raw.view_of(), seed % 64u64, (seed >> 8u64) % 96u64, mut info)
+    assert info.warnings.len() <= 8u64
+}
+
+test "property: wasm custom name and producers parsers survive arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(128u64)
+    let info = empty_binary_info("fuzz.wasm", raw.len(), "", "wasm32", "")
+    parse_wasm_name_section(raw.view_of(), 0u64, raw.len(), mut info)
+    parse_wasm_producers_section(raw.view_of(), 0u64, raw.len(), mut info)
+    assert info.symbols.len() <= MAX_SYMBOLS
+}
