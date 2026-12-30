@@ -372,141 +372,447 @@ priv fn taint_check_sink(
     }
 }
 
+priv const MAX_TAINT_BLOCKS: u64 = 256u64
+
+priv fn taint_rank(st: str) -> u64 {
+    if st.starts_with("taint:") { 4u64 }
+    else if st.starts_with("mem:") { 3u64 }
+    else if st.starts_with("dynamic:") { 2u64 }
+    else if st.starts_with("addr:") { 1u64 }
+    else { 0u64 }
+}
+
+priv fn taint_clone_map(
+    src: std.SecureMap<str, str>,
+    seed_key: std.crypto.SipKey
+) -> std.SecureMap<str, str> {
+    let dst: std.SecureMap<str, str> = std.SecureMap.with_key(seed_key)
+    for k in src.keys() {
+        match src.get_cloned_str(k) {
+            .Some(v) => { dst.insert(k.clone(), v) }
+            .None => {}
+        }
+    }
+    dst
+}
+
+priv fn taint_join_regs(
+    arch: str,
+    mut dst: std.SecureMap<str, str>,
+    src: std.SecureMap<str, str>
+) -> bool {
+    let changed = false
+    let skeys: Vec<str> = []
+    for k in src.keys() { skeys.push(k.clone()) }
+    for k in skeys {
+        match src.get_cloned_str(k) {
+            .Some(sv) => {
+                match dst.get_cloned_str(k) {
+                    .Some(dv) => {
+                        if taint_rank(sv) > taint_rank(dv) {
+                            dst.insert(k.clone(), sv)
+                            changed = true
+                        }
+                    }
+                    .None => {
+                        if taint_is_abi_param(arch, k) && taint_rank(sv) < 4u64 {
+                            dst.insert(k.clone(), "taint:param:$k")
+                        } else {
+                            dst.insert(k.clone(), sv)
+                        }
+                        changed = true
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    let dkeys: Vec<str> = []
+    for k in dst.keys() {
+        if taint_is_abi_param(arch, k) && !src.contains_str(k) {
+            dkeys.push(k.clone())
+        }
+    }
+    for k in dkeys {
+        match dst.get_cloned_str(k) {
+            .Some(dv) if taint_rank(dv) < 4u64 => {
+                dst.insert(k.clone(), "taint:param:$k")
+                changed = true
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+priv fn taint_join_mems(
+    mut dst: std.SecureMap<str, str>,
+    src: std.SecureMap<str, str>
+) -> bool {
+    let changed = false
+    let skeys: Vec<str> = []
+    for k in src.keys() { skeys.push(k.clone()) }
+    for k in skeys {
+        match src.get_cloned_str(k) {
+            .Some(sv) => {
+                match dst.get_cloned_str(k) {
+                    .Some(dv) => {
+                        if taint_rank(sv) > taint_rank(dv) {
+                            dst.insert(k.clone(), sv)
+                            changed = true
+                        }
+                    }
+                    .None => {
+                        dst.insert(k.clone(), sv)
+                        changed = true
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    changed
+}
+
+priv fn taint_transfer_stmt(
+    arch: str,
+    cur_fn: str,
+    ret_r: str,
+    st: IrStmt,
+    mut regs: std.SecureMap<str, str>,
+    mut mems: std.SecureMap<str, str>,
+    emit: bool,
+    mut out: Vec<TaintFinding>
+) {
+    if st.op == "ret" || st.op == "trap" {
+        regs.clear()
+        mems.clear()
+        return
+    }
+    if st.op == "assign" {
+        let d = st.dst.trim()
+        let s = st.src.trim()
+        if taint_is_mem_tok(d) {
+            let nd = taint_norm_mem(d)
+            if st.note.starts_with("\"") {
+                mems.insert(nd, "const:${st.note}")
+            } else if taint_is_reg_tok(s) {
+                let cs = taint_canon_reg(arch, s)
+                match regs.get_cloned_str(cs) {
+                    .Some(sv) => { mems.insert(nd, sv) }
+                    .None => {
+                        if taint_is_abi_param(arch, cs) { mems.insert(nd, "taint:param:$cs") }
+                        else { let _ = mems.remove(nd) }
+                    }
+                }
+            } else if taint_is_imm_tok(s) {
+                mems.insert(nd, "imm:$s")
+            }
+            return
+        }
+        if !taint_is_reg_tok(d) { return }
+        let cd = taint_canon_reg(arch, d)
+        if st.note.starts_with("\"") {
+            regs.insert(cd, "const:${st.note}")
+        } else if taint_is_imm_tok(s) {
+            regs.insert(cd, "imm:$s")
+        } else if taint_is_reg_tok(s) {
+            let cs = taint_canon_reg(arch, s)
+            if (cs == "rsp" || cs == "sp") && cd != "rsp" && cd != "sp" {
+                let slot = "[$cs+0]"
+                match mems.get_cloned_str(slot) {
+                    .Some(mv) if mv.starts_with("taint:") => { regs.insert(cd, mv) }
+                    _ => { regs.insert(cd, "addr:$slot") }
+                }
+            } else {
+                match regs.get_cloned_str(cs) {
+                    .Some(sv) => { regs.insert(cd, sv) }
+                    .None => {
+                        if taint_is_abi_param(arch, cs) { regs.insert(cd, "taint:param:$cs") }
+                        else { regs.insert(cd, "dynamic:$cs") }
+                    }
+                }
+            }
+        } else if taint_is_mem_tok(s) {
+            let ns = taint_norm_mem(s)
+            match mems.get_cloned_str(ns) {
+                .Some(mv) => { regs.insert(cd, mv) }
+                .None => { regs.insert(cd, "mem:$ns") }
+            }
+        } else {
+            regs.insert(cd, "dynamic:$s")
+        }
+        return
+    }
+    if st.op == "addr" {
+        let d = st.dst.trim()
+        if !taint_is_reg_tok(d) { return }
+        let cd = taint_canon_reg(arch, d)
+        if st.note.starts_with("\"") {
+            regs.insert(cd, "const:${st.note}")
+        } else if taint_is_mem_tok(st.src) {
+            let nslot = taint_norm_mem(st.src)
+            match mems.get_cloned_str(nslot) {
+                .Some(mv) if mv.starts_with("taint:") => { regs.insert(cd, mv) }
+                _ => {
+                    let ts = taint_find_reg_source(arch, regs, st.src)
+                    if ts.len() > 0u64 {
+                        regs.insert(cd, ts)
+                    } else {
+                        regs.insert(cd, "addr:$nslot")
+                    }
+                }
+            }
+        } else {
+            let ts = taint_find_reg_source(arch, regs, st.src)
+            if ts.len() > 0u64 {
+                regs.insert(cd, ts)
+            } else {
+                regs.insert(cd, "addr:${st.src}")
+            }
+        }
+        return
+    }
+    if st.op == "alu" {
+        let d = st.dst.trim()
+        if !taint_is_reg_tok(d) { return }
+        let cd = taint_canon_reg(arch, d)
+        let src_t = taint_find_reg_source(arch, regs, st.src)
+        if src_t.len() > 0u64 {
+            regs.insert(cd, src_t)
+        } else {
+            match regs.get_cloned_str(cd) {
+                .Some(cur_v) if cur_v.starts_with("taint:") => {}
+                _ => { regs.insert(cd, "dynamic:alu") }
+            }
+        }
+        return
+    }
+    if st.op == "call" || st.op == "icall" {
+        let sym = taint_norm_sym(st.dst)
+        if emit {
+            let call_args = taint_split_call_args(st.src)
+            taint_check_sink(arch, cur_fn, st.addr, sym, regs, call_args.view_of(), mut out)
+        }
+        match taint_out_param_index(sym) {
+            .Some(oidx) => taint_propagate_out_param(arch, sym, oidx, mut regs, mut mems),
+            .None => {}
+        }
+        if taint_is_ret_source_api(sym) {
+            regs.insert(ret_r.clone(), "taint:ret:$sym")
+        } else {
+            regs.insert(ret_r.clone(), "ret:$sym")
+        }
+        return
+    }
+    if st.op == "select" {
+        let d = st.dst.trim()
+        if !taint_is_reg_tok(d) { return }
+        let cd = taint_canon_reg(arch, d)
+        let parts = taint_split_call_args(st.src)
+        let best = ""
+        let best_rank: u64 = 0u64
+        let first = true
+        for p in parts {
+            let tok = p.trim()
+            let cur = if tok.starts_with("\"") {
+                "const:$tok"
+            } else if taint_is_imm_tok(tok) {
+                "imm:$tok"
+            } else if taint_is_reg_tok(tok) {
+                let cp = taint_canon_reg(arch, tok)
+                match regs.get_cloned_str(cp) {
+                    .Some(sv) => sv,
+                    .None => if taint_is_abi_param(arch, cp) { "taint:param:$cp" } else { "dynamic:$cp" }
+                }
+            } else if taint_is_mem_tok(tok) {
+                let np = taint_norm_mem(tok)
+                match mems.get_cloned_str(np) {
+                    .Some(mv) => mv,
+                    .None => "mem:$np"
+                }
+            } else {
+                "dynamic:$tok"
+            }
+            let r = taint_rank(cur)
+            if first || r > best_rank {
+                best = cur
+                best_rank = r
+                first = false
+            }
+        }
+        if !first { regs.insert(cd, best) }
+        return
+    }
+    if st.op == "pop" {
+        let d = st.dst.trim()
+        if taint_is_reg_tok(d) {
+            let cd = taint_canon_reg(arch, d)
+            let _ = regs.remove(cd)
+        }
+    }
+}
+
 pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: [u8]) -> Vec<TaintFinding> {
     let out: Vec<TaintFinding> = []
+    if stmts.len() == 0u64 { return out }
     let key = derive_sip_key_bytes("bloodray.taint.regs", seed_bytes)
     let mkey = derive_sip_key_bytes("bloodray.taint.mem", seed_bytes)
-    let regs: std.SecureMap<str, str> = std.SecureMap.with_key(key)
-    let mems: std.SecureMap<str, str> = std.SecureMap.with_key(mkey)
+    let akey = derive_sip_key_bytes("bloodray.taint.addrs", seed_bytes)
     let ret_r = taint_ret_reg(arch)
     let cur_fn = func_name.clone()
 
-    for st in stmts {
-        if st.op == "ret" || st.op == "trap" {
-            regs.clear()
-            mems.clear()
-            continue
+    // Build IR basic blocks and successor edges for conservative forward join.
+    let addr_to_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(akey)
+    for i in 0..stmts.len() {
+        let k = hex_u64(stmts[i].addr)
+        if !addr_to_idx.contains_str(k) {
+            addr_to_idx.insert(k, i)
         }
-        if st.op == "assign" {
-            let d = st.dst.trim()
-            let s = st.src.trim()
-            if taint_is_mem_tok(d) {
-                let nd = taint_norm_mem(d)
-                if st.note.starts_with("\"") {
-                    mems.insert(nd, "const:${st.note}")
-                } else if taint_is_reg_tok(s) {
-                    let cs = taint_canon_reg(arch, s)
-                    match regs.get_cloned_str(cs) {
-                        .Some(sv) => { mems.insert(nd, sv) }
-                        .None => {
-                            if taint_is_abi_param(arch, cs) { mems.insert(nd, "taint:param:$cs") }
-                            else { let _ = mems.remove(nd) }
-                        }
-                    }
-                } else if taint_is_imm_tok(s) {
-                    mems.insert(nd, "imm:$s")
-                }
-                continue
-            }
-            if !taint_is_reg_tok(d) { continue }
-            let cd = taint_canon_reg(arch, d)
-            if st.note.starts_with("\"") {
-                regs.insert(cd, "const:${st.note}")
-            } else if taint_is_imm_tok(s) {
-                regs.insert(cd, "imm:$s")
-            } else if taint_is_reg_tok(s) {
-                let cs = taint_canon_reg(arch, s)
-                if (cs == "rsp" || cs == "sp") && cd != "rsp" && cd != "sp" {
-                    let slot = "[$cs+0]"
-                    match mems.get_cloned_str(slot) {
-                        .Some(mv) if mv.starts_with("taint:") => { regs.insert(cd, mv) }
-                        _ => { regs.insert(cd, "addr:$slot") }
-                    }
-                } else {
-                    match regs.get_cloned_str(cs) {
-                        .Some(sv) => { regs.insert(cd, sv) }
-                        .None => {
-                            if taint_is_abi_param(arch, cs) { regs.insert(cd, "taint:param:$cs") }
-                            else { regs.insert(cd, "dynamic:$cs") }
-                        }
-                    }
-                }
-            } else if taint_is_mem_tok(s) {
-                let ns = taint_norm_mem(s)
-                match mems.get_cloned_str(ns) {
-                    .Some(mv) => { regs.insert(cd, mv) }
-                    .None => { regs.insert(cd, "mem:$ns") }
-                }
-            } else {
-                regs.insert(cd, "dynamic:$s")
-            }
-            continue
-        }
-        if st.op == "addr" {
-            let d = st.dst.trim()
-            if !taint_is_reg_tok(d) { continue }
-            let cd = taint_canon_reg(arch, d)
-            if st.note.starts_with("\"") {
-                regs.insert(cd, "const:${st.note}")
-            } else if taint_is_mem_tok(st.src) {
-                let nslot = taint_norm_mem(st.src)
-                match mems.get_cloned_str(nslot) {
-                    .Some(mv) if mv.starts_with("taint:") => { regs.insert(cd, mv) }
-                    _ => {
-                        let ts = taint_find_reg_source(arch, regs, st.src)
-                        if ts.len() > 0u64 {
-                            regs.insert(cd, ts)
-                        } else {
-                            regs.insert(cd, "addr:$nslot")
-                        }
-                    }
-                }
-            } else {
-                let ts = taint_find_reg_source(arch, regs, st.src)
-                if ts.len() > 0u64 {
-                    regs.insert(cd, ts)
-                } else {
-                    regs.insert(cd, "addr:${st.src}")
-                }
-            }
-            continue
-        }
-        if st.op == "alu" {
-            let d = st.dst.trim()
-            if !taint_is_reg_tok(d) { continue }
-            let cd = taint_canon_reg(arch, d)
-            let src_t = taint_find_reg_source(arch, regs, st.src)
-            if src_t.len() > 0u64 {
-                regs.insert(cd, src_t)
-            } else {
-                match regs.get_cloned_str(cd) {
-                    .Some(cur_v) if cur_v.starts_with("taint:") => {}
-                    _ => { regs.insert(cd, "dynamic:alu") }
-                }
-            }
-            continue
-        }
-        if st.op == "call" || st.op == "icall" {
-            let sym = taint_norm_sym(st.dst)
-            let call_args = taint_split_call_args(st.src)
-            taint_check_sink(arch, cur_fn, st.addr, sym, regs, call_args.view_of(), mut out)
-            match taint_out_param_index(sym) {
-                .Some(oidx) => taint_propagate_out_param(arch, sym, oidx, mut regs, mut mems),
+    }
+    let is_leader: Vec<bool> = []
+    for _ in 0..stmts.len() { is_leader.push(false) }
+    is_leader[0] = true
+    for i in 0..stmts.len() {
+        let st = stmts[i]
+        if st.op == "jmp" || st.op == "br" {
+            match addr_to_idx.get_cloned_str(st.dst.trim()) {
+                .Some(ti) => { is_leader[ti] = true }
                 .None => {}
             }
-            if taint_is_ret_source_api(sym) {
-                regs.insert(ret_r.clone(), "taint:ret:$sym")
-            } else {
-                regs.insert(ret_r.clone(), "ret:$sym")
-            }
-            continue
+            if i + 1u64 < stmts.len() { is_leader[i + 1u64] = true }
+        } else if (st.op == "ret" || st.op == "trap") && i + 1u64 < stmts.len() {
+            is_leader[i + 1u64] = true
         }
-        if st.op == "pop" {
-            let d = st.dst.trim()
-            if taint_is_reg_tok(d) {
-                let cd = taint_canon_reg(arch, d)
-                let _ = regs.remove(cd)
+    }
+
+    let b_start: Vec<u64> = []
+    let b_end: Vec<u64> = []
+    let stmt_to_bb: Vec<u64> = []
+    for _ in 0..stmts.len() { stmt_to_bb.push(0u64) }
+    let idx: u64 = 0u64
+    while (idx < stmts.len() && b_start.len() < MAX_TAINT_BLOCKS) {
+        let bid = b_start.len()
+        b_start.push(idx)
+        let j = idx
+        while (j < stmts.len()) {
+            if j > idx && is_leader[j] { break }
+            stmt_to_bb[j] = bid
+            j += 1u64
+        }
+        b_end.push(j)
+        idx = j
+    }
+    let nbb = b_start.len()
+    if nbb == 0u64 { return out }
+    // If truncated at MAX_TAINT_BLOCKS, clamp trailing statements to last block.
+    if idx < stmts.len() {
+        b_end[nbb - 1u64] = stmts.len()
+        for k in idx..stmts.len() { stmt_to_bb[k] = nbb - 1u64 }
+    }
+
+    let succs: Vec<Vec<u64>> = []
+    for bi in 0..nbb {
+        let sv: Vec<u64> = []
+        let last = stmts[b_end[bi] - 1u64]
+        if last.op == "ret" || last.op == "trap" {
+            // exit block
+        } else if last.op == "jmp" {
+            match addr_to_idx.get_cloned_str(last.dst.trim()) {
+                .Some(ti) => {
+                    let tb = stmt_to_bb[ti]
+                    if tb < nbb { sv.push(tb) }
+                }
+                .None => {}
             }
+        } else if last.op == "br" {
+            if bi + 1u64 < nbb { sv.push(bi + 1u64) }
+            match addr_to_idx.get_cloned_str(last.dst.trim()) {
+                .Some(ti) => {
+                    let tb = stmt_to_bb[ti]
+                    if tb < nbb && tb != bi + 1u64 { sv.push(tb) }
+                }
+                .None => {}
+            }
+        } else {
+            if bi + 1u64 < nbb { sv.push(bi + 1u64) }
+        }
+        succs.push(sv)
+    }
+
+    let in_init: Vec<bool> = []
+    let in_regs: Vec<std.SecureMap<str, str>> = []
+    let in_mems: Vec<std.SecureMap<str, str>> = []
+    let in_q: Vec<bool> = []
+    for _ in 0..nbb {
+        in_init.push(false)
+        in_regs.push(std.SecureMap.with_key(key))
+        in_mems.push(std.SecureMap.with_key(mkey))
+        in_q.push(false)
+    }
+    // Process entry block 0 to fixed point, then seed any unreached block
+    // immediately following a `ret`/`trap` as a fresh function entry so
+    // multi-function slices (e.g. `taint --count 512`) are analyzed cleanly
+    // without leaking state across functions.
+    in_init[0] = true
+    let work: Vec<u64> = [0u64]
+    in_q[0] = true
+    let steps: u64 = 0u64
+    let max_steps = nbb * 8u64 + 64u64
+    let qhead: u64 = 0u64
+    let seed_scan: u64 = 1u64
+    while (steps < max_steps) {
+        if qhead >= work.len() {
+            let seeded = false
+            while (seed_scan < nbb) {
+                let cand = seed_scan
+                seed_scan += 1u64
+                if !in_init[cand] {
+                    let prev_op = stmts[b_start[cand] - 1u64].op
+                    if prev_op == "ret" || prev_op == "trap" {
+                        in_init[cand] = true
+                        in_q[cand] = true
+                        work.push(cand)
+                        seeded = true
+                        break
+                    }
+                }
+            }
+            if !seeded { break }
+        }
+        let bi = work[qhead]
+        qhead += 1u64
+        in_q[bi] = false
+        steps += 1u64
+        let regs = taint_clone_map(in_regs[bi], key)
+        let mems = taint_clone_map(in_mems[bi], mkey)
+        for si in b_start[bi]..b_end[bi] {
+            taint_transfer_stmt(arch, cur_fn, ret_r, stmts[si], mut regs, mut mems, false, mut out)
+        }
+        for sbi in succs[bi] {
+            if !in_init[sbi] {
+                in_init[sbi] = true
+                in_regs[sbi] = taint_clone_map(regs, key)
+                in_mems[sbi] = taint_clone_map(mems, mkey)
+                if !in_q[sbi] { in_q[sbi] = true; work.push(sbi) }
+            } else {
+                let cr = taint_join_regs(arch, mut in_regs[sbi], regs)
+                let cm = taint_join_mems(mut in_mems[sbi], mems)
+                if (cr || cm) && !in_q[sbi] {
+                    in_q[sbi] = true
+                    work.push(sbi)
+                }
+            }
+        }
+    }
+
+    // Final emission pass across all reachable blocks with converged lattice states.
+    for bi in 0..nbb {
+        if !in_init[bi] { continue }
+        let regs = taint_clone_map(in_regs[bi], key)
+        let mems = taint_clone_map(in_mems[bi], mkey)
+        for si in b_start[bi]..b_end[bi] {
+            taint_transfer_stmt(arch, cur_fn, ret_r, stmts[si], mut regs, mut mems, true, mut out)
         }
     }
     out

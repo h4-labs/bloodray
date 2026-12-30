@@ -485,6 +485,21 @@ pub fn lift_to_ir(b: [u8], info: BinaryInfo, insns: [Insn]) -> Vec<IrStmt> {
             out.push(IrStmt { addr: ins.addr, op: "alu", dst: d.clone(), src: "1", pseudo: "$d -= 1;", note: "" })
             continue
         }
+        if is_a64 && mn == "csel" && d.len() > 0u64 && s.len() > 0u64 {
+            let p2 = split_two_ops(s)
+            let p3 = split_two_ops(p2.1)
+            if p2.0.len() > 0u64 && p3.0.len() > 0u64 {
+                let cond_s = if p3.1.len() > 0u64 { p3.1.trim() } else { "cond" }
+                ir_set_arg(info.arch, mut arg_hints, d, "")
+                out.push(IrStmt { addr: ins.addr, op: "select", dst: d.clone(), src: "${p2.0}, ${p3.0}", pseudo: "$d = ($cond_s) ? ${p2.0} : ${p3.0};", note: "" })
+                continue
+            }
+        }
+        if !is_a64 && !is_rv64 && mn.starts_with("cmov") && d.len() > 0u64 && s.len() > 0u64 {
+            ir_set_arg(info.arch, mut arg_hints, d, "")
+            out.push(IrStmt { addr: ins.addr, op: "select", dst: d.clone(), src: "$d, $s", pseudo: "$d = ($mn) ? $s : $d;", note: "" })
+            continue
+        }
         if mn == "push" {
             out.push(IrStmt { addr: ins.addr, op: "push", dst: d.clone(), src: "", pseudo: "push($d);", note: "" })
             continue
