@@ -61,17 +61,23 @@ def parse_gnu_objdump(objdump_bin, obj_path):
     )
     insns = {}
     for line in res.stdout.splitlines():
-        m = re.match(r"^\s*([0-9a-f]+):\s+([0-9a-f]+(?:\s+[0-9a-f]+)*)\s+(\S+)(?:\s+(.*))?$", line)
-        if not m:
+        if "\t" not in line:
             continue
-        addr = int(m.group(1), 16)
-        raw_parts = m.group(2).split()
-        # GNU objdump prints AArch64 / RV64 words in instruction order (big-endian hex text).
-        # Compare byte length accurately:
-        raw_hex = "".join(raw_parts)
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        m_addr = re.match(r"^\s*([0-9a-f]+):$", parts[0])
+        if not m_addr:
+            continue
+        addr = int(m_addr.group(1), 16)
+        raw_hex = "".join(parts[1].split())
+        if not re.fullmatch(r"[0-9a-f]+", raw_hex):
+            continue
         byte_len = len(raw_hex) // 2
         if byte_len in (2, 4):
-            insns[addr] = (byte_len, m.group(3), (m.group(4) or "").strip())
+            mnem = parts[2].strip().split()[0] if parts[2].strip() else ""
+            ops = parts[3].strip() if len(parts) > 3 else ""
+            insns[addr] = (byte_len, mnem, ops)
     return insns
 
 
