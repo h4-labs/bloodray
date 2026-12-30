@@ -1,0 +1,10 @@
+Package {
+    name: "bloodray_wasm"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "bloodray_core", source: .Path { path: "../core" }, caps: [] }
+    ]
+    ffi: Ffi { symbols: ["bray_inspect", "bray_disasm", "bray_audit", "bray_diff"] }
+    caps: []
+    test_caps: []
+}

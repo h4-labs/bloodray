@@ -1,0 +1,793 @@
+// Bounds-checked ELF32 and ELF64 (LE/BE) parser (caps: []).
+// Extracts headers, program headers, sections, .gnu.property (CET/ISA/BTI/PAC),
+// .dynamic, .dynsym/.symtab, RELA/REL relocations, GLIBC version floors, and
+// security mitigation posture with deterministic scoring.
+
+fn elf_perm_phdr(flags: u32) -> str {
+    let r = if (flags & 4u32) != 0u32 { "r" } else { "-" }
+    let w = if (flags & 2u32) != 0u32 { "w" } else { "-" }
+    let x = if (flags & 1u32) != 0u32 { "x" } else { "-" }
+    "$r$w$x"
+}
+
+fn elf_perm_shdr(flags: u64) -> str {
+    let r = if (flags & 2u64) != 0u64 { "r" } else { "-" }
+    let w = if (flags & 1u64) != 0u64 { "w" } else { "-" }
+    let x = if (flags & 4u64) != 0u64 { "x" } else { "-" }
+    "$r$w$x"
+}
+
+fn elf_machine_name(m: u16) -> str {
+    match m {
+        3u16 => "x86"
+        8u16 => "mips"
+        20u16 => "powerpc"
+        21u16 => "powerpc64"
+        22u16 => "s390x"
+        40u16 => "arm"
+        62u16 => "x86_64"
+        183u16 => "aarch64"
+        243u16 => "riscv"
+        258u16 => "loongarch"
+        _ => "em($m)"
+    }
+}
+
+fn elf_type_name(t: u16) -> str {
+    match t {
+        0u16 => "ET_NONE"
+        1u16 => "ET_REL"
+        2u16 => "ET_EXEC"
+        3u16 => "ET_DYN"
+        4u16 => "ET_CORE"
+        _ => "ET_($t)"
+    }
+}
+
+fn elf_phdr_type_name(t: u32) -> str {
+    match t {
+        0u32 => "PT_NULL"
+        1u32 => "PT_LOAD"
+        2u32 => "PT_DYNAMIC"
+        3u32 => "PT_INTERP"
+        4u32 => "PT_NOTE"
+        5u32 => "PT_SHLIB"
+        6u32 => "PT_PHDR"
+        7u32 => "PT_TLS"
+        0x6474e550u32 => "PT_GNU_EH_FRAME"
+        0x6474e551u32 => "PT_GNU_STACK"
+        0x6474e552u32 => "PT_GNU_RELRO"
+        0x6474e553u32 => "PT_GNU_PROPERTY"
+        _ => "PT_0x${hex_u64(t.to_u64())}"
+    }
+}
+
+fn elf_shdr_type_name(t: u32) -> str {
+    match t {
+        0u32 => "SHT_NULL"
+        1u32 => "SHT_PROGBITS"
+        2u32 => "SHT_SYMTAB"
+        3u32 => "SHT_STRTAB"
+        4u32 => "SHT_RELA"
+        5u32 => "SHT_HASH"
+        6u32 => "SHT_DYNAMIC"
+        7u32 => "SHT_NOTE"
+        8u32 => "SHT_NOBITS"
+        9u32 => "SHT_REL"
+        11u32 => "SHT_DYNSYM"
+        14u32 => "SHT_INIT_ARRAY"
+        15u32 => "SHT_FINI_ARRAY"
+        16u32 => "SHT_PREINIT_ARRAY"
+        0x6ffffff6u32 => "SHT_GNU_HASH"
+        0x6ffffffdu32 => "SHT_GNU_VERDEF"
+        0x6ffffffeu32 => "SHT_GNU_VERNEED"
+        0x6fffffffu32 => "SHT_GNU_VERSYM"
+        _ => "SHT_$t"
+    }
+}
+
+fn elf_dyn_tag_name(tag: u64) -> str {
+    match tag {
+        0u64 => "DT_NULL"
+        1u64 => "DT_NEEDED"
+        2u64 => "DT_PLTRELSZ"
+        3u64 => "DT_PLTGOT"
+        4u64 => "DT_HASH"
+        5u64 => "DT_STRTAB"
+        6u64 => "DT_SYMTAB"
+        7u64 => "DT_RELA"
+        8u64 => "DT_RELASZ"
+        9u64 => "DT_RELAENT"
+        10u64 => "DT_STRSZ"
+        11u64 => "DT_SYMENT"
+        12u64 => "DT_INIT"
+        13u64 => "DT_FINI"
+        14u64 => "DT_SONAME"
+        15u64 => "DT_RPATH"
+        16u64 => "DT_SYMBOLIC"
+        17u64 => "DT_REL"
+        18u64 => "DT_RELSZ"
+        19u64 => "DT_RELENT"
+        20u64 => "DT_PLTREL"
+        21u64 => "DT_DEBUG"
+        23u64 => "DT_JMPREL"
+        24u64 => "DT_BIND_NOW"
+        25u64 => "DT_INIT_ARRAY"
+        26u64 => "DT_FINI_ARRAY"
+        27u64 => "DT_INIT_ARRAYSZ"
+        28u64 => "DT_FINI_ARRAYSZ"
+        29u64 => "DT_RUNPATH"
+        30u64 => "DT_FLAGS"
+        0x6ffffef5u64 => "DT_GNU_HASH"
+        0x6ffffffbu64 => "DT_FLAGS_1"
+        _ => "DT_$tag"
+    }
+}
+
+fn elf_sym_bind(info: u8) -> str {
+    match (info >> 4u8) {
+        0u8 => "LOCAL"
+        1u8 => "GLOBAL"
+        2u8 => "WEAK"
+        10u8 => "GNU_UNIQUE"
+        _ => "OTHER"
+    }
+}
+
+fn elf_sym_type(info: u8) -> str {
+    match (info & 0x0fu8) {
+        0u8 => "NOTYPE"
+        1u8 => "OBJECT"
+        2u8 => "FUNC"
+        3u8 => "SECTION"
+        4u8 => "FILE"
+        5u8 => "COMMON"
+        6u8 => "TLS"
+        10u8 => "IFUNC"
+        _ => "OTHER"
+    }
+}
+
+fn is_unsafe_rpath(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    let parts = s.split(":")
+    for p in parts {
+        if p.len() == 0u64 || p == "." || p == "./" {
+            return true
+        }
+        if p.starts_with("/tmp") || p.starts_with("/var/tmp") || p.starts_with("/dev/shm") {
+            return true
+        }
+        if p.contains("$$ORIGIN/..") {
+            return true
+        }
+    }
+    false
+}
+
+fn is_fortify_sym(name: str) -> bool {
+    if !name.ends_with("_chk") || !name.starts_with("__") {
+        return false
+    }
+    name.starts_with("__memcpy_chk")
+        || name.starts_with("__memmove_chk")
+        || name.starts_with("__memset_chk")
+        || name.starts_with("__strcpy_chk")
+        || name.starts_with("__strncpy_chk")
+        || name.starts_with("__strcat_chk")
+        || name.starts_with("__strncat_chk")
+        || name.starts_with("__sprintf_chk")
+        || name.starts_with("__snprintf_chk")
+        || name.starts_with("__vsprintf_chk")
+        || name.starts_with("__vsnprintf_chk")
+        || name.starts_with("__printf_chk")
+        || name.starts_with("__fprintf_chk")
+        || name.starts_with("__fgets_chk")
+        || name.starts_with("__read_chk")
+        || name.starts_with("__recv_chk")
+        || name.starts_with("__stack_chk") == false && name.starts_with("__realpath_chk")
+}
+
+struct GnuPropInfo {
+    pub isa_level: str
+    pub cet_ibt: bool
+    pub cet_shstk: bool
+}
+
+priv fn parse_gnu_property_notes(b: [u8], off: u64, sz: u64, le: bool, is64: bool) -> GnuPropInfo {
+    let info = GnuPropInfo { isa_level: "", cet_ibt: false, cet_shstk: false }
+    if sz < 16u64 || sz > 65536u64 || !range_ok(b.len(), off, sz) {
+        return info
+    }
+    let align_mask: u64 = if is64 { 0xfffffffffffffff8u64 } else { 0xfffffffffffffffcu64 }
+    let align_add: u64 = if is64 { 7u64 } else { 3u64 }
+    let end = off + sz
+    let p: u64 = off
+    while (range_ok(end, p, 12u64)) {
+        let namesz = (rd_u32(b, p, le) ?? 0u32).to_u64()
+        let descsz = (rd_u32(b, p + 4u64, le) ?? 0u32).to_u64()
+        let ntype = rd_u32(b, p + 8u64, le) ?? 0u32
+        let name_off = p + 12u64
+        if namesz > 65536u64 || descsz > 65536u64 { break }
+        let name_pad = (namesz + 3u64) & 0xfffffffffffffffcu64
+        let desc_off = name_off + name_pad
+        let desc_pad = (descsz + 3u64) & 0xfffffffffffffffcu64
+        if desc_off > end || !range_ok(end, desc_off, desc_pad) { break }
+        if ntype == 5u32 && namesz >= 3u64 {
+            let nm = rd_cstr(b, name_off, namesz)
+            if nm == "GNU" {
+                let dp: u64 = desc_off
+                let dend = desc_off + descsz
+                while (range_ok(dend, dp, 8u64)) {
+                    let pr_type = rd_u32(b, dp, le) ?? 0u32
+                    let pr_sz = (rd_u32(b, dp + 4u64, le) ?? 0u32).to_u64()
+                    let val_off = dp + 8u64
+                    if pr_sz > 65536u64 { break }
+                    let val_pad = (pr_sz + align_add) & align_mask
+                    if val_off > dend || !range_ok(dend, val_off, val_pad) { break }
+                    if pr_type == 0xc0000002u32 && pr_sz >= 4u64 {
+                        // GNU_PROPERTY_X86_FEATURE_1_AND: bit 0 = IBT, bit 1 = SHSTK
+                        let bits = rd_u32(b, val_off, le) ?? 0u32
+                        if (bits & 1u32) != 0u32 { info.cet_ibt = true }
+                        if (bits & 2u32) != 0u32 { info.cet_shstk = true }
+                    } else if pr_type == 0xc0000000u32 && pr_sz >= 4u64 {
+                        // GNU_PROPERTY_AARCH64_FEATURE_1_AND: bit 0 = BTI, bit 1 = PAC
+                        let bits = rd_u32(b, val_off, le) ?? 0u32
+                        if (bits & 1u32) != 0u32 { info.cet_ibt = true }
+                        if (bits & 2u32) != 0u32 { info.cet_shstk = true }
+                    } else if pr_type == 0xc0008002u32 && pr_sz >= 4u64 && info.isa_level.len() == 0u64 {
+                        let bits = rd_u32(b, val_off, le) ?? 0u32
+                        if (bits & 8u32) != 0u32 { info.isa_level = "x86-64-v4" }
+                        else if (bits & 4u32) != 0u32 { info.isa_level = "x86-64-v3" }
+                        else if (bits & 2u32) != 0u32 { info.isa_level = "x86-64-v2" }
+                        else if (bits & 1u32) != 0u32 { info.isa_level = "x86-64-baseline" }
+                    }
+                    dp = val_off + val_pad
+                }
+            }
+        }
+        p = desc_off + desc_pad
+    }
+    info
+}
+
+fn vaddr_to_offset_segs(segs: [Segment], vaddr: u64) -> Option<u64> {
+    for s in segs {
+        if s.seg_type == "PT_LOAD" && s.filesz > 0u64 {
+            if vaddr >= s.vaddr && (vaddr - s.vaddr) < s.filesz {
+                return .Some(s.offset + (vaddr - s.vaddr))
+            }
+        }
+    }
+    .None
+}
+
+pub fn elf_vaddr_to_offset(info: BinaryInfo, vaddr: u64) -> Option<u64> {
+    match vaddr_to_offset_segs(info.segments.view_of(), vaddr) {
+        .Some(o) => .Some(o)
+        .None => {
+            for sec in info.sections {
+                if sec.size > 0u64 && sec.sec_type != "SHT_NOBITS" && sec.vaddr > 0u64 {
+                    if vaddr >= sec.vaddr && (vaddr - sec.vaddr) < sec.size {
+                        return .Some(sec.offset + (vaddr - sec.vaddr))
+                    }
+                }
+            }
+            .None
+        }
+    }
+}
+
+pub fn find_default_code_range(info: BinaryInfo, buf_len: u64) -> Option<(u64, u64, u64, str)> {
+    // Prefer .text section first.
+    for sec in info.sections {
+        if sec.name == ".text" && sec.size > 0u64 && sec.sec_type != "SHT_NOBITS" {
+            if range_ok(buf_len, sec.offset, sec.size) {
+                return .Some((sec.vaddr, sec.offset, sec.size, ".text"))
+            } else if sec.offset < buf_len {
+                return .Some((sec.vaddr, sec.offset, buf_len - sec.offset, ".text"))
+            }
+        }
+    }
+    // Fallback to any executable PROGBITS section.
+    for sec in info.sections {
+        if (sec.flags & 4u64) != 0u64 && sec.size > 0u64 && sec.sec_type != "SHT_NOBITS" {
+            if sec.offset < buf_len {
+                let avail = buf_len - sec.offset
+                let sz = if sec.size < avail { sec.size } else { avail }
+                return .Some((sec.vaddr, sec.offset, sz, sec.name.clone()))
+            }
+        }
+    }
+    // Fallback to executable PT_LOAD containing entry point.
+    for seg in info.segments {
+        if seg.seg_type == "PT_LOAD" && (seg.flags & 1u32) != 0u32 && seg.filesz > 0u64 {
+            if seg.offset < buf_len {
+                let avail = buf_len - seg.offset
+                let sz = if seg.filesz < avail { seg.filesz } else { avail }
+                return .Some((seg.vaddr, seg.offset, sz, "PT_LOAD"))
+            }
+        }
+    }
+    .None
+}
+
+fn parse_glibc_ver(s: str) -> Option<(u64, u64, u64)> {
+    if !s.starts_with("GLIBC_") || s.len() <= 6u64 { return .None }
+    let tail = s[6..s.len()].clone()
+    let parts = tail.split(".")
+    if parts.len() < 2u64 { return .None }
+    let maj = parse_hex_or_dec(parts[0].clone())?
+    let min = parse_hex_or_dec(parts[1].clone())?
+    let pat = if parts.len() >= 3u64 { parse_hex_or_dec(parts[2].clone()) ?? 0u64 } else { 0u64 }
+    .Some((maj, min, pat))
+}
+
+fn cmp_ver3(a: (u64, u64, u64), b: (u64, u64, u64)) -> i64 {
+    if a.0 != b.0 { return if a.0 > b.0 { 1i64 } else { -1i64 } }
+    if a.1 != b.1 { return if a.1 > b.1 { 1i64 } else { -1i64 } }
+    if a.2 != b.2 { return if a.2 > b.2 { 1i64 } else { -1i64 } }
+    0i64
+}
+
+pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
+    if b.len() < 52u64 {
+        return empty_binary_info(path, b.len(), sha, "elf", "truncated ELF header")
+    }
+    let ei_class = b[4]
+    let ei_data = b[5]
+    if (ei_class != 1u8 && ei_class != 2u8) || (ei_data != 1u8 && ei_data != 2u8) {
+        return empty_binary_info(path, b.len(), sha, "elf", "invalid ELF class/endianness")
+    }
+    let is64 = ei_class == 2u8
+    let le = ei_data == 1u8
+    let min_hdr: u64 = if is64 { 64u64 } else { 52u64 }
+    if b.len() < min_hdr {
+        return empty_binary_info(path, b.len(), sha, if is64 { "elf64" } else { "elf32" }, "truncated ELF header")
+    }
+
+    let e_type = rd_u16(b, 16u64, le) ?? 0u16
+    let e_machine = rd_u16(b, 18u64, le) ?? 0u16
+    let e_entry = if is64 { rd_u64(b, 24u64, le) ?? 0u64 } else { (rd_u32(b, 24u64, le) ?? 0u32).to_u64() }
+    let e_phoff = if is64 { rd_u64(b, 32u64, le) ?? 0u64 } else { (rd_u32(b, 28u64, le) ?? 0u32).to_u64() }
+    let e_shoff = if is64 { rd_u64(b, 40u64, le) ?? 0u64 } else { (rd_u32(b, 32u64, le) ?? 0u32).to_u64() }
+    let e_phentsize = (rd_u16(b, if is64 { 54u64 } else { 42u64 }, le) ?? 0u16).to_u64()
+    let e_phnum_raw = (rd_u16(b, if is64 { 56u64 } else { 44u64 }, le) ?? 0u16).to_u64()
+    let e_shentsize = (rd_u16(b, if is64 { 58u64 } else { 46u64 }, le) ?? 0u16).to_u64()
+    let e_shnum_raw = (rd_u16(b, if is64 { 60u64 } else { 48u64 }, le) ?? 0u16).to_u64()
+    let e_shstrndx_raw = (rd_u16(b, if is64 { 62u64 } else { 50u64 }, le) ?? 0u16).to_u64()
+
+    let shdr_min: u64 = if is64 { 64u64 } else { 40u64 }
+    let e_shnum = e_shnum_raw
+    let e_shstrndx = e_shstrndx_raw
+    if e_shoff > 0u64 && e_shentsize >= shdr_min && range_ok(b.len(), e_shoff, shdr_min) {
+        if e_shnum_raw == 0u64 {
+            let ext_num = if is64 { rd_u64(b, e_shoff + 32u64, le) ?? 0u64 } else { (rd_u32(b, e_shoff + 20u64, le) ?? 0u32).to_u64() }
+            if ext_num > 0u64 { e_shnum = ext_num }
+        }
+        if e_shstrndx_raw == 0xffffu64 {
+            let ext_str = rd_u32(b, e_shoff + (if is64 { 40u64 } else { 24u64 }), le) ?? 0u32
+            e_shstrndx = ext_str.to_u64()
+        }
+    }
+
+    let info = empty_binary_info(path, b.len(), sha, if is64 { "elf64" } else { "elf32" }, "")
+    info.bits = if is64 { 64u64 } else { 32u64 }
+    info.endian = if le { "little" } else { "big" }
+    info.arch = elf_machine_name(e_machine)
+    info.file_type = elf_type_name(e_type)
+    info.entry = e_entry
+    info.entropy_milli = entropy_milli(b, 0u64, b.len())
+    info.entropy_bins = entropy_bins(b, 0u64, b.len(), 64u64)
+
+    let has_relro = false
+    let bind_now = false
+    let has_pie_flag = false
+    let has_gnu_stack = false
+    let has_nx = false
+    let has_rwx = false
+    let dyn_off: u64 = 0u64
+    let dyn_sz: u64 = 0u64
+    let image_base: u64 = 0u64
+    let base_set = false
+
+    let phdr_min: u64 = if is64 { 56u64 } else { 32u64 }
+    let ph_limit = if e_phnum_raw < MAX_SEGMENTS { e_phnum_raw } else { MAX_SEGMENTS }
+    if e_phnum_raw > MAX_SEGMENTS {
+        info.warnings.push("program header count truncated at cap ($MAX_SEGMENTS)")
+    }
+    if e_phoff > 0u64 && e_phentsize >= phdr_min {
+        for i in 0..ph_limit {
+            let off = e_phoff + i * e_phentsize
+            if !range_ok(b.len(), off, phdr_min) { break }
+            let p_type = rd_u32(b, off, le) ?? 0u32
+            let p_flags = if is64 { rd_u32(b, off + 4u64, le) ?? 0u32 } else { rd_u32(b, off + 24u64, le) ?? 0u32 }
+            let p_offset = if is64 { rd_u64(b, off + 8u64, le) ?? 0u64 } else { (rd_u32(b, off + 4u64, le) ?? 0u32).to_u64() }
+            let p_vaddr = if is64 { rd_u64(b, off + 16u64, le) ?? 0u64 } else { (rd_u32(b, off + 8u64, le) ?? 0u32).to_u64() }
+            let p_filesz = if is64 { rd_u64(b, off + 32u64, le) ?? 0u64 } else { (rd_u32(b, off + 16u64, le) ?? 0u32).to_u64() }
+            let p_memsz = if is64 { rd_u64(b, off + 40u64, le) ?? 0u64 } else { (rd_u32(b, off + 20u64, le) ?? 0u32).to_u64() }
+            let p_align = if is64 { rd_u64(b, off + 48u64, le) ?? 0u64 } else { (rd_u32(b, off + 28u64, le) ?? 0u32).to_u64() }
+            info.segments.push(Segment {
+                seg_type: elf_phdr_type_name(p_type)
+                flags: p_flags
+                perms: elf_perm_phdr(p_flags)
+                offset: p_offset
+                vaddr: p_vaddr
+                filesz: p_filesz
+                memsz: p_memsz
+                align: p_align
+            })
+            if p_type == 1u32 {
+                if !base_set || p_vaddr < image_base {
+                    image_base = p_vaddr
+                    base_set = true
+                }
+                if (p_flags & 3u32) == 3u32 {
+                    has_rwx = true
+                    info.warnings.push("RWX PT_LOAD segment at ${hex_u64(p_vaddr)}")
+                }
+            } else if p_type == 2u32 {
+                dyn_off = p_offset
+                dyn_sz = p_filesz
+            } else if p_type == 3u32 && p_offset < b.len() {
+                info.interp = rd_cstr(b, p_offset, 256u64)
+            } else if p_type == 4u32 || p_type == 0x6474e553u32 {
+                let gp = parse_gnu_property_notes(b, p_offset, p_filesz, le, is64)
+                if gp.cet_ibt { info.mitigations.cet_ibt = true }
+                if gp.cet_shstk { info.mitigations.cet_shstk = true }
+                if gp.isa_level.len() > 0u64 && info.mitigations.isa_level.len() == 0u64 {
+                    info.mitigations.isa_level = gp.isa_level
+                }
+            } else if p_type == 0x6474e551u32 {
+                has_gnu_stack = true
+                if (p_flags & 1u32) != 0u32 {
+                    has_rwx = true
+                    has_nx = false
+                    info.warnings.push("PT_GNU_STACK is executable (NX disabled)")
+                } else {
+                    has_nx = true
+                }
+            } else if p_type == 0x6474e552u32 {
+                has_relro = true
+            }
+        }
+    }
+    info.image_base = image_base
+
+    // Parse section headers + shstrtab
+    let shstr_off: u64 = 0u64
+    let shstr_sz: u64 = 0u64
+    if e_shoff > 0u64 && e_shentsize >= shdr_min && e_shstrndx < e_shnum {
+        let s_off = e_shoff + e_shstrndx * e_shentsize
+        if range_ok(b.len(), s_off, shdr_min) {
+            shstr_off = if is64 { rd_u64(b, s_off + 24u64, le) ?? 0u64 } else { (rd_u32(b, s_off + 16u64, le) ?? 0u32).to_u64() }
+            shstr_sz = if is64 { rd_u64(b, s_off + 32u64, le) ?? 0u64 } else { (rd_u32(b, s_off + 20u64, le) ?? 0u32).to_u64() }
+        }
+    }
+
+    let sh_limit = if e_shnum < MAX_SECTIONS { e_shnum } else { MAX_SECTIONS }
+    if e_shnum > MAX_SECTIONS {
+        info.warnings.push("section header count truncated at cap ($MAX_SECTIONS)")
+    }
+    let has_symtab = false
+    let sec_links: Vec<u64> = []
+    let sec_types: Vec<u32> = []
+    let max_glibc: (u64, u64, u64) = (0u64, 0u64, 0u64)
+    let glibc_found = false
+
+    if e_shoff > 0u64 && e_shentsize >= shdr_min {
+        for i in 0..sh_limit {
+            let soff = e_shoff + i * e_shentsize
+            if !range_ok(b.len(), soff, shdr_min) { break }
+            let sh_name = (rd_u32(b, soff, le) ?? 0u32).to_u64()
+            let sh_type = rd_u32(b, soff + 4u64, le) ?? 0u32
+            let sh_flags = if is64 { rd_u64(b, soff + 8u64, le) ?? 0u64 } else { (rd_u32(b, soff + 8u64, le) ?? 0u32).to_u64() }
+            let sh_addr = if is64 { rd_u64(b, soff + 16u64, le) ?? 0u64 } else { (rd_u32(b, soff + 12u64, le) ?? 0u32).to_u64() }
+            let data_off = if is64 { rd_u64(b, soff + 24u64, le) ?? 0u64 } else { (rd_u32(b, soff + 16u64, le) ?? 0u32).to_u64() }
+            let data_sz = if is64 { rd_u64(b, soff + 32u64, le) ?? 0u64 } else { (rd_u32(b, soff + 20u64, le) ?? 0u32).to_u64() }
+            let sh_link = (rd_u32(b, soff + (if is64 { 40u64 } else { 24u64 }), le) ?? 0u32).to_u64()
+            let sh_entsize = if is64 { rd_u64(b, soff + 56u64, le) ?? 0u64 } else { (rd_u32(b, soff + 36u64, le) ?? 0u32).to_u64() }
+            let name = if shstr_sz > 0u64 && sh_name < shstr_sz && range_ok(b.len(), shstr_off, shstr_sz) {
+                rd_cstr(b, shstr_off + sh_name, shstr_sz - sh_name)
+            } else {
+                ""
+            }
+            let ent = if sh_type != 8u32 && data_sz > 0u64 && range_ok(b.len(), data_off, data_sz) {
+                let capped = if data_sz > 2097152u64 { 2097152u64 } else { data_sz }
+                entropy_milli(b, data_off, capped)
+            } else {
+                0u64
+            }
+            info.sections.push(Section {
+                name: name.clone()
+                sec_type: elf_shdr_type_name(sh_type)
+                flags: sh_flags
+                perms: elf_perm_shdr(sh_flags)
+                vaddr: sh_addr
+                offset: data_off
+                size: data_sz
+                entsize: sh_entsize
+                entropy_milli: ent
+            })
+            sec_links.push(sh_link)
+            sec_types.push(sh_type)
+            if sh_type == 2u32 { has_symtab = true }
+            if sh_type == 7u32 {
+                let gp = parse_gnu_property_notes(b, data_off, data_sz, le, is64)
+                if gp.cet_ibt { info.mitigations.cet_ibt = true }
+                if gp.cet_shstk { info.mitigations.cet_shstk = true }
+                if gp.isa_level.len() > 0u64 && info.mitigations.isa_level.len() == 0u64 {
+                    info.mitigations.isa_level = gp.isa_level
+                }
+            }
+            if sh_type == 6u32 && dyn_sz == 0u64 {
+                dyn_off = data_off
+                dyn_sz = data_sz
+            }
+            if sh_type == 3u32 && data_sz > 6u64 && data_sz <= 1048576u64 && range_ok(b.len(), data_off, data_sz) {
+                let end = data_off + data_sz
+                let p: u64 = data_off
+                while (p < end) {
+                    let s = rd_cstr(b, p, 128u64)
+                    match parse_glibc_ver(s) {
+                        .Some(v) => {
+                            if !glibc_found || cmp_ver3(v, max_glibc) > 0i64 {
+                                max_glibc = v
+                                glibc_found = true
+                                info.min_glibc = s[6..s.len()].clone()
+                            }
+                        }
+                        .None => {}
+                    }
+                    p += s.len() + 1u64
+                }
+            }
+        }
+    }
+
+    // Parse .dynamic
+    let dyn_ent_sz: u64 = if is64 { 16u64 } else { 8u64 }
+    if dyn_off > 0u64 && dyn_sz >= dyn_ent_sz && dyn_off < b.len() {
+        let strtab_va: u64 = 0u64
+        let needed_offs: Vec<u64> = []
+        let rpath_offs: Vec<u64> = []
+        let soname_off: Option<u64> = .None
+        let raw_tags: Vec<(u64, u64)> = []
+        let max_d = dyn_sz / dyn_ent_sz
+        let dlim = if max_d < MAX_DYNAMIC { max_d } else { MAX_DYNAMIC }
+        for i in 0..dlim {
+            let eoff = dyn_off + i * dyn_ent_sz
+            if !range_ok(b.len(), eoff, dyn_ent_sz) { break }
+            let tag = if is64 { rd_u64(b, eoff, le) ?? 0u64 } else { (rd_u32(b, eoff, le) ?? 0u32).to_u64() }
+            let val = if is64 { rd_u64(b, eoff + 8u64, le) ?? 0u64 } else { (rd_u32(b, eoff + 4u64, le) ?? 0u32).to_u64() }
+            raw_tags.push((tag, val))
+            if tag == 0u64 { break }
+            if tag == 1u64 { needed_offs.push(val) }
+            else if tag == 5u64 { strtab_va = val }
+            else if tag == 14u64 { soname_off = .Some(val) }
+            else if tag == 15u64 || tag == 29u64 { rpath_offs.push(val) }
+            else if tag == 24u64 { bind_now = true }
+            else if tag == 30u64 {
+                if (val & 0x8u64) != 0u64 { bind_now = true } // DF_BIND_NOW
+            } else if tag == 0x6ffffffbu64 {
+                if (val & 0x1u64) != 0u64 { bind_now = true } // DF_1_NOW
+                if (val & 0x08000000u64) != 0u64 { has_pie_flag = true } // DF_1_PIE
+            }
+        }
+        let strtab_off_opt = vaddr_to_offset_segs(info.segments.view_of(), strtab_va)
+        for pair in raw_tags {
+            let sv = if pair.0 == 1u64 || pair.0 == 14u64 || pair.0 == 15u64 || pair.0 == 29u64 {
+                match strtab_off_opt {
+                    .Some(sto) => if sto + pair.1 < b.len() { rd_cstr(b, sto + pair.1, 256u64) } else { "" }
+                    .None => ""
+                }
+            } else {
+                ""
+            }
+            info.dynamic_tags.push(DynamicTag {
+                tag: pair.0
+                tag_name: elf_dyn_tag_name(pair.0)
+                val: pair.1
+                str_val: sv
+            })
+        }
+        match strtab_off_opt {
+            .Some(sto) => {
+                match soname_off {
+                    .Some(so) => {
+                        if sto + so < b.len() { info.soname = rd_cstr(b, sto + so, 256u64) }
+                    }
+                    .None => {}
+                }
+                for noff in needed_offs {
+                    if sto + noff < b.len() {
+                        push_unique_capped(mut info.needed, rd_cstr(b, sto + noff, 256u64), MAX_ENTRIES)
+                    }
+                }
+                for roff in rpath_offs {
+                    if sto + roff < b.len() {
+                        let rs = rd_cstr(b, sto + roff, 512u64)
+                        push_unique_capped(mut info.rpaths, rs, MAX_ENTRIES)
+                        if is_unsafe_rpath(rs) {
+                            info.mitigations.unsafe_rpath = true
+                            info.warnings.push("unsafe RPATH/RUNPATH: $rs")
+                        }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+
+    // Parse .dynsym and .symtab with HashDoS-safe SecureMap deduplication
+    let has_canary = false
+    let has_fortify = false
+    let sip_key = derive_sip_key_bytes("bloodray.elf.syms", b)
+    let seen_imports: std.SecureMap<str, bool> = std.SecureMap.with_key(sip_key)
+    let seen_exports: std.SecureMap<str, bool> = std.SecureMap.with_key(sip_key)
+    let sym_ent_min: u64 = if is64 { 24u64 } else { 16u64 }
+
+    for si in 0..info.sections.len() {
+        let st = sec_types[si]
+        if st != 2u32 && st != 11u32 { continue }
+        let sec = info.sections[si]
+        let is_dyn = st == 11u32
+        if sec.entsize < sym_ent_min { continue }
+        let link = sec_links[si]
+        if link >= info.sections.len() { continue }
+        let str_sec = info.sections[link]
+        let nsyms = sec.size / sec.entsize
+        let slim = if nsyms < MAX_SYMBOLS { nsyms } else { MAX_SYMBOLS }
+        for idx in 0..slim {
+            let eo = sec.offset + idx * sec.entsize
+            if !range_ok(b.len(), eo, sym_ent_min) { break }
+            let st_name = (rd_u32(b, eo, le) ?? 0u32).to_u64()
+            let st_value: u64 = 0u64
+            let st_size: u64 = 0u64
+            let st_info: u8 = 0u8
+            let st_shndx: u16 = 0u16
+            if is64 {
+                st_info = b[eo + 4u64]
+                st_shndx = rd_u16(b, eo + 6u64, le) ?? 0u16
+                st_value = rd_u64(b, eo + 8u64, le) ?? 0u64
+                st_size = rd_u64(b, eo + 16u64, le) ?? 0u64
+            } else {
+                st_value = (rd_u32(b, eo + 4u64, le) ?? 0u32).to_u64()
+                st_size = (rd_u32(b, eo + 8u64, le) ?? 0u32).to_u64()
+                st_info = b[eo + 12u64]
+                st_shndx = rd_u16(b, eo + 14u64, le) ?? 0u16
+            }
+            if st_name == 0u64 || st_name >= str_sec.size || str_sec.offset >= b.len() { continue }
+            if st_name >= b.len() - str_sec.offset { continue }
+            let nm = rd_cstr(b, str_sec.offset + st_name, 256u64)
+            if nm.len() == 0u64 { continue }
+            let bind_s = elf_sym_bind(st_info)
+            let type_s = elf_sym_type(st_info)
+            let is_imp = st_shndx == 0u16
+            let is_exp = is_dyn && !is_imp && (st_info >> 4u8) >= 1u8
+            if nm == "__stack_chk_fail" || nm == "__stack_chk_guard" || nm == "__stack_chk_fail_local" {
+                has_canary = true
+            }
+            if is_fortify_sym(nm) {
+                has_fortify = true
+            }
+            if is_imp {
+                if !seen_imports.contains_str(nm) {
+                    seen_imports.insert(nm.clone(), true)
+                    if info.imports.len() < MAX_ENTRIES {
+                        info.imports.push(nm.clone())
+                    }
+                }
+            } else if is_exp {
+                if !seen_exports.contains_str(nm) {
+                    seen_exports.insert(nm.clone(), true)
+                    if info.exports.len() < MAX_ENTRIES {
+                        info.exports.push(nm.clone())
+                    }
+                }
+            }
+            let sec_name = if st_shndx == 0u16 {
+                "UND"
+            } else if st_shndx == 0xfff1u16 {
+                "ABS"
+            } else if st_shndx == 0xfff2u16 {
+                "COMMON"
+            } else if st_shndx.to_u64() < info.sections.len() {
+                info.sections[st_shndx.to_u64()].name.clone()
+            } else {
+                "SEC($st_shndx)"
+            }
+            if info.symbols.len() < MAX_SYMBOLS {
+                info.symbols.push(Symbol {
+                    name: nm
+                    vaddr: st_value
+                    size: st_size
+                    bind: bind_s
+                    sym_type: type_s
+                    section: sec_name
+                    is_import: is_imp
+                    is_export: is_exp
+                    is_dynamic: is_dyn
+                })
+            }
+        }
+    }
+
+    // Parse SHT_RELA (4) and SHT_REL (9)
+    for ri in 0..info.sections.len() {
+        let rt = sec_types[ri]
+        if rt != 4u32 && rt != 9u32 { continue }
+        let sec = info.sections[ri]
+        let is_rela = rt == 4u32
+        let ent_min: u64 = if is64 {
+            if is_rela { 24u64 } else { 16u64 }
+        } else {
+            if is_rela { 12u64 } else { 8u64 }
+        }
+        if sec.entsize < ent_min { continue }
+        let sym_sec_idx = sec_links[ri]
+        let nrel = sec.size / sec.entsize
+        let rlim = if nrel < MAX_RELOCS { nrel } else { MAX_RELOCS }
+        for k in 0..rlim {
+            if info.relocs.len() >= MAX_RELOCS { break }
+            let eo = sec.offset + k * sec.entsize
+            if !range_ok(b.len(), eo, ent_min) { break }
+            let r_off = if is64 { rd_u64(b, eo, le) ?? 0u64 } else { (rd_u32(b, eo, le) ?? 0u32).to_u64() }
+            let r_sym_idx: u64 = 0u64
+            let r_type: u32 = 0u32
+            let r_addend: i64 = 0i64
+            if is64 {
+                let r_info = rd_u64(b, eo + 8u64, le) ?? 0u64
+                r_sym_idx = r_info >> 32u64
+                r_type = (r_info & 0xffffffffu64).to_u32()
+                if is_rela { r_addend = (rd_u64(b, eo + 16u64, le) ?? 0u64).to_i64() }
+            } else {
+                let r_info = rd_u32(b, eo + 4u64, le) ?? 0u32
+                r_sym_idx = (r_info >> 8u32).to_u64()
+                r_type = r_info & 0xffu32
+                if is_rela { r_addend = (rd_u32(b, eo + 8u64, le) ?? 0u32).to_i64() }
+            }
+            let sym_name = ""
+            if r_sym_idx > 0u64 && sym_sec_idx < info.sections.len() {
+                let ss = info.sections[sym_sec_idx]
+                let sl = sec_links[sym_sec_idx]
+                if sl < info.sections.len() && ss.entsize >= sym_ent_min {
+                    let st_sec = info.sections[sl]
+                    let sym_eo = ss.offset + r_sym_idx * ss.entsize
+                    if range_ok(b.len(), sym_eo, 4u64) {
+                        let name_off = (rd_u32(b, sym_eo, le) ?? 0u32).to_u64()
+                        if name_off > 0u64 && name_off < st_sec.size && range_ok(b.len(), st_sec.offset, st_sec.size) {
+                            sym_name = rd_cstr(b, st_sec.offset + name_off, st_sec.size - name_off)
+                        }
+                    }
+                }
+            }
+            info.relocs.push(Reloc {
+                offset: r_off
+                r_type: r_type
+                sym_name: sym_name
+                addend: r_addend
+                section: sec.name.clone()
+            })
+        }
+    }
+
+    let is_exec_or_dyn = e_type == 2u16 || e_type == 3u16
+    info.mitigations.pie = e_type == 3u16 || has_pie_flag
+    info.mitigations.nx = has_nx
+    info.mitigations.gnu_stack_present = has_gnu_stack
+    info.mitigations.bind_now = bind_now
+    info.mitigations.relro = if has_relro && bind_now {
+        "full"
+    } else if has_relro {
+        "partial"
+    } else {
+        "none"
+    }
+    info.mitigations.canary = has_canary
+    info.mitigations.fortify = has_fortify
+    info.mitigations.rwx_segments = has_rwx
+    info.mitigations.stripped = !has_symtab
+    compute_mitigation_score(mut info.mitigations, is_exec_or_dyn)
+    info
+}

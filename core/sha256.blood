@@ -1,0 +1,25 @@
+// Integrity digest helper over std.crypto.sha256 (caps: []).
+// NOTE: Blood 0.0.28 std.crypto is pre-alpha and unaudited; digests are used
+// strictly for integrity and change-detection provenance, not FIPS compliance.
+
+pub fn sha256_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    std.enc.hex_32(digest)
+}
+
+/// Derives a deterministic SipKey from input bytes (pure, zero .Random cap)
+/// for HashDoS-hardened SecureMap construction in caps: [] contexts.
+pub fn derive_sip_key_bytes(domain: str, seed: [u8]) -> std.crypto.SipKey {
+    let h = std.crypto.Sha256.new()
+    let dom_bs = std.bytes.of_str(domain)
+    h.update(dom_bs.view_of())
+    h.update(seed)
+    let digest = h.finish()
+    let key16: [u8; 16] = [
+        digest[0], digest[1], digest[2], digest[3],
+        digest[4], digest[5], digest[6], digest[7],
+        digest[8], digest[9], digest[10], digest[11],
+        digest[12], digest[13], digest[14], digest[15],
+    ]
+    std.crypto.SipKey.from_bytes(key16)
+}

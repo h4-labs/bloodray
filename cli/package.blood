@@ -1,0 +1,10 @@
+Package {
+    name: "bloodray"
+    version: "0.1.0"
+    entry: "main"
+    deps: [
+        Dep { name: "bloodray_core", source: .Path { path: "../core" }, caps: [] }
+    ]
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: [.Fs, .Stdio, .Env]
+}

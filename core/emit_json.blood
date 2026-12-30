@@ -1,0 +1,287 @@
+// Canonical deterministic JSON and human-readable text formatters (caps: []).
+
+pub fn emit_mitigations_json_obj(mut out: std.bytes.Bytes, m: Mitigations) {
+    out.push_byte(123u8)
+    push_kv_bool_first(mut out, "pie", m.pie)
+    push_kv_bool(mut out, "nx", m.nx)
+    push_kv_str(mut out, "relro", m.relro, true)
+    push_kv_bool(mut out, "bind_now", m.bind_now)
+    push_kv_bool(mut out, "canary", m.canary)
+    push_kv_bool(mut out, "fortify", m.fortify)
+    push_kv_bool(mut out, "cet_ibt", m.cet_ibt)
+    push_kv_bool(mut out, "cet_shstk", m.cet_shstk)
+    push_kv_bool(mut out, "rwx_segments", m.rwx_segments)
+    push_kv_bool(mut out, "unsafe_rpath", m.unsafe_rpath)
+    push_kv_bool(mut out, "stripped", m.stripped)
+    push_kv_bool(mut out, "gnu_stack_present", m.gnu_stack_present)
+    push_kv_str(mut out, "isa_level", m.isa_level, true)
+    push_kv_u64(mut out, "score", m.score, true)
+    push_kv_str(mut out, "grade", m.grade, true)
+    push_kv_key(mut out, "notes", true)
+    push_str_array(mut out, m.notes.view_of())
+    out.push_byte(125u8)
+}
+
+pub fn emit_inspect_json(info: BinaryInfo) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-inspect/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", info.path, true)
+    push_kv_str(mut out, "format", info.format, true)
+    push_kv_u64(mut out, "bits", info.bits, true)
+    push_kv_str(mut out, "endian", info.endian, true)
+    push_kv_str(mut out, "arch", info.arch, true)
+    push_kv_str(mut out, "file_type", info.file_type, true)
+    push_kv_str(mut out, "entry", hex_u64(info.entry), true)
+    push_kv_str(mut out, "image_base", hex_u64(info.image_base), true)
+    push_kv_u64(mut out, "size_bytes", info.size_bytes, true)
+    push_kv_str(mut out, "sha256", info.sha256, true)
+    push_kv_str(mut out, "entropy", format_entropy_milli(info.entropy_milli), true)
+    push_kv_u64(mut out, "entropy_milli", info.entropy_milli, true)
+    push_kv_str(mut out, "interp", info.interp, true)
+    push_kv_str(mut out, "soname", info.soname, true)
+    push_kv_str(mut out, "min_glibc", info.min_glibc, true)
+    push_kv_str(mut out, "parse_error", info.parse_error, true)
+
+    push_kv_key(mut out, "needed", true)
+    push_str_array(mut out, info.needed.view_of())
+    push_kv_key(mut out, "rpaths", true)
+    push_str_array(mut out, info.rpaths.view_of())
+
+    push_kv_key(mut out, "mitigations", true)
+    emit_mitigations_json_obj(mut out, info.mitigations)
+
+    push_kv_key(mut out, "entropy_bins", true)
+    push_u64_array(mut out, info.entropy_bins.view_of())
+
+    push_kv_key(mut out, "segments", true)
+    out.push_byte(91u8)
+    for i in 0..info.segments.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let s = info.segments[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "type", s.seg_type, false)
+        push_kv_str(mut out, "perms", s.perms, true)
+        push_kv_str(mut out, "offset", hex_u64(s.offset), true)
+        push_kv_str(mut out, "vaddr", hex_u64(s.vaddr), true)
+        push_kv_u64(mut out, "filesz", s.filesz, true)
+        push_kv_u64(mut out, "memsz", s.memsz, true)
+        push_kv_u64(mut out, "align", s.align, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "sections", true)
+    out.push_byte(91u8)
+    for i in 0..info.sections.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let sec = info.sections[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", sec.name, false)
+        push_kv_str(mut out, "type", sec.sec_type, true)
+        push_kv_str(mut out, "perms", sec.perms, true)
+        push_kv_str(mut out, "vaddr", hex_u64(sec.vaddr), true)
+        push_kv_str(mut out, "offset", hex_u64(sec.offset), true)
+        push_kv_u64(mut out, "size", sec.size, true)
+        push_kv_str(mut out, "entropy", format_entropy_milli(sec.entropy_milli), true)
+        push_kv_u64(mut out, "entropy_milli", sec.entropy_milli, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "dynamic_tags", true)
+    out.push_byte(91u8)
+    for i in 0..info.dynamic_tags.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let dt = info.dynamic_tags[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", dt.tag_name, false)
+        push_kv_u64(mut out, "tag", dt.tag, true)
+        push_kv_str(mut out, "val", hex_u64(dt.val), true)
+        push_kv_str(mut out, "str_val", dt.str_val, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "imports", true)
+    push_str_array(mut out, info.imports.view_of())
+    push_kv_key(mut out, "exports", true)
+    push_str_array(mut out, info.exports.view_of())
+
+    push_kv_key(mut out, "symbols", true)
+    out.push_byte(91u8)
+    for i in 0..info.symbols.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let sym = info.symbols[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", sym.name, false)
+        push_kv_str(mut out, "vaddr", hex_u64(sym.vaddr), true)
+        push_kv_u64(mut out, "size", sym.size, true)
+        push_kv_str(mut out, "bind", sym.bind, true)
+        push_kv_str(mut out, "type", sym.sym_type, true)
+        push_kv_str(mut out, "section", sym.section, true)
+        push_kv_bool(mut out, "is_import", sym.is_import)
+        push_kv_bool(mut out, "is_export", sym.is_export)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "relocs", true)
+    out.push_byte(91u8)
+    for i in 0..info.relocs.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let r = info.relocs[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "offset", hex_u64(r.offset), false)
+        push_kv_u64(mut out, "type", r.r_type.to_u64(), true)
+        push_kv_str(mut out, "sym", r.sym_name, true)
+        push_kv_i64(mut out, "addend", r.addend, true)
+        push_kv_str(mut out, "section", r.section, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+
+    push_kv_key(mut out, "warnings", true)
+    push_str_array(mut out, info.warnings.view_of())
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_inspect_text(info: BinaryInfo) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodray $VERSION — ${info.path}\n")
+    if info.parse_error.len() > 0u64 {
+        out.push_str("error: ${info.parse_error}\n")
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    out.push_str("format: ${info.format} (${info.bits}-bit, ${info.endian}-endian)\n")
+    out.push_str("arch: ${info.arch}  type: ${info.file_type}  entry: ${hex_u64(info.entry)}\n")
+    out.push_str("size: ${info.size_bytes} bytes  entropy: ${format_entropy_milli(info.entropy_milli)} bits/byte\n")
+    out.push_str("sha256: ${info.sha256} (integrity hash)\n")
+    if info.interp.len() > 0u64 { out.push_str("interp: ${info.interp}\n") }
+    if info.soname.len() > 0u64 { out.push_str("soname: ${info.soname}\n") }
+    if info.min_glibc.len() > 0u64 { out.push_str("min_glibc: ${info.min_glibc}\n") }
+    if info.needed.len() > 0u64 {
+        out.push_str("needed (${info.needed.len()}):")
+        for n in info.needed { out.push_str(" $n") }
+        out.push_str("\n")
+    }
+    let m = info.mitigations
+    out.push_str("mitigations: grade=${m.grade} (${m.score}/100) pie=${m.pie} nx=${m.nx} relro=${m.relro} canary=${m.canary} fortify=${m.fortify} ibt=${m.cet_ibt} shstk=${m.cet_shstk} stripped=${m.stripped}\n")
+    out.push_str("sections (${info.sections.len()}), segments (${info.segments.len()}), symbols (${info.symbols.len()}), imports (${info.imports.len()}), exports (${info.exports.len()}), relocs (${info.relocs.len()})\n")
+    for sec in info.sections {
+        if sec.name.len() == 0u64 && sec.size == 0u64 { continue }
+        out.push_str("  ${sec.name}  ${sec.perms}  va=${hex_u64(sec.vaddr)}  off=${hex_u64(sec.offset)}  sz=${sec.size}  ent=${format_entropy_milli(sec.entropy_milli)}\n")
+    }
+    for w in info.warnings {
+        out.push_str("warning: $w\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_mitigations_json(info: BinaryInfo) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-mitigations/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", info.path, true)
+    push_kv_str(mut out, "format", info.format, true)
+    push_kv_str(mut out, "arch", info.arch, true)
+    push_kv_str(mut out, "sha256", info.sha256, true)
+    push_kv_str(mut out, "parse_error", info.parse_error, true)
+    push_kv_key(mut out, "mitigations", true)
+    emit_mitigations_json_obj(mut out, info.mitigations)
+    push_kv_key(mut out, "warnings", true)
+    push_str_array(mut out, info.warnings.view_of())
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_disasm_json(
+    path: str,
+    arch: str,
+    section_name: str,
+    base_vaddr: u64,
+    insns: [Insn],
+    err: str
+) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-disasm/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", path, true)
+    push_kv_str(mut out, "arch", arch, true)
+    push_kv_str(mut out, "section", section_name, true)
+    push_kv_str(mut out, "base_vaddr", hex_u64(base_vaddr), true)
+    push_kv_u64(mut out, "count", insns.len(), true)
+    push_kv_str(mut out, "error", err, true)
+    push_kv_key(mut out, "instructions", true)
+    out.push_byte(91u8)
+    for i in 0..insns.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let ins = insns[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "addr", hex_u64(ins.addr), false)
+        push_kv_u64(mut out, "len", ins.bytes_len, true)
+        push_kv_str(mut out, "bytes", ins.raw_hex, true)
+        push_kv_str(mut out, "mnemonic", ins.mnemonic, true)
+        push_kv_str(mut out, "operands", ins.operands, true)
+        push_kv_str(mut out, "kind", insn_kind_str(ins.kind), true)
+        match ins.target {
+            .Some(t) => push_kv_str(mut out, "target", hex_u64(t), true)
+            .None => push_kv_null(mut out, "target", true)
+        }
+        match ins.rip_target {
+            .Some(rt) => push_kv_str(mut out, "rip_target", hex_u64(rt), true)
+            .None => push_kv_null(mut out, "rip_target", true)
+        }
+        push_kv_str(mut out, "comment", ins.comment, true)
+        push_kv_bool(mut out, "valid", ins.valid)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_disasm_text(
+    path: str,
+    arch: str,
+    section_name: str,
+    insns: [Insn],
+    err: str
+) -> str {
+    let out = std.bytes.Bytes.new()
+    if err.len() > 0u64 {
+        out.push_str("bloodray disasm error: $err\n")
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    out.push_str("; bloodray $VERSION — $path ($arch, $section_name, ${insns.len()} insns)\n")
+    for ins in insns {
+        out.push_str("${hex_u64_w(ins.addr, 8u64)}:  ${ins.raw_hex}  ${ins.mnemonic}")
+        if ins.operands.len() > 0u64 {
+            out.push_str(" ${ins.operands}")
+        }
+        if ins.comment.len() > 0u64 {
+            out.push_str("  ; ${ins.comment}")
+        }
+        out.push_str("\n")
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_hash_json(path: str, size_bytes: u64, sha: str, ent_m: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-hash/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", path, true)
+    push_kv_u64(mut out, "size_bytes", size_bytes, true)
+    push_kv_str(mut out, "sha256", sha, true)
+    push_kv_str(mut out, "note", "integrity hash (std.crypto is pre-alpha, non-FIPS)", true)
+    push_kv_str(mut out, "entropy", format_entropy_milli(ent_m), true)
+    push_kv_u64(mut out, "entropy_milli", ent_m, true)
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}

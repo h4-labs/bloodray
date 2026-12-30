@@ -1,0 +1,41 @@
+// Freestanding zero-import WebAssembly entrypoint for bloodray (caps: []).
+// Return value:
+//   >= 0 : bytes written into `out_buf`
+//   <  0 : -(required byte length) when `out_buf` is too small
+
+fn write_result(result: str, mut out_buf: [u8]) -> i32 {
+    let rbytes = std.bytes.of_str(result)
+    let n = rbytes.len()
+    if n > out_buf.len() {
+        return -(n.to_i32())
+    }
+    for i in 0..n {
+        out_buf[i] = rbytes[i]
+    }
+    n.to_i32()
+}
+
+@export("bray_inspect")
+pub fn bray_inspect(input: [u8], filename: [u8], mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    write_result(bray_inspect_json(input, fname), mut out_buf)
+}
+
+@export("bray_disasm")
+pub fn bray_disasm(input: [u8], filename: [u8], section: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let sec = std.text.from_utf8_lossy(section)
+    let lim = if max_insns == 0u32 { 256u64 } else { max_insns.to_u64() }
+    write_result(bray_disasm_section(input, fname, sec, .None, lim, true), mut out_buf)
+}
+
+@export("bray_audit")
+pub fn bray_audit(input: [u8], filename: [u8], mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    write_result(bray_audit_placeholder(input, fname), mut out_buf)
+}
+
+@export("bray_diff")
+pub fn bray_diff(a: [u8], b: [u8], mut out_buf: [u8]) -> i32 {
+    write_result(bray_diff_placeholder(a, b), mut out_buf)
+}

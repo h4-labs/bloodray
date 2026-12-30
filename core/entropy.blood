@@ -1,0 +1,60 @@
+// Deterministic Shannon entropy computation and heatmap binning (caps: []).
+// Represented as milli-bits per byte (0..8000) to avoid locale/float formatting drift.
+
+pub fn entropy_milli(b: [u8], off: u64, len: u64) -> u64 {
+    if len == 0u64 || !range_ok(b.len(), off, len) { return 0u64 }
+    let counts: Vec<u64> = []
+    for _ in 0..256 {
+        counts.push(0u64)
+    }
+    for i in 0..len {
+        let idx = b[off + i].to_u64()
+        counts[idx] = counts[idx] + 1u64
+    }
+    let total_f = len.to_f64()
+    let acc: f64 = 0.0
+    for c in counts {
+        if c > 0u64 {
+            let p = c.to_f64() / total_f
+            acc = acc - p * std.f64.log2(p)
+        }
+    }
+    if acc <= 0.0 { return 0u64 }
+    let scaled = std.f64.round(acc * 1000.0)
+    if scaled >= 8000.0 { return 8000u64 }
+    scaled.to_u64()
+}
+
+pub fn format_entropy_milli(m: u64) -> str {
+    let clamped = if m > 8000u64 { 8000u64 } else { m }
+    let whole = clamped / 1000u64
+    let frac = clamped % 1000u64
+    let out = std.bytes.Bytes.new()
+    out.push_u64(whole)
+    out.push_byte(46u8)
+    if frac < 100u64 { out.push_byte(48u8) }
+    if frac < 10u64 { out.push_byte(48u8) }
+    out.push_u64(frac)
+    std.text.from_utf8_slice(out.view_of()) ?? "0.000"
+}
+
+pub fn entropy_bins(b: [u8], off: u64, len: u64, num_bins: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if len == 0u64 || num_bins == 0u64 || !range_ok(b.len(), off, len) {
+        return out
+    }
+    let actual_bins = if num_bins > 256u64 {
+        256u64
+    } else if len < num_bins {
+        len
+    } else {
+        num_bins
+    }
+    for bi in 0..actual_bins {
+        let s = (bi * len) / actual_bins
+        let e = ((bi + 1u64) * len) / actual_bins
+        let blen = if e > s { e - s } else { 0u64 }
+        out.push(entropy_milli(b, off + s, blen))
+    }
+    out
+}
