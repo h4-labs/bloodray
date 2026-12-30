@@ -1353,3 +1353,38 @@ test "capa detects CAPA015 input capture and CAPA016 screen capture" {
     }
     assert saw_key && saw_scr
 }
+
+test "sandbox emulator recovers stack strings and XOR-decrypted payloads" {
+    // Stack string "cmd.exe\0": mov dword ptr [rsp], 0x2e646d63; mov dword ptr [rsp+4], 0x00657865; ret
+    let stack_code: Vec<u8> = [
+        0xc7u8, 0x04u8, 0x24u8, 0x63u8, 0x6du8, 0x64u8, 0x2eu8,
+        0xc7u8, 0x44u8, 0x24u8, 0x04u8, 0x65u8, 0x78u8, 0x65u8, 0x00u8,
+        0xc3u8,
+    ]
+    let r1 = bray_emulate_sec(stack_code.view_of(), "stack.bin", "raw", 64u64, true)
+    assert r1.contains("\"source\":\"stack\"") && r1.contains("\"value\":\"cmd.exe\"")
+
+    // In-place XOR 0x5a loop decoding "https://bloodray.local/" (23 bytes)
+    let plain = "https://bloodray.local/"
+    let sc: Vec<u8> = [
+        0x48u8, 0x8du8, 0x35u8, 0x10u8, 0x00u8, 0x00u8, 0x00u8, // lea rsi, [rip+0x10] -> 0x17
+        0xb9u8, 0x17u8, 0x00u8, 0x00u8, 0x00u8,                 // mov ecx, 23
+        0x80u8, 0x36u8, 0x5au8,                                 // xor byte ptr [rsi], 0x5a
+        0x48u8, 0xffu8, 0xc6u8,                                 // inc rsi
+        0xffu8, 0xc9u8,                                         // dec ecx
+        0x75u8, 0xf6u8,                                         // jne 0x0c
+        0xc3u8,                                                 // ret
+    ]
+    for i in 0..plain.len() {
+        sc.push(plain.byte(i) ^ 0x5au8)
+    }
+    let r2 = bray_emulate_sec(sc.view_of(), "xor.bin", "raw", 512u64, true)
+    assert r2.contains("\"source\":\"decoded\"") && r2.contains("https://bloodray.local/")
+}
+
+test "property: x86_64 sandbox emulator survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(96u64)
+    let insns = disasm_x86_64(raw.view_of(), 0u64, 0u64, raw.len(), 64u64)
+    let rep = emulate_x86_64(EmuConfig { path: "fuzz.bin", arch: "x86_64", name: "raw", rw_base: 0u64, max_steps: 64u64 }, raw.view_of(), insns.view_of(), raw.view_of())
+    assert rep.steps <= 64u64
+}

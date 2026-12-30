@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0
+- Added **`core/emulate.blood` (`caps: []`, `deps: []`)**: zero-authority **sandboxed x86-64 micro-emulator & stack/XOR string deobfuscator** with 16 GPRs (exact architectural 32-bit zero-extension and sub-register writes), flags (`zf`/`sf`/`cf`/`of`), 64 KB virtual stack, and 16 KB writable code/data mirror with dirty-byte tracking (zero syscalls, zero FFI, zero host memory access).
+- Recovers both **stack-constructed strings** (`mov [rsp+...], imm`) and **in-place decrypted payloads** (`xor`/`add`/`sub`/`rol`/`ror` loops) across CLI (`bloodray emulate`), **14th MCP `2026-07-28` tool** (`bray_emulate`), **17th zero-import WASM32 export** (`bray_emulate`), and Browser Studio **`Deobf` tab (`e`)** with a 1-click **`XOR Shellcode` demo**.
+- Expanded unit and seeded property tests (`61/61` tests, `20/20 × 200` seeds = `4,000` adversarial cases).
+
 ## 2.6.0
 - Fixed stale WASM caching in Browser Studio (`web/index.html`): `fetch("bloodray.wasm", { cache: "no-cache" })` ensures Pages always revalidates the WASM binary against the loaded HTML version.
 - Expanded MITRE ATT&CK capability inference (`core/capa.blood`) with `CAPA015` (`T1056.001` Input Capture / Keylogging) and `CAPA016` (`T1113` Screen Capture).

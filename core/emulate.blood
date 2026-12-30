@@ -1,0 +1,671 @@
+// Pure-Blood sandboxed x86-64 micro-emulator & stack/XOR string deobfuscator (caps: []).
+// Executes up to `max_steps` instructions inside an isolated 64 KB virtual stack and
+// up to 16 KB writable code/data mirror with zero host syscalls, zero FFI, and zero panics.
+
+pub const EMU_STACK_BASE: u64 = 0x70000000u64
+pub const EMU_STACK_SIZE: u64 = 65536u64
+pub const EMU_RW_CAP: u64 = 16384u64
+pub const EMU_MAX_STEPS: u64 = 8192u64
+pub const EMU_RET_SENTINEL: u64 = 0xdeadbeef00000000u64
+
+pub struct RecoveredStr {
+    pub source: str
+    pub addr: u64
+    pub value: str
+}
+
+pub struct EmuReport {
+    pub path: str
+    pub arch: str
+    pub name: str
+    pub steps: u64
+    pub stop_reason: str
+    pub regs: Vec<u64>
+    pub recovered: Vec<RecoveredStr>
+    pub trace: Vec<str>
+}
+
+priv struct EmuState {
+    pub regs: Vec<u64>
+    pub zf: bool
+    pub sf: bool
+    pub cf: bool
+    pub of: bool
+    pub stack: Vec<u8>
+    pub stack_dirty: Vec<bool>
+    pub rw_base: u64
+    pub rw: Vec<u8>
+    pub rw_dirty: Vec<bool>
+    pub call_stack: Vec<u64>
+}
+
+@derive(Copy)
+priv struct MemRef {
+    pub ok: bool
+    pub addr: u64
+    pub width: u64
+}
+
+priv fn emu_reg_spec(raw: str) -> (bool, u64, u64, bool) {
+    let s = raw.trim()
+    match s {
+        "rax" => (true, 0u64, 8u64, false), "eax" => (true, 0u64, 4u64, false), "ax" => (true, 0u64, 2u64, false), "al" => (true, 0u64, 1u64, false), "ah" => (true, 0u64, 1u64, true),
+        "rcx" => (true, 1u64, 8u64, false), "ecx" => (true, 1u64, 4u64, false), "cx" => (true, 1u64, 2u64, false), "cl" => (true, 1u64, 1u64, false), "ch" => (true, 1u64, 1u64, true),
+        "rdx" => (true, 2u64, 8u64, false), "edx" => (true, 2u64, 4u64, false), "dx" => (true, 2u64, 2u64, false), "dl" => (true, 2u64, 1u64, false), "dh" => (true, 2u64, 1u64, true),
+        "rbx" => (true, 3u64, 8u64, false), "ebx" => (true, 3u64, 4u64, false), "bx" => (true, 3u64, 2u64, false), "bl" => (true, 3u64, 1u64, false), "bh" => (true, 3u64, 1u64, true),
+        "rsp" => (true, 4u64, 8u64, false), "esp" => (true, 4u64, 4u64, false), "sp" => (true, 4u64, 2u64, false), "spl" => (true, 4u64, 1u64, false),
+        "rbp" => (true, 5u64, 8u64, false), "ebp" => (true, 5u64, 4u64, false), "bp" => (true, 5u64, 2u64, false), "bpl" => (true, 5u64, 1u64, false),
+        "rsi" => (true, 6u64, 8u64, false), "esi" => (true, 6u64, 4u64, false), "si" => (true, 6u64, 2u64, false), "sil" => (true, 6u64, 1u64, false),
+        "rdi" => (true, 7u64, 8u64, false), "edi" => (true, 7u64, 4u64, false), "di" => (true, 7u64, 2u64, false), "dil" => (true, 7u64, 1u64, false),
+        "r8" => (true, 8u64, 8u64, false), "r8d" => (true, 8u64, 4u64, false), "r8w" => (true, 8u64, 2u64, false), "r8b" => (true, 8u64, 1u64, false),
+        "r9" => (true, 9u64, 8u64, false), "r9d" => (true, 9u64, 4u64, false), "r9w" => (true, 9u64, 2u64, false), "r9b" => (true, 9u64, 1u64, false),
+        "r10" => (true, 10u64, 8u64, false), "r10d" => (true, 10u64, 4u64, false), "r10w" => (true, 10u64, 2u64, false), "r10b" => (true, 10u64, 1u64, false),
+        "r11" => (true, 11u64, 8u64, false), "r11d" => (true, 11u64, 4u64, false), "r11w" => (true, 11u64, 2u64, false), "r11b" => (true, 11u64, 1u64, false),
+        "r12" => (true, 12u64, 8u64, false), "r12d" => (true, 12u64, 4u64, false), "r12w" => (true, 12u64, 2u64, false), "r12b" => (true, 12u64, 1u64, false),
+        "r13" => (true, 13u64, 8u64, false), "r13d" => (true, 13u64, 4u64, false), "r13w" => (true, 13u64, 2u64, false), "r13b" => (true, 13u64, 1u64, false),
+        "r14" => (true, 14u64, 8u64, false), "r14d" => (true, 14u64, 4u64, false), "r14w" => (true, 14u64, 2u64, false), "r14b" => (true, 14u64, 1u64, false),
+        "r15" => (true, 15u64, 8u64, false), "r15d" => (true, 15u64, 4u64, false), "r15w" => (true, 15u64, 2u64, false), "r15b" => (true, 15u64, 1u64, false),
+        _ => (false, 0u64, 0u64, false)
+    }
+}
+
+priv fn emu_mask(width: u64) -> u64 {
+    match width {
+        1u64 => 0xffu64
+        2u64 => 0xffffu64
+        4u64 => 0xffffffffu64
+        _ => 0xffffffffffffffffu64
+    }
+}
+
+priv fn emu_sign_bit(width: u64) -> u64 {
+    match width {
+        1u64 => 0x80u64
+        2u64 => 0x8000u64
+        4u64 => 0x80000000u64
+        _ => 0x8000000000000000u64
+    }
+}
+
+priv fn emu_sign_extend(val: u64, width: u64) -> u64 {
+    let m = emu_mask(width)
+    let v = val & m
+    let sb = emu_sign_bit(width)
+    if (v & sb) != 0u64 { v | (m ^ 0xffffffffffffffffu64) } else { v }
+}
+
+priv fn emu_read_reg(st: EmuState, idx: u64, width: u64, is_high: bool) -> u64 {
+    if idx >= 16u64 { return 0u64 }
+    let full = st.regs[idx]
+    if is_high { (full >> 8u64) & 0xffu64 } else { full & emu_mask(width) }
+}
+
+priv fn emu_write_reg(mut st: EmuState, idx: u64, width: u64, is_high: bool, val: u64) {
+    if idx >= 16u64 { return }
+    if is_high {
+        let cur = st.regs[idx]
+        st.regs[idx] = (cur & 0xffffffffffff00ffu64) | ((val & 0xffu64) << 8u64)
+    } else if width == 4u64 {
+        // x86-64 architectural rule: 32-bit GPR writes zero-extend to 64 bits.
+        st.regs[idx] = val & 0xffffffffu64
+    } else if width == 2u64 {
+        st.regs[idx] = (st.regs[idx] & 0xffffffffffff0000u64) | (val & 0xffffu64)
+    } else if width == 1u64 {
+        st.regs[idx] = (st.regs[idx] & 0xffffffffffffff00u64) | (val & 0xffu64)
+    } else {
+        st.regs[idx] = val
+    }
+}
+
+priv fn emu_read_byte(st: EmuState, addr: u64) -> Option<u8> {
+    if addr >= EMU_STACK_BASE && (addr - EMU_STACK_BASE) < st.stack.len() {
+        return .Some(st.stack[addr - EMU_STACK_BASE])
+    }
+    if addr >= st.rw_base && (addr - st.rw_base) < st.rw.len() {
+        return .Some(st.rw[addr - st.rw_base])
+    }
+    .None
+}
+
+priv fn emu_write_byte(mut st: EmuState, addr: u64, v: u8) {
+    if addr >= EMU_STACK_BASE && (addr - EMU_STACK_BASE) < st.stack.len() {
+        let off = addr - EMU_STACK_BASE
+        st.stack[off] = v
+        st.stack_dirty[off] = true
+        return
+    }
+    if addr >= st.rw_base && (addr - st.rw_base) < st.rw.len() {
+        let off = addr - st.rw_base
+        st.rw[off] = v
+        st.rw_dirty[off] = true
+    }
+}
+
+priv fn emu_read_mem(st: EmuState, addr: u64, width: u64) -> u64 {
+    let acc: u64 = 0u64
+    let w = if width == 0u64 { 8u64 } else if width > 8u64 { 8u64 } else { width }
+    for i in 0..w {
+        let bv = emu_read_byte(st, std.u64.wrapping_add(addr, i)) ?? 0u8
+        acc = acc | (bv.to_u64() << (i * 8u64))
+    }
+    acc
+}
+
+priv fn emu_write_mem(mut st: EmuState, addr: u64, width: u64, val: u64) {
+    let w = if width == 0u64 { 8u64 } else if width > 8u64 { 8u64 } else { width }
+    for i in 0..w {
+        let b = ((val >> (i * 8u64)) & 0xffu64).to_u8()
+        emu_write_byte(mut st, std.u64.wrapping_add(addr, i), b)
+    }
+}
+
+priv fn emu_parse_signed_num(raw: str) -> Option<u64> {
+    let s = raw.trim()
+    if s.len() == 0u64 { return .None }
+    if s.starts_with("-") {
+        let rest = s[1..s.len()].clone()
+        match parse_hex_or_dec(rest) {
+            .Some(v) => .Some(std.u64.wrapping_sub(0u64, v))
+            .None => .None
+        }
+    } else if s.starts_with("+") {
+        parse_hex_or_dec(s[1..s.len()].clone())
+    } else {
+        parse_hex_or_dec(s)
+    }
+}
+
+priv fn emu_parse_mem(op: str, st: EmuState, rip_next: u64) -> MemRef {
+    let s = op.trim()
+    let width: u64 = 8u64
+    if s.starts_with("byte ptr ") { width = 1u64 }
+    else if s.starts_with("word ptr ") { width = 2u64 }
+    else if s.starts_with("dword ptr ") { width = 4u64 }
+    else if s.starts_with("qword ptr ") { width = 8u64 }
+    else if s.starts_with("xmmword ptr ") { width = 8u64 }
+
+    let lb = try { s.find("[")? } catch { std.NotFound { .. } => return MemRef { ok: false, addr: 0u64, width: 0u64 } }
+    let rb = try { s.find("]")? } catch { std.NotFound { .. } => return MemRef { ok: false, addr: 0u64, width: 0u64 } }
+    if rb <= lb + 1u64 { return MemRef { ok: false, addr: 0u64, width: 0u64 } }
+    let expr = s[lb + 1u64..rb].clone()
+    let addr: u64 = 0u64
+    let sign: u64 = 1u64 // 1 = +, 0 = -
+    let i: u64 = 0u64
+    let n = expr.len()
+    while (i < n) {
+        let c = expr.byte(i)
+        if c == 32u8 || c == 9u8 { i += 1u64; continue }
+        if c == 43u8 { sign = 1u64; i += 1u64; continue }
+        if c == 45u8 { sign = 0u64; i += 1u64; continue }
+        let start = i
+        while (i < n && expr.byte(i) != 43u8 && expr.byte(i) != 45u8) { i += 1u64 }
+        let term = expr[start..i].trim().clone()
+        if term.len() == 0u64 { continue }
+        let term_val: u64 = 0u64
+        if term == "rip" {
+            term_val = rip_next
+        } else {
+            let star_opt: Option<u64> = try { .Some(term.find("*")?) } catch { std.NotFound { .. } => .None }
+            match star_opt {
+                .Some(si) => {
+                    let rn = term[0..si].trim().clone()
+                    let sc_s = term[si + 1u64..term.len()].trim().clone()
+                    let rs = emu_reg_spec(rn)
+                    let sc = parse_hex_or_dec(sc_s) ?? 1u64
+                    if !rs.0 { return MemRef { ok: false, addr: 0u64, width: 0u64 } }
+                    term_val = std.u64.wrapping_mul(emu_read_reg(st, rs.1, rs.2, rs.3), sc)
+                }
+                .None => {
+                    let rs = emu_reg_spec(term)
+                    if rs.0 {
+                        term_val = emu_read_reg(st, rs.1, rs.2, rs.3)
+                    } else {
+                        match parse_hex_or_dec(term) {
+                            .Some(v) => term_val = v
+                            .None => return MemRef { ok: false, addr: 0u64, width: 0u64 }
+                        }
+                    }
+                }
+            }
+        }
+        addr = if sign == 1u64 { std.u64.wrapping_add(addr, term_val) } else { std.u64.wrapping_sub(addr, term_val) }
+        sign = 1u64
+    }
+    MemRef { ok: true, addr: addr, width: width }
+}
+
+priv fn emu_split_ops(ops: str) -> (str, str) {
+    try {
+        let idx = ops.find(",")?
+        (ops[0..idx].trim().clone(), ops[idx + 1u64..ops.len()].trim().clone())
+    } catch {
+        std.NotFound { .. } => (ops.trim().clone(), "")
+    }
+}
+
+priv fn emu_eval_src(op: str, st: EmuState, rip_next: u64) -> (bool, u64, u64) {
+    let rs = emu_reg_spec(op)
+    if rs.0 { return (true, emu_read_reg(st, rs.1, rs.2, rs.3), rs.2) }
+    let mr = emu_parse_mem(op, st, rip_next)
+    if mr.ok { return (true, emu_read_mem(st, mr.addr, mr.width), mr.width) }
+    match emu_parse_signed_num(op) {
+        .Some(v) => (true, v, 8u64)
+        .None => (false, 0u64, 0u64)
+    }
+}
+
+priv fn emu_set_flags_logic(mut st: EmuState, res: u64, width: u64) {
+    let m = emu_mask(width)
+    let r = res & m
+    st.zf = r == 0u64
+    st.sf = (r & emu_sign_bit(width)) != 0u64
+    st.cf = false
+    st.of = false
+}
+
+priv fn emu_set_flags_sub(mut st: EmuState, a: u64, b: u64, width: u64) -> u64 {
+    let m = emu_mask(width)
+    let sb = emu_sign_bit(width)
+    let av = a & m
+    let bv = b & m
+    let rv = std.u64.wrapping_sub(av, bv) & m
+    st.zf = rv == 0u64
+    st.sf = (rv & sb) != 0u64
+    st.cf = av < bv
+    st.of = (((av ^ bv) & (av ^ rv)) & sb) != 0u64
+    rv
+}
+
+priv fn emu_set_flags_add(mut st: EmuState, a: u64, b: u64, width: u64) -> u64 {
+    let m = emu_mask(width)
+    let sb = emu_sign_bit(width)
+    let av = a & m
+    let bv = b & m
+    let rv = std.u64.wrapping_add(av, bv) & m
+    st.zf = rv == 0u64
+    st.sf = (rv & sb) != 0u64
+    st.cf = rv < av
+    st.of = ((((av ^ bv) ^ m) & (av ^ rv)) & sb) != 0u64
+    rv
+}
+
+priv fn emu_cond_taken(mn: str, st: EmuState) -> bool {
+    match mn {
+        "je" => st.zf, "jz" => st.zf,
+        "jne" => !st.zf, "jnz" => !st.zf,
+        "jb" => st.cf, "jc" => st.cf, "jnae" => st.cf,
+        "jae" => !st.cf, "jnc" => !st.cf, "jnb" => !st.cf,
+        "jbe" => st.cf || st.zf, "jna" => st.cf || st.zf,
+        "ja" => !st.cf && !st.zf, "jnbe" => !st.cf && !st.zf,
+        "js" => st.sf, "jns" => !st.sf,
+        "jl" => st.sf != st.of, "jnge" => st.sf != st.of,
+        "jge" => st.sf == st.of, "jnl" => st.sf == st.of,
+        "jle" => st.zf || (st.sf != st.of), "jng" => st.zf || (st.sf != st.of),
+        "jg" => !st.zf && (st.sf == st.of), "jnle" => !st.zf && (st.sf == st.of),
+        _ => false
+    }
+}
+
+priv fn emu_read_dst(dst: str, st: EmuState, rip_next: u64) -> (bool, u64, u64, MemRef) {
+    let rs = emu_reg_spec(dst)
+    if rs.0 {
+        return (true, emu_read_reg(st, rs.1, rs.2, rs.3), rs.2, MemRef { ok: false, addr: 0u64, width: 0u64 })
+    }
+    let mr = emu_parse_mem(dst, st, rip_next)
+    if mr.ok {
+        return (true, emu_read_mem(st, mr.addr, mr.width), mr.width, mr)
+    }
+    (false, 0u64, 0u64, mr)
+}
+
+priv fn emu_write_dst(mut st: EmuState, dst: str, mr: MemRef, val: u64) {
+    if mr.ok {
+        emu_write_mem(mut st, mr.addr, mr.width, val)
+    } else {
+        let rs = emu_reg_spec(dst)
+        if rs.0 { emu_write_reg(mut st, rs.1, rs.2, rs.3, val) }
+    }
+}
+
+priv fn emu_alu_op(mut st: EmuState, mn: str, a: u64, b: u64, width: u64) -> (bool, u64) {
+    let m = emu_mask(width)
+    let sh_mask: u64 = if width == 8u64 { 63u64 } else { 31u64 }
+    match mn {
+        "xor" => { let r = (a ^ b) & m; emu_set_flags_logic(mut st, r, width); (true, r) }
+        "and" => { let r = (a & b) & m; emu_set_flags_logic(mut st, r, width); (true, r) }
+        "or"  => { let r = (a | b) & m; emu_set_flags_logic(mut st, r, width); (true, r) }
+        "add" => (true, emu_set_flags_add(mut st, a, b, width))
+        "sub" => (true, emu_set_flags_sub(mut st, a, b, width))
+        "shl" => { let r = ((a & m) << (b & sh_mask)) & m; emu_set_flags_logic(mut st, r, width); (true, r) }
+        "shr" => { let r = (a & m) >> (b & sh_mask); emu_set_flags_logic(mut st, r, width); (true, r) }
+        "sar" => {
+            let cnt = b & sh_mask
+            let sx = emu_sign_extend(a, width).to_i64()
+            let r = (sx >> cnt.to_i64()).to_u64() & m
+            emu_set_flags_logic(mut st, r, width)
+            (true, r)
+        }
+        "rol" => {
+            let wbits = width * 8u64
+            let cnt = (b & sh_mask) % wbits
+            let av = a & m
+            let r = if cnt == 0u64 { av } else { ((av << cnt) | (av >> (wbits - cnt))) & m }
+            (true, r)
+        }
+        "ror" => {
+            let wbits = width * 8u64
+            let cnt = (b & sh_mask) % wbits
+            let av = a & m
+            let r = if cnt == 0u64 { av } else { ((av >> cnt) | (av << (wbits - cnt))) & m }
+            (true, r)
+        }
+        _ => (false, 0u64)
+    }
+}
+
+priv fn emu_harvest_region(buf: [u8], dirty: [bool], base: u64, source: str, mut out: Vec<RecoveredStr>) {
+    let i: u64 = 0u64
+    let n = buf.len()
+    while (i < n && out.len() < 64u64) {
+        if !dirty[i] || buf[i] < 0x20u8 || buf[i] > 0x7eu8 {
+            i += 1u64
+            continue
+        }
+        let start = i
+        let sb = std.bytes.Bytes.new()
+        while (i < n && dirty[i] && buf[i] >= 0x20u8 && buf[i] <= 0x7eu8 && sb.len() < 128u64) {
+            sb.push_byte(buf[i])
+            i += 1u64
+        }
+        if sb.len() >= 4u64 {
+            out.push(RecoveredStr {
+                source: source.clone()
+                addr: std.u64.wrapping_add(base, start)
+                value: std.text.from_utf8_lossy(sb.view_of())
+            })
+        }
+    }
+}
+
+pub struct EmuConfig {
+    pub path: str
+    pub arch: str
+    pub name: str
+    pub rw_base: u64
+    pub max_steps: u64
+}
+
+pub fn emulate_x86_64(config: EmuConfig, rw_init: [u8], insns: [Insn], seed_bytes: [u8]) -> EmuReport {
+    let regs: Vec<u64> = []
+    for _ in 0..16 { regs.push(0u64) }
+    regs[4] = EMU_STACK_BASE + 0xf000u64 // rsp
+    regs[5] = EMU_STACK_BASE + 0xf000u64 // rbp
+    let stack: Vec<u8> = []
+    let stack_dirty: Vec<bool> = []
+    for _ in 0..EMU_STACK_SIZE { stack.push(0u8); stack_dirty.push(false) }
+
+    let rw_len = if rw_init.len() < EMU_RW_CAP { rw_init.len() } else { EMU_RW_CAP }
+    let rw: Vec<u8> = []
+    let rw_dirty: Vec<bool> = []
+    for i in 0..rw_len { rw.push(rw_init[i]); rw_dirty.push(false) }
+
+    let st = EmuState {
+        regs: regs, zf: false, sf: false, cf: false, of: false,
+        stack: stack, stack_dirty: stack_dirty,
+        rw_base: config.rw_base, rw: rw, rw_dirty: rw_dirty,
+        call_stack: []
+    }
+    let key = derive_sip_key_bytes("bloodray.emu", seed_bytes)
+    let addr_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    for i in 0..insns.len() {
+        let k = hex_u64(insns[i].addr)
+        if !addr_idx.contains_str(k) { addr_idx.insert(k, i) }
+    }
+
+    let step_cap = if config.max_steps == 0u64 { 2048u64 } else if config.max_steps > EMU_MAX_STEPS { EMU_MAX_STEPS } else { config.max_steps }
+    let pc: u64 = 0u64
+    let steps: u64 = 0u64
+    let stop_reason = "end_of_code"
+    let trace: Vec<str> = []
+
+    while (pc < insns.len() && steps < step_cap) {
+        let ins = insns[pc]
+        let rip_next = std.u64.wrapping_add(ins.addr, ins.bytes_len)
+        let mn = ins.mnemonic
+        steps += 1u64
+        if trace.len() < 32u64 {
+            trace.push("${hex_u64(ins.addr)}: $mn ${ins.operands}")
+        }
+        if ins.kind == .Nop || mn == "endbr64" || mn == "nop" {
+            pc += 1u64
+            continue
+        }
+        if ins.kind == .Syscall { stop_reason = "syscall"; break }
+        if ins.kind == .Trap { stop_reason = "trap"; break }
+        if ins.kind == .Ret {
+            if st.call_stack.len() == 0u64 {
+                stop_reason = "ret"
+                break
+            }
+            pc = try { st.call_stack.pop()? } catch { std.NotFound { .. } => { stop_reason = "ret"; break } }
+            continue
+        }
+        if mn == "jmp" {
+            match ins.target {
+                .Some(t) => match addr_idx.get_cloned_str(hex_u64(t)) {
+                    .Some(np) => { pc = np; continue }
+                    .None => { stop_reason = "branch_outside_slice"; break }
+                }
+                .None => { stop_reason = "indirect_jump"; break }
+            }
+        }
+        if mn == "call" {
+            match ins.target {
+                .Some(t) => match addr_idx.get_cloned_str(hex_u64(t)) {
+                    .Some(np) => {
+                        if st.call_stack.len() < 32u64 {
+                            st.call_stack.push(pc + 1u64)
+                            pc = np
+                            continue
+                        }
+                        stop_reason = "call_depth_limit"
+                        break
+                    }
+                    .None => { pc += 1u64; continue }
+                }
+                .None => { pc += 1u64; continue }
+            }
+        }
+        if mn == "loop" {
+            let nv = std.u64.wrapping_sub(st.regs[1], 1u64)
+            st.regs[1] = nv
+            if nv != 0u64 {
+                match ins.target {
+                    .Some(t) => match addr_idx.get_cloned_str(hex_u64(t)) {
+                        .Some(np) => { pc = np; continue }
+                        .None => { stop_reason = "branch_outside_slice"; break }
+                    }
+                    .None => {}
+                }
+            }
+            pc += 1u64
+            continue
+        }
+        if ins.kind == .CondJump {
+            if emu_cond_taken(mn, st) {
+                match ins.target {
+                    .Some(t) => match addr_idx.get_cloned_str(hex_u64(t)) {
+                        .Some(np) => { pc = np; continue }
+                        .None => { stop_reason = "branch_outside_slice"; break }
+                    }
+                    .None => { pc += 1u64; continue }
+                }
+            }
+            pc += 1u64
+            continue
+        }
+
+        let pair = emu_split_ops(ins.operands)
+        let d_op = pair.0
+        let s_op = pair.1
+
+        if mn == "push" {
+            let sv = emu_eval_src(d_op, st, rip_next)
+            if sv.0 {
+                st.regs[4] = std.u64.wrapping_sub(st.regs[4], 8u64)
+                emu_write_mem(mut st, st.regs[4], 8u64, sv.1)
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "pop" {
+            let dr = emu_read_dst(d_op, st, rip_next)
+            if dr.0 {
+                let pv = emu_read_mem(st, st.regs[4], 8u64)
+                st.regs[4] = std.u64.wrapping_add(st.regs[4], 8u64)
+                emu_write_dst(mut st, d_op, dr.3, pv)
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "lea" {
+            let dr = emu_reg_spec(d_op)
+            let mr = emu_parse_mem(s_op, st, rip_next)
+            if dr.0 && mr.ok {
+                emu_write_reg(mut st, dr.1, dr.2, dr.3, mr.addr)
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "mov" || mn == "movabs" || mn == "movzx" || mn == "movsx" || mn == "movsxd" {
+            let dr = emu_read_dst(d_op, st, rip_next)
+            let sv = emu_eval_src(s_op, st, rip_next)
+            if dr.0 && sv.0 {
+                let val = if mn == "movzx" {
+                    sv.1 & emu_mask(sv.2)
+                } else if mn == "movsx" || mn == "movsxd" {
+                    emu_sign_extend(sv.1, sv.2)
+                } else {
+                    sv.1
+                }
+                emu_write_dst(mut st, d_op, dr.3, val)
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "cmp" {
+            let dr = emu_read_dst(d_op, st, rip_next)
+            let sv = emu_eval_src(s_op, st, rip_next)
+            if dr.0 && sv.0 {
+                let _ = emu_set_flags_sub(mut st, dr.1, sv.1, dr.2)
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "test" {
+            let dr = emu_read_dst(d_op, st, rip_next)
+            let sv = emu_eval_src(s_op, st, rip_next)
+            if dr.0 && sv.0 {
+                emu_set_flags_logic(mut st, dr.1 & sv.1, dr.2)
+            }
+            pc += 1u64
+            continue
+        }
+        if mn == "inc" || mn == "dec" || mn == "neg" || mn == "not" {
+            let dr = emu_read_dst(d_op, st, rip_next)
+            if dr.0 {
+                let nv = if mn == "inc" { emu_set_flags_add(mut st, dr.1, 1u64, dr.2) }
+                    else if mn == "dec" { emu_set_flags_sub(mut st, dr.1, 1u64, dr.2) }
+                    else if mn == "neg" { emu_set_flags_sub(mut st, 0u64, dr.1, dr.2) }
+                    else { (dr.1 ^ 0xffffffffffffffffu64) & emu_mask(dr.2) }
+                emu_write_dst(mut st, d_op, dr.3, nv)
+            }
+            pc += 1u64
+            continue
+        }
+        let dr = emu_read_dst(d_op, st, rip_next)
+        let sv = emu_eval_src(s_op, st, rip_next)
+        if dr.0 && sv.0 {
+            let alu = emu_alu_op(mut st, mn, dr.1, sv.1, dr.2)
+            if alu.0 {
+                emu_write_dst(mut st, d_op, dr.3, alu.1)
+            }
+        }
+        pc += 1u64
+    }
+    if steps >= step_cap && pc < insns.len() {
+        stop_reason = "step_limit"
+    }
+
+    let recovered: Vec<RecoveredStr> = []
+    emu_harvest_region(st.stack.view_of(), st.stack_dirty.view_of(), EMU_STACK_BASE, "stack", mut recovered)
+    emu_harvest_region(st.rw.view_of(), st.rw_dirty.view_of(), st.rw_base, "decoded", mut recovered)
+
+    EmuReport {
+        path: config.path.clone()
+        arch: config.arch.clone()
+        name: config.name.clone()
+        steps: steps
+        stop_reason: stop_reason
+        regs: st.regs
+        recovered: recovered
+        trace: trace
+    }
+}
+
+priv fn emu_reg_names() -> Vec<str> {
+    ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"]
+}
+
+pub fn emit_emulate_json(r: EmuReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-emulate/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path", r.path, true)
+    push_kv_str(mut out, "arch", r.arch, true)
+    push_kv_str(mut out, "name", r.name, true)
+    push_kv_u64(mut out, "steps", r.steps, true)
+    push_kv_str(mut out, "stop_reason", r.stop_reason, true)
+    push_kv_key(mut out, "registers", true)
+    out.push_byte(123u8)
+    let rns = emu_reg_names()
+    for i in 0..rns.len() {
+        let v = if i < r.regs.len() { r.regs[i] } else { 0u64 }
+        push_kv_str(mut out, rns[i], hex_u64(v), i > 0u64)
+    }
+    out.push_byte(125u8)
+    push_kv_key(mut out, "recovered_strings", true)
+    out.push_byte(91u8)
+    for i in 0..r.recovered.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let rs = r.recovered[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "source", rs.source, false)
+        push_kv_str(mut out, "addr", hex_u64(rs.addr), true)
+        push_kv_str(mut out, "value", rs.value, true)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    push_kv_key(mut out, "trace", true)
+    push_str_array(mut out, r.trace.view_of())
+    out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_emulate_text(r: EmuReport) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("bloodray $VERSION emulate — ${r.path} (${r.arch}, ${r.name}, steps=${r.steps}, stop=${r.stop_reason})\n")
+    out.push_str("recovered strings (${r.recovered.len()}):\n")
+    for rs in r.recovered {
+        out.push_str("  [${rs.source}] ${hex_u64(rs.addr)}: \"${rs.value}\"\n")
+    }
+    let rns = emu_reg_names()
+    out.push_str("registers:\n  ")
+    for i in 0..8 {
+        if i > 0u64 { out.push_str(" ") }
+        out.push_str("${rns[i]}=${hex_u64(r.regs[i])}")
+    }
+    out.push_str("\n")
+    std.text.from_utf8_lossy(out.view_of())
+}

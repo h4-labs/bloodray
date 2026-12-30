@@ -230,7 +230,23 @@ if (!fdecHit.code.includes("while (") || !fdecHit.code.includes("eax += 1;")) {
   throw new Error(`unexpected bray_func_decompile hit: ${JSON.stringify(fdecHit)}`);
 }
 
-console.log("PASS [wasm-node 2]: all 16 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile)");
+const xorPlain = "https://bloodray.local/";
+const xorStub = new Uint8Array([
+  0x48, 0x8d, 0x35, 0x10, 0x00, 0x00, 0x00,
+  0xb9, xorPlain.length, 0x00, 0x00, 0x00,
+  0x80, 0x36, 0x5a,
+  0x48, 0xff, 0xc6,
+  0xff, 0xc9,
+  0x75, 0xf6,
+  0xc3,
+  ...[...xorPlain].map((ch) => ch.charCodeAt(0) ^ 0x5a),
+]);
+const emuOut = JSON.parse(callBuf("bray_emulate", xorStub, "xor.bin", "raw", 512));
+if (emuOut.schema !== "bloodray-emulate/v1" || !(emuOut.recovered_strings || []).some((s) => s.value === xorPlain)) {
+  throw new Error(`unexpected bray_emulate output: ${JSON.stringify(emuOut)}`);
+}
+
+console.log("PASS [wasm-node 2]: all 17 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);

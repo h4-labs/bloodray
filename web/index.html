@@ -163,6 +163,7 @@
     <button class="btn" id="demoArm64">ARM64 + BTI</button>
     <button class="btn" id="demoRv64">RISC-V RV64IMC</button>
     <button class="btn" id="demoWasm">WASM Add</button>
+    <button class="btn" id="demoXor">XOR Shellcode</button>
     <button class="btn" id="demoSelf">Self-Scan bloodray.wasm</button>
     <div class="sep"></div>
     <button class="btn" id="btnPickA">Open Binary A</button>
@@ -187,6 +188,7 @@
     <button class="tab" data-tab="hex">Hex Dump<kbd>8</kbd></button>
     <button class="tab" data-tab="audit">SARIF &amp; Diff<kbd>9</kbd></button>
     <button class="tab" data-tab="yara">YARA &amp; Demangle<kbd>0</kbd></button>
+    <button class="tab" data-tab="emulate">Deobf<kbd>e</kbd></button>
   </div>
 
   <div class="container">
@@ -205,6 +207,7 @@
     <div id="view-hex" class="hidden"></div>
     <div id="view-audit" class="hidden"></div>
     <div id="view-yara" class="hidden"></div>
+    <div id="view-emulate" class="hidden"></div>
   </div>
 
   <script>
@@ -400,6 +403,21 @@
       u32(0x00000073);   // ecall
       u16(0x8082);       // ret (c.jr ra)
       return makeSyntheticElfArch(243, new Uint8Array(bytes), false);
+    }
+
+    function makeDemoXor() {
+      const msg = "https://bloodray.local/";
+      const out = [
+        0x48, 0x8d, 0x35, 0x10, 0x00, 0x00, 0x00,
+        0xb9, msg.length, 0x00, 0x00, 0x00,
+        0x80, 0x36, 0x5a,
+        0x48, 0xff, 0xc6,
+        0xff, 0xc9,
+        0x75, 0xf6,
+        0xc3,
+      ];
+      for (let i = 0; i < msg.length; i++) out.push(msg.charCodeAt(i) ^ 0x5a);
+      return new Uint8Array(out);
     }
 
     function makeDemoWasm() {
@@ -626,6 +644,12 @@
     function ensureCapa() {
       if (!cache.capa) cache.capa = JSON.parse(callWasm("bray_capa", binA, nameA));
       return cache.capa;
+    }
+    function ensureEmulate() {
+      const sec = (cache.inspect && cache.inspect.format === "unknown") ? "raw" : getSec();
+      const k = "emu:" + sec;
+      if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_emulate", binA, nameA, sec, 2048));
+      return cache[k];
     }
 
     function drawEntropyCanvas(canvas, bins, tipEl) {
@@ -1423,8 +1447,45 @@
       root.appendChild(dCard);
     }
 
+    function renderEmulate(root) {
+      const emu = ensureEmulate();
+      root.appendChild(el("div", { style: "display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap" }, [
+        el("span", { class: "badge info", text: `Steps: ${emu.steps}` }),
+        el("span", { class: `badge ${emu.stop_reason === "ret" ? "ok" : "warn"}`, text: `Stop: ${emu.stop_reason}` }),
+        el("span", { class: `badge ${(emu.recovered_strings || []).length ? "ok" : ""}`, text: `Recovered Strings: ${(emu.recovered_strings || []).length}` }),
+        el("span", { class: "muted", text: "Pure-Blood caps: [] sandbox (64 KB virtual stack + 16 KB RW mirror, 0 syscalls)" }),
+      ]));
+      const rec = emu.recovered_strings || [];
+      root.appendChild(el("div", { class: "card", style: "margin-bottom:12px" }, [
+        el("h3", { text: `Decrypted & Stack-Constructed Strings (${rec.length})` }),
+        rec.length
+          ? el("table", null, [
+              el("thead", null, [el("tr", null, ["Source", "Addr", "Recovered String"].map((h) => el("th", { text: h })))]),
+              el("tbody", null, rec.map((r) => el("tr", null, [
+                el("td", { class: "diff-add", text: r.source }),
+                el("td", { style: "color:var(--muted)", text: r.addr }),
+                el("td", { style: "color:var(--ok);font-weight:700", text: r.value }),
+              ]))),
+            ])
+          : el("div", { class: "muted", text: "No runtime-written strings harvested. Try clicking 'XOR Shellcode' demo above!" }),
+      ]));
+      const regs = Object.entries(emu.registers || {});
+      if (regs.length) {
+        root.appendChild(el("div", { class: "card", style: "margin-bottom:12px" }, [
+          el("h3", { text: "Final Virtual Register State" }),
+          el("div", { class: "mit-grid" }, regs.map(([k, v]) => el("span", { class: "badge", text: `${k}=${v}` }))),
+        ]));
+      }
+      if ((emu.trace || []).length) {
+        root.appendChild(el("div", { class: "card" }, [
+          el("h3", { text: `Execution Trace (first ${emu.trace.length} steps)` }),
+          el("pre", { class: "code", style: "max-height:30vh", text: emu.trace.join("\n") }),
+        ]));
+      }
+    }
+
     function renderActive() {
-      const views = ["overview", "disasm", "cfg", "pseudo", "callgraph", "xrefs", "strings", "hex", "audit", "yara"];
+      const views = ["overview", "disasm", "cfg", "pseudo", "callgraph", "xrefs", "strings", "hex", "audit", "yara", "emulate"];
       for (const v of views) document.getElementById("view-" + v).classList.toggle("hidden", v !== activeTab);
       for (const b of document.querySelectorAll(".tab")) b.classList.toggle("active", b.dataset.tab === activeTab);
       if (!wasm || !binA) return;
@@ -1441,6 +1502,7 @@
         else if (activeTab === "hex") renderHex(root);
         else if (activeTab === "audit") renderAuditAndDiff(root);
         else if (activeTab === "yara") renderYaraAndDemangle(root);
+        else if (activeTab === "emulate") renderEmulate(root);
       } catch (e) {
         root.appendChild(el("div", { class: "card diff-rm", text: String(e) }));
       }
@@ -1467,6 +1529,7 @@
     document.getElementById("demoArm64").onclick = () => loadBinaryA(makeDemoArm64(), "demo-bti.aarch64.elf64");
     document.getElementById("demoRv64").onclick = () => loadBinaryA(makeDemoRv64(), "demo-loop.rv64imc.elf64");
     document.getElementById("demoWasm").onclick = () => loadBinaryA(makeDemoWasm(), "demo-add.wasm");
+    document.getElementById("demoXor").onclick = () => { loadBinaryA(makeDemoXor(), "demo-xor-shellcode.bin"); activeTab = "emulate"; renderActive(); };
     document.getElementById("demoSelf").onclick = () => wasmRaw && loadBinaryA(wasmRaw, "bloodray.wasm");
     document.getElementById("btnDemoDiff").onclick = () => {
       binB = makeSyntheticElf(0x400100, 2, 7, false); nameB = "demo-weak.elf64";
@@ -1503,6 +1566,7 @@
       if (e.key === "/") { e.preventDefault(); document.getElementById("searchBox").focus(); return; }
       const map = ["overview", "disasm", "cfg", "pseudo", "callgraph", "xrefs", "strings", "hex", "audit", "yara"];
       if (e.key === "0") { activeTab = "yara"; renderActive(); return; }
+      if (e.key === "e" || e.key === "E") { activeTab = "emulate"; renderActive(); return; }
       const n = parseInt(e.key, 10);
       if (n >= 1 && n <= 9) { activeTab = map[n - 1]; renderActive(); }
     });
