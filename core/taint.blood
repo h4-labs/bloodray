@@ -1045,9 +1045,19 @@ pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: 
     taint_analyze_core(arch, func_name, stmts, seed_bytes, [], empty_idx, false).0
 }
 
-pub fn summarize_func_taint(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: [u8]) -> TaintFuncSummary {
-    let empty_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", seed_bytes))
-    let res = taint_analyze_core(arch, func_name, stmts, seed_bytes, [], empty_idx, true)
+priv fn taint_summary_nonempty(sm: TaintFuncSummary) -> bool {
+    sm.ret_source.len() > 0u64 || sm.sink_params.len() > 0u64 || sm.out_params.len() > 0u64 || sm.pass_through_params.len() > 0u64
+}
+
+pub fn summarize_func_taint_with_summaries(
+    arch: str,
+    func_name: str,
+    stmts: [IrStmt],
+    seed_bytes: [u8],
+    summaries: [TaintFuncSummary],
+    sum_idx: std.SecureMap<str, u64>
+) -> TaintFuncSummary {
+    let res = taint_analyze_core(arch, func_name, stmts, seed_bytes, summaries, sum_idx, true)
     let sink_params: Vec<TaintSinkSummary> = []
     for f in res.0 {
         if f.provenance == "taint" && f.source.starts_with("param:") {
@@ -1077,6 +1087,53 @@ pub fn summarize_func_taint(arch: str, func_name: str, stmts: [IrStmt], seed_byt
     }
 }
 
+pub fn summarize_func_taint(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: [u8]) -> TaintFuncSummary {
+    let empty_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", seed_bytes))
+    summarize_func_taint_with_summaries(arch, func_name, stmts, seed_bytes, [], empty_idx)
+}
+
+priv fn taint_collect_callees(
+    b: [u8],
+    info: BinaryInfo,
+    stmts: [IrStmt],
+    cur_norm: str,
+    sym_map: std.SecureMap<str, u64>,
+    sym_vas: [u64],
+    sym_szs: [u64],
+    mut seen: std.SecureMap<str, u64>,
+    mut out_names: Vec<str>,
+    mut out_stmts: Vec<Vec<IrStmt>>
+) {
+    for st in stmts {
+        if out_names.len() >= MAX_TAINT_SUMMARIES { break }
+        if st.op != "call" && st.op != "icall" { continue }
+        let ns = taint_norm_sym(st.dst)
+        if ns.len() == 0u64 || ns == cur_norm || taint_is_known_api(ns) || seen.contains_str(ns) { continue }
+        match sym_map.get_cloned_str(ns) {
+            .Some(spos) if spos < sym_vas.len() => {
+                seen.insert(ns.clone(), 1u64)
+                let va = sym_vas[spos]
+                let raw_sz = sym_szs[spos]
+                match sym_vaddr_to_file_off(info, va, b.len()) {
+                    .Some(off) if off < b.len() => {
+                        let avail = b.len() - off
+                        let want = if raw_sz >= 2u64 {
+                            if raw_sz > 8192u64 { 8192u64 } else { raw_sz }
+                        } else { 512u64 }
+                        let sz = if want < avail { want } else { avail }
+                        let cinsns = disasm_by_arch(b, info.arch, va, off, sz, 256u64)
+                        let cstmts = lift_to_ir(b, info, cinsns.view_of())
+                        out_names.push(ns)
+                        out_stmts.push(cstmts)
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn analyze_taint_interproc(b: [u8], info: BinaryInfo, func_name: str, stmts: [IrStmt]) -> (Vec<TaintFinding>, Vec<TaintFuncSummary>) {
     let summaries: Vec<TaintFuncSummary> = []
     let sum_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", b))
@@ -1098,35 +1155,42 @@ pub fn analyze_taint_interproc(b: [u8], info: BinaryInfo, func_name: str, stmts:
         }
         let seen: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.seen", b))
         let cur_norm = taint_norm_sym(func_name)
-        for st in stmts {
-            if summaries.len() >= MAX_TAINT_SUMMARIES { break }
-            if st.op != "call" && st.op != "icall" { continue }
-            let ns = taint_norm_sym(st.dst)
-            if ns.len() == 0u64 || ns == cur_norm || taint_is_known_api(ns) || seen.contains_str(ns) { continue }
-            match sym_map.get_cloned_str(ns) {
-                .Some(spos) if spos < sym_vas.len() => {
-                    seen.insert(ns.clone(), 1u64)
-                    let va = sym_vas[spos]
-                    let raw_sz = sym_szs[spos]
-                    match sym_vaddr_to_file_off(info, va, b.len()) {
-                        .Some(off) if off < b.len() => {
-                            let avail = b.len() - off
-                            let want = if raw_sz >= 2u64 {
-                                if raw_sz > 8192u64 { 8192u64 } else { raw_sz }
-                            } else { 512u64 }
-                            let sz = if want < avail { want } else { avail }
-                            let cinsns = disasm_by_arch(b, info.arch, va, off, sz, 256u64)
-                            let cstmts = lift_to_ir(b, info, cinsns.view_of())
-                            let sm = summarize_func_taint(info.arch, ns, cstmts.view_of(), b)
-                            if sm.ret_source.len() > 0u64 || sm.sink_params.len() > 0u64 || sm.out_params.len() > 0u64 || sm.pass_through_params.len() > 0u64 {
-                                sum_idx.insert(ns, summaries.len())
-                                summaries.push(sm)
-                            }
-                        }
-                        _ => {}
+        let all_names: Vec<str> = []
+        let all_stmts: Vec<Vec<IrStmt>> = []
+        // Hop 1: direct callees from target.
+        taint_collect_callees(b, info, stmts, cur_norm, sym_map, sym_vas.view_of(), sym_szs.view_of(), mut seen, mut all_names, mut all_stmts)
+        // Hop 2: sub-callees referenced by hop-1 wrappers (bounded at MAX_TAINT_SUMMARIES).
+        let hop1_len = all_names.len()
+        let h2_names: Vec<str> = []
+        let h2_stmts: Vec<Vec<IrStmt>> = []
+        for ci in 0..hop1_len {
+            if all_names.len() + h2_names.len() >= MAX_TAINT_SUMMARIES { break }
+            taint_collect_callees(b, info, all_stmts[ci].view_of(), cur_norm, sym_map, sym_vas.view_of(), sym_szs.view_of(), mut seen, mut h2_names, mut h2_stmts)
+        }
+        for hi in 0..h2_names.len() {
+            if all_names.len() >= MAX_TAINT_SUMMARIES { break }
+            all_names.push(h2_names[hi].clone())
+            all_stmts.push(h2_stmts[hi].clone())
+        }
+        // Bounded 2-pass bottom-up fixed-point (handles chains & diamond graphs without recursion).
+        let empty_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum0", b))
+        for ci in 0..all_names.len() {
+            let sm = summarize_func_taint_with_summaries(info.arch, all_names[ci], all_stmts[ci].view_of(), b, [], empty_idx)
+            if taint_summary_nonempty(sm) {
+                sum_idx.insert(all_names[ci].clone(), summaries.len())
+                summaries.push(sm)
+            }
+        }
+        for ci in 0..all_names.len() {
+            let sm = summarize_func_taint_with_summaries(info.arch, all_names[ci], all_stmts[ci].view_of(), b, summaries.view_of(), sum_idx)
+            if taint_summary_nonempty(sm) {
+                match sum_idx.get_cloned_str(all_names[ci]) {
+                    .Some(idx) if idx < summaries.len() => { summaries[idx] = sm }
+                    _ => {
+                        sum_idx.insert(all_names[ci].clone(), summaries.len())
+                        summaries.push(sm)
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -1223,5 +1287,111 @@ pub fn emit_taint_text_with_summaries(path: str, arch: str, name: str, findings:
     for f in findings {
         out.push_str("  [${f.severity}] ${f.rule_id} (${f.cwe}) ${f.func_name}@${hex_u64(f.call_addr)} -> ${f.sink}(arg${f.arg_index}) [${f.provenance}: ${f.source}]\n")
     }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv struct TaintSarifRule {
+    id: str
+    name: str
+    desc: str
+    cwe_tag: str
+}
+
+priv fn push_taint_sarif_rule(mut out: std.bytes.Bytes, r: TaintSarifRule, comma: bool) {
+    if comma { out.push_byte(44u8) }
+    out.push_byte(123u8)
+    push_kv_str(mut out, "id", r.id, false)
+    push_kv_key(mut out, "shortDescription", true)
+    out.push_byte(123u8); push_kv_str(mut out, "text", r.name, false); out.push_byte(125u8)
+    push_kv_key(mut out, "fullDescription", true)
+    out.push_byte(123u8); push_kv_str(mut out, "text", r.desc, false); out.push_byte(125u8)
+    push_kv_key(mut out, "properties", true)
+    out.push_byte(123u8)
+    push_kv_key(mut out, "tags", false)
+    out.push_byte(91u8)
+    push_json_str(mut out, "security"); out.push_byte(44u8); push_json_str(mut out, r.cwe_tag)
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    out.push_byte(125u8)
+}
+
+pub fn emit_taint_sarif_json(path: str, arch: str, name: str, findings: [TaintFinding], summaries: [TaintFuncSummary]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(123u8)
+    push_kv_str(mut out, "$$schema", "https://json.schemastore.org/sarif-2.1.0.json", false)
+    push_kv_str(mut out, "version", "2.1.0", true)
+    push_kv_key(mut out, "runs", true)
+    out.push_byte(91u8)
+    out.push_byte(123u8)
+    push_kv_key(mut out, "tool", false)
+    out.push_byte(123u8)
+    push_kv_key(mut out, "driver", false)
+    out.push_byte(123u8)
+    push_kv_str(mut out, "name", "bloodray-taint", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "informationUri", "https://github.com/h4-labs/bloodray", true)
+    push_kv_key(mut out, "rules", true)
+    out.push_byte(91u8)
+    push_taint_sarif_rule(mut out, TaintSarifRule { id: "TAINT001", name: "Command execution with non-constant argument", desc: "Non-constant data reached a command execution sink (CWE-78).", cwe_tag: "external/cwe/cwe-78" }, false)
+    push_taint_sarif_rule(mut out, TaintSarifRule { id: "TAINT002", name: "Non-constant format string", desc: "Non-constant data reached a printf-family format parameter (CWE-134).", cwe_tag: "external/cwe/cwe-134" }, true)
+    push_taint_sarif_rule(mut out, TaintSarifRule { id: "TAINT003", name: "Unbounded copy or input sink", desc: "Unbounded gets() or non-constant copy source reached a buffer sink (CWE-120).", cwe_tag: "external/cwe/cwe-120" }, true)
+    push_taint_sarif_rule(mut out, TaintSarifRule { id: "TAINT004", name: "Dynamic library load with non-constant path", desc: "Non-constant path reached dlopen/LoadLibrary (CWE-427).", cwe_tag: "external/cwe/cwe-427" }, true)
+    push_taint_sarif_rule(mut out, TaintSarifRule { id: "TAINT005", name: "Tainted size or length argument", desc: "Caller-controlled parameter reached a memory or I/O length argument (CWE-190).", cwe_tag: "external/cwe/cwe-190" }, true)
+    push_taint_sarif_rule(mut out, TaintSarifRule { id: "TAINT006", name: "Tainted memory protection parameter", desc: "Caller-controlled parameter reached mprotect/VirtualProtect/VirtualAlloc (CWE-94).", cwe_tag: "external/cwe/cwe-94" }, true)
+    out.push_byte(93u8)
+    out.push_byte(125u8)
+    out.push_byte(125u8)
+    push_kv_key(mut out, "results", true)
+    out.push_byte(91u8)
+    for i in 0..findings.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let f = findings[i]
+        let lvl = if f.severity == "critical" || f.severity == "high" { "error" } else { "warning" }
+        out.push_byte(123u8)
+        push_kv_str(mut out, "ruleId", f.rule_id, false)
+        push_kv_str(mut out, "level", lvl, true)
+        push_kv_key(mut out, "message", true)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "text", "${f.title}: ${f.func_name}@${hex_u64(f.call_addr)} -> ${f.sink}(arg${f.arg_index}) [${f.provenance}: ${f.source}]", false)
+        out.push_byte(125u8)
+        push_kv_key(mut out, "locations", true)
+        out.push_byte(91u8)
+        out.push_byte(123u8)
+        push_kv_key(mut out, "physicalLocation", false)
+        out.push_byte(123u8)
+        push_kv_key(mut out, "artifactLocation", false)
+        out.push_byte(123u8); push_kv_str(mut out, "uri", path, false); out.push_byte(125u8)
+        out.push_byte(125u8)
+        push_kv_key(mut out, "logicalLocations", true)
+        out.push_byte(91u8)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "name", f.func_name, false)
+        push_kv_str(mut out, "fullyQualifiedName", "${f.func_name}@${hex_u64(f.call_addr)}", true)
+        push_kv_str(mut out, "kind", "function", true)
+        out.push_byte(125u8)
+        out.push_byte(93u8)
+        out.push_byte(125u8)
+        out.push_byte(93u8)
+        push_kv_key(mut out, "properties", true)
+        out.push_byte(123u8)
+        push_kv_str(mut out, "bloodray:cwe", f.cwe, false)
+        push_kv_str(mut out, "bloodray:sink", f.sink, true)
+        push_kv_u64(mut out, "bloodray:arg_index", f.arg_index, true)
+        push_kv_str(mut out, "bloodray:call_addr", hex_u64(f.call_addr), true)
+        push_kv_str(mut out, "bloodray:provenance", f.provenance, true)
+        push_kv_str(mut out, "bloodray:source", f.source, true)
+        out.push_byte(125u8)
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
+    push_kv_key(mut out, "properties", true)
+    out.push_byte(123u8)
+    push_kv_str(mut out, "bloodray:arch", arch, false)
+    push_kv_str(mut out, "bloodray:target", name, true)
+    push_kv_u64(mut out, "bloodray:summary_count", summaries.len(), true)
+    out.push_byte(125u8)
+    out.push_byte(125u8)
+    out.push_byte(93u8)
+    out.push_byte(125u8)
     std.text.from_utf8_lossy(out.view_of())
 }

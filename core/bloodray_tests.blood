@@ -2170,3 +2170,52 @@ test "parametric taint summaries track out_params and pass_through_params withou
     let sres = taint_analyze_core("x86_64", "interproc_pass_safe", caller_safe.view_of(), [], sums.view_of(), sidx, false)
     assert sres.0.len() == 0u64
 }
+
+test "2-hop taint summaries compose and emit OASIS SARIF 2.1.0" {
+    let get_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x100u64, op: "call", dst: "getenv", src: "\"CMD\"", pseudo: "", note: "tail_call" },
+    ]
+    let gsum = summarize_func_taint("x86_64", "get_cmd", get_stmts.view_of(), [])
+    let s1: Vec<TaintFuncSummary> = [gsum]
+    let idx1: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", []))
+    idx1.insert("get_cmd", 0u64)
+
+    let load_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x200u64, op: "call", dst: "get_cmd", src: "", pseudo: "", note: "tail_call" },
+    ]
+    let lsum = summarize_func_taint_with_summaries("x86_64", "load_env", load_stmts.view_of(), [], s1.view_of(), idx1)
+    assert lsum.ret_source == "ret:get_cmd->ret:getenv"
+
+    let run_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x300u64, op: "call", dst: "system", src: "rdi", pseudo: "", note: "tail_call" },
+    ]
+    let rsum = summarize_func_taint("x86_64", "run_cmd", run_stmts.view_of(), [])
+    let s2: Vec<TaintFuncSummary> = [rsum]
+    let idx2: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", []))
+    idx2.insert("run_cmd", 0u64)
+
+    let disp_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x400u64, op: "call", dst: "run_cmd", src: "rdi", pseudo: "", note: "tail_call" },
+    ]
+    let dsum = summarize_func_taint_with_summaries("x86_64", "dispatch_cmd", disp_stmts.view_of(), [], s2.view_of(), idx2)
+    assert dsum.sink_params.len() == 1u64 && dsum.sink_params[0].sink == "run_cmd->system"
+
+    let all: Vec<TaintFuncSummary> = [lsum, dsum]
+    let idx_all: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", []))
+    idx_all.insert("load_env", 0u64)
+    idx_all.insert("dispatch_cmd", 1u64)
+
+    let caller: Vec<IrStmt> = [
+        IrStmt { addr: 0x500u64, op: "call", dst: "load_env", src: "", pseudo: "", note: "" },
+        IrStmt { addr: 0x505u64, op: "assign", dst: "rdi", src: "rax", pseudo: "", note: "" },
+        IrStmt { addr: 0x508u64, op: "call", dst: "dispatch_cmd", src: "rdi", pseudo: "", note: "" },
+    ]
+    let cres = taint_analyze_core("x86_64", "main", caller.view_of(), [], all.view_of(), idx_all, false)
+    assert cres.0.len() == 1u64
+    assert cres.0[0].sink == "dispatch_cmd->run_cmd->system"
+    assert cres.0[0].source == "ret:load_env->ret:get_cmd->ret:getenv"
+
+    let sarif = emit_taint_sarif_json("demo.elf", "x86_64", "main", cres.0.view_of(), all.view_of())
+    assert sarif.contains("\"version\":\"2.1.0\"") && sarif.contains("external/cwe/cwe-78")
+    assert sarif.contains("dispatch_cmd->run_cmd->system") && sarif.contains("\"bloodray:summary_count\":2")
+}
