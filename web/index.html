@@ -466,6 +466,9 @@
       const info = cache.inspect;
       const m = info.mitigations;
       const boolBadge = (label, ok) => el("span", { class: `badge ${ok ? "ok" : "err"}`, text: `${label}: ${ok ? "ON" : "OFF"}` });
+      const cfiBadge = (label, ok) => info.format === "wasm32"
+        ? el("span", { class: "badge", text: `${label}: N/A` })
+        : boolBadge(label, ok);
 
       const metaCard = el("div", { class: "card" }, [
         el("h3", { text: "Binary Header" }),
@@ -491,8 +494,8 @@
           boolBadge("NX/DEP", m.nx),
           boolBadge("Canary", m.canary),
           boolBadge("Fortify", m.fortify),
-          boolBadge("IBT/BTI", m.cet_ibt),
-          boolBadge("SHSTK/PAC", m.cet_shstk),
+          cfiBadge("IBT/BTI", m.cet_ibt),
+          cfiBadge("SHSTK/PAC", m.cet_shstk),
           el("span", { class: `badge ${m.rwx_segments ? "err" : "ok"}`, text: m.rwx_segments ? "RWX: YES" : "RWX: NO" }),
           el("span", { class: `badge ${m.stripped ? "warn" : "ok"}`, text: m.stripped ? "Stripped" : "Symbols" }),
         ]),
@@ -610,11 +613,24 @@
     function renderCfg(root) {
       const cfg = ensureCfg();
       if (cfg.error) { root.appendChild(el("div", { class: "card", text: cfg.error })); return; }
+      const copyMm = el("button", {
+        class: "btn",
+        text: "Copy Mermaid",
+        onclick: () => {
+          const lines = ["flowchart TD"];
+          for (const b of (cfg.blocks || [])) lines.push(`  bb${b.id}["bb${b.id} ${b.start} (${b.insn_count} insns)"]`);
+          for (const e of (cfg.edges || [])) lines.push(`  bb${e.src} -->|${e.kind}| bb${e.dst}`);
+          if (navigator.clipboard) navigator.clipboard.writeText(lines.join("\n"));
+          copyMm.textContent = "Copied!";
+          setTimeout(() => { copyMm.textContent = "Copy Mermaid"; }, 1200);
+        },
+      });
       const hdr = el("div", { style: "display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap" }, [
         el("span", { class: "badge info", text: `Blocks: ${cfg.block_count}` }),
         el("span", { class: "badge info", text: `Edges: ${cfg.edge_count}` }),
         el("span", { class: `badge ${cfg.loop_count ? "warn" : "ok"}`, text: `Natural Loops: ${cfg.loop_count}` }),
         el("span", { class: "badge", text: `McCabe CC: ${cfg.cyclomatic_complexity}` }),
+        copyMm,
       ]);
       root.appendChild(hdr);
 
