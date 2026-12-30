@@ -31,7 +31,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray decompile <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text]\n")
     write_stdout("  bloodray dossier <file> [--format html|json]\n")
-    write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw --arch x86_64|aarch64] [--format json|text]\n")
+    write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw --arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
     write_stdout("  bloodray scan <file> (--pattern \"4d 5a ?? ??\" | --rules <rules.yara>) [--count N]\n")
     write_stdout("  bloodray demangle <symbol>\n")

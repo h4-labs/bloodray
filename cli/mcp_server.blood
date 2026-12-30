@@ -127,7 +127,7 @@ priv fn tools_list_json() -> str {
     out.push_str("{\"name\":\"bray_demangle\",\"description\":\"Demangle Itanium C++ (_Z), Rust legacy (_ZN), and Rust v0 (_R) symbols.\",\"inputSchema\":$p_dem},")
     out.push_str("{\"name\":\"bray_scan_yara\",\"description\":\"Scan binary using hex+wildcard patterns or a multi-rule YARA-subset file.\",\"inputSchema\":$p_yara},")
     out.push_str("{\"name\":\"bray_capa\",\"description\":\"Infer behavioral capabilities mapped to MITRE ATT&CK techniques from parsed imports, metadata, entropy, and signatures.\",\"inputSchema\":$p_file},")
-    out.push_str("{\"name\":\"bray_emulate\",\"description\":\"Run zero-authority sandboxed dual-ISA (x86-64 SSE2 + AArch64) micro-emulation to decrypt stack strings and XOR/ADD/ROL-obfuscated payloads.\",\"inputSchema\":$p_code},")
+    out.push_str("{\"name\":\"bray_emulate\",\"description\":\"Run zero-authority sandboxed triple-ISA (x86-64 SSE2 + AArch64 + RISC-V RV64IM+C) micro-emulation to decrypt stack strings and XOR/ADD/ROL-obfuscated payloads.\",\"inputSchema\":$p_code},")
     out.push_str("{\"name\":\"bray_dossier\",\"description\":\"Generate a self-contained zero-script XSS-escaped HTML or JSON binary intelligence dossier.\",\"inputSchema\":$p_dos}")
     out.push_str("]}")
     std.text.from_utf8_lossy(out.view_of())
