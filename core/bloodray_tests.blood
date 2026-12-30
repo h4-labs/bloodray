@@ -2031,3 +2031,18 @@ test "property: x86_64 sandbox emulator survives arbitrary bytes" (seed: u64, mu
     let rep = emulate_x86_64(EmuConfig { path: "fuzz.bin", arch: "x86_64", name: "raw", rw_base: 0u64, entry_va: 0u64, max_steps: 64u64 }, raw.view_of(), insns.view_of(), raw.view_of())
     assert rep.steps <= 64u64
 }
+
+test "ELF mapping symbols do not shadow real functions in callgraph or dossier" {
+    let info = empty_binary_info("a64.elf", 64u64, "0", "elf64", "")
+    info.arch = "aarch64"
+    info.symbols.push(Symbol { name: "$$x", vaddr: 0x400100u64, size: 0u64, bind: "LOCAL", sym_type: "FUNC", section: ".text", is_import: false, is_export: false, is_dynamic: false })
+    info.symbols.push(Symbol { name: "$$x.1", vaddr: 0x400120u64, size: 0u64, bind: "LOCAL", sym_type: "FUNC", section: ".text", is_import: false, is_export: false, is_dynamic: false })
+    info.symbols.push(Symbol { name: "$$d", vaddr: 0x400200u64, size: 0u64, bind: "LOCAL", sym_type: "NOTYPE", section: ".rodata", is_import: false, is_export: false, is_dynamic: false })
+    info.symbols.push(Symbol { name: "printf", vaddr: 0x400100u64, size: 16u64, bind: "GLOBAL", sym_type: "FUNC", section: ".text", is_import: true, is_export: false, is_dynamic: true })
+    assert is_elf_mapping_symbol("$$x") && is_elf_mapping_symbol("$$d.0") && is_elf_mapping_symbol("$$a") && is_elf_mapping_symbol("$$t.2")
+    assert !is_elf_mapping_symbol("printf") && !is_elf_mapping_symbol("$$foo")
+    let cg = build_callgraph(info, [], [])
+    assert cg.nodes.len() == 1u64 && cg.nodes[0].name == "printf"
+    let html = build_dossier_html_with_taint(info, [], [], [], [], [])
+    assert html.contains("Symbols (showing 1 of 1)") && html.contains("printf") && !html.contains(">$$x<")
+}

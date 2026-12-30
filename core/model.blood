@@ -272,3 +272,9 @@ pub fn compute_mitigation_score(mut m: Mitigations, is_exec_or_dyn: bool) {
         "F"
     }
 }
+
+pub fn is_elf_mapping_symbol(name: str) -> bool {
+    name == "$$x" || name == "$$d" || name == "$$a" || name == "$$t"
+        || name.starts_with("$$x.") || name.starts_with("$$d.")
+        || name.starts_with("$$a.") || name.starts_with("$$t.")
+}
