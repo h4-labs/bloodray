@@ -1884,6 +1884,66 @@ test "decompiler keeps nested if inside while loop body instead of orphaning blo
     assert i_pos > w_pos
 }
 
+test "dossier HTML and diff HTML render escaped taint findings and deltas" {
+    let info_a = empty_binary_info("a.elf", 128u64, "aaaa", "elf64", "")
+    let info_b = empty_binary_info("b.elf", 128u64, "bbbb", "elf64", "")
+    let d = BinDiffReport {
+        sha_a: "aaaa", sha_b: "bbbb", identical: false, format_a: "elf64", format_b: "elf64",
+        size_a: 128u64, size_b: 128u64, ent_a: 1000u64, ent_b: 1000u64,
+        score_a: 80u64, score_b: 80u64, grade_a: "A", grade_b: "A", code_sim_permille: 900u64,
+        added_imports: [], removed_imports: [], added_exports: [], removed_exports: [],
+        section_deltas: [], added_funcs: [], removed_funcs: [], unchanged_funcs: 1u64,
+        changed_funcs: [], mitigation_changes: [],
+    }
+    let tf: Vec<TaintFinding> = [TaintFinding {
+        rule_id: "TAINT001", cwe: "CWE-78", severity: "critical", title: "cmd <x>",
+        func_name: "f", call_addr: 0x100u64, sink: "system", arg_index: 0u64,
+        provenance: "taint", source: "ret:<getenv>"
+    }]
+    let single = build_dossier_html_with_taint(info_a, [], [], [], [], tf.view_of())
+    assert single.contains("Dataflow Taint Audit (1)") && single.contains("ret:&lt;getenv&gt;") && !single.contains("<getenv>")
+    let diff_h = build_dossier_diff_html_with_taint(info_a, info_b, d, [], [], [], [], tf.view_of(), [])
+    assert diff_h.contains("Dataflow Taint Deltas (+1 / -0)") && diff_h.contains("+NEW") && diff_h.contains("TAINT001")
+}
+
+test "IR lifts external jumps as tail calls and resolves RV64 lui+addi RO strings" {
+    // Minimal RV64 ELF header isn't needed if we build section metadata directly
+    let raw = std.bytes.Bytes.new()
+    for _ in 0..0x20 { raw.push_byte(0u8) }
+    raw.push_str("echo ok")
+    raw.push_byte(0u8)
+    let info = empty_binary_info("rv.elf", raw.len(), "0", "elf64", "")
+    info.arch = "riscv"
+    info.sections.push(Section { name: ".rodata", sec_type: "SHT_PROGBITS", flags: 2u64, perms: "r--", vaddr: 0x10020u64, offset: 0x20u64, size: 8u64, entsize: 0u64, entropy_milli: 0u64 })
+    info.symbols.push(Symbol { name: "system", vaddr: 0x20000u64, size: 16u64, bind: "GLOBAL", sym_type: "FUNC", section: ".text", is_import: true, is_export: false, is_dynamic: true })
+    let insns: Vec<Insn> = [
+        Insn { addr: 0x1000u64, bytes_len: 4u64, raw_hex: "", mnemonic: "lui", operands: "a0, 0x10", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x1004u64, bytes_len: 4u64, raw_hex: "", mnemonic: "addi", operands: "a0, a0, 32", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x1008u64, bytes_len: 4u64, raw_hex: "", mnemonic: "j", operands: "0x20000", kind: .Jump, target: .Some(0x20000u64), rip_target: .None, comment: "", valid: true },
+    ]
+    let stmts = lift_to_ir(raw.view_of(), info, insns.view_of())
+    let saw_str = false
+    let saw_tail = false
+    for st in stmts {
+        if st.op == "addr" && st.note == "\"echo ok\"" { saw_str = true }
+        if st.op == "call" && st.dst == "system" && st.note == "tail_call" { saw_tail = true }
+    }
+    assert saw_str && saw_tail
+    // Constant string passed to tail-called system() must produce 0 taint findings
+    let fs = analyze_taint_ir("riscv", "safe_rv", stmts.view_of(), raw.view_of())
+    assert fs.len() == 0u64
+
+    // Register swap: `a1 = "hi %s\n"; a2 = a0; a0 = a1; a1 = a2; printf(a1, a2, a0)` must use live `a0`
+    let swap_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x100u64, op: "addr", dst: "a1", src: "0x10020", pseudo: "a1 = \"hi %s\\n\";", note: "\"hi %s\\n\"" },
+        IrStmt { addr: 0x104u64, op: "assign", dst: "a2", src: "a0", pseudo: "a2 = a0;", note: "" },
+        IrStmt { addr: 0x106u64, op: "assign", dst: "a0", src: "a1", pseudo: "a0 = a1;", note: "" },
+        IrStmt { addr: 0x108u64, op: "assign", dst: "a1", src: "a2", pseudo: "a1 = a2;", note: "" },
+        IrStmt { addr: 0x10au64, op: "call", dst: "printf", src: "a1, a2, a0", pseudo: "printf(a1, a2, a0);", note: "tail_call" },
+    ]
+    assert analyze_taint_ir("riscv", "safe_fmt_rv", swap_stmts.view_of(), raw.view_of()).len() == 0u64
+}
+
 test "taint analyzer flags non-constant sinks and suppresses constant .rodata literals" {
     let stmts: Vec<IrStmt> = [
         // Safe: system("ls") -> constant .rodata pointer

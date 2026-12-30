@@ -42,12 +42,13 @@ priv fn dossier_badge(label: str, val: str, cls: str) -> str {
     "<span class=\"b $cls\">${html_escape(label)}: ${html_escape(val)}</span>"
 }
 
-pub fn build_dossier_html(
+pub fn build_dossier_html_with_taint(
     info: BinaryInfo,
     findings: [AuditFinding],
     caps: [CapaMatch],
     sigs: [SigMatch],
-    recovered: [RecoveredStr]
+    recovered: [RecoveredStr],
+    taint_findings: [TaintFinding]
 ) -> str {
     let out = std.bytes.Bytes.new()
     let p_esc = html_escape(info.path)
@@ -134,6 +135,20 @@ pub fn build_dossier_html(
     }
     out.push_str("</div>")
 
+    // Dataflow Taint Audit
+    out.push_str("<div class=\"card\"><h2>Dataflow Taint Audit (${taint_findings.len()})</h2>")
+    if taint_findings.len() == 0u64 {
+        out.push_str("<div class=\"muted\">No non-constant tainted arguments reached monitored sinks.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Rule</th><th>CWE</th><th>Severity</th><th>Addr</th><th>Sink</th><th>Source</th></tr></thead><tbody>")
+        for tf in taint_findings {
+            let tcls = if tf.severity == "critical" { "err" } else { "warn" }
+            out.push_str("<tr><td>${html_escape(tf.rule_id)}</td><td>${html_escape(tf.cwe)}</td><td><span class=\"b $tcls\">${html_escape(tf.severity)}</span></td><td>${hex_u64(tf.call_addr)}</td><td>${html_escape(tf.sink)}(arg${tf.arg_index})</td><td>${html_escape(tf.provenance)}: ${html_escape(tf.source)}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+    }
+    out.push_str("</div>")
+
     // Signatures & Recovered Deobf Strings
     if sigs.len() > 0u64 {
         out.push_str("<div class=\"card\"><h2>Signatures (${sigs.len()})</h2><table><thead><tr><th>Category</th><th>Name</th><th>Offset</th></tr></thead><tbody>")
@@ -175,11 +190,30 @@ pub fn build_dossier_html(
     std.text.from_utf8_lossy(out.view_of())
 }
 
+pub fn build_dossier_html(
+    info: BinaryInfo,
+    findings: [AuditFinding],
+    caps: [CapaMatch],
+    sigs: [SigMatch],
+    recovered: [RecoveredStr]
+) -> str {
+    build_dossier_html_with_taint(info, findings, caps, sigs, recovered, [])
+}
+
+priv fn collect_taint_for_dossier(b: [u8], info: BinaryInfo, path: str) -> Vec<TaintFinding> {
+    if info.parse_error.len() > 0u64 { return [] }
+    let res = decode_code_insns(b, path, "", 1024u64)
+    if res.3.len() > 0u64 || res.1.len() == 0u64 { return [] }
+    let stmts = lift_to_ir(b, res.0, res.1.view_of())
+    analyze_taint_ir(res.0.arch, res.2, stmts.view_of(), b)
+}
+
 pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
     let info = inspect_bytes(b, path)
     let sigs = scan_signatures(b)
     let findings = audit_binary(info, sigs.view_of())
     let caps = infer_capabilities(info, sigs.view_of())
+    let taint_fs = collect_taint_for_dossier(b, info, path)
     let recovered: Vec<RecoveredStr> = []
     let emu_arch = if info.arch == "riscv" { "riscv64" } else { info.arch.clone() }
     if info.parse_error.len() == 0u64 && (emu_arch == "x86_64" || emu_arch == "aarch64" || emu_arch == "riscv64") {
@@ -209,11 +243,12 @@ pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
         push_kv_u64(mut out, "findings_count", findings.len(), true)
         push_kv_u64(mut out, "capabilities_count", caps.len(), true)
         push_kv_u64(mut out, "signatures_count", sigs.len(), true)
+        push_kv_u64(mut out, "taint_findings_count", taint_fs.len(), true)
         push_kv_u64(mut out, "recovered_strings_count", recovered.len(), true)
         out.push_byte(125u8)
         return std.text.from_utf8_lossy(out.view_of())
     }
-    build_dossier_html(info, findings.view_of(), caps.view_of(), sigs.view_of(), recovered.view_of())
+    build_dossier_html_with_taint(info, findings.view_of(), caps.view_of(), sigs.view_of(), recovered.view_of(), taint_fs.view_of())
 }
 
 priv fn diff_findings_sets(base: [AuditFinding], tgt: [AuditFinding], key: std.crypto.SipKey) -> (Vec<AuditFinding>, Vec<AuditFinding>) {
@@ -258,14 +293,38 @@ priv fn diff_caps_sets(base: [CapaMatch], tgt: [CapaMatch], key: std.crypto.SipK
     (added, removed)
 }
 
-pub fn build_dossier_diff_html(
+priv fn diff_taint_sets(base: [TaintFinding], tgt: [TaintFinding], key: std.crypto.SipKey) -> (Vec<TaintFinding>, Vec<TaintFinding>) {
+    let sb: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    let st: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    for t in base {
+        let k = "${t.rule_id}|${t.sink}|${t.arg_index}|${t.source}"
+        if !sb.contains_str(k) { sb.insert(k, true) }
+    }
+    for t in tgt {
+        let k = "${t.rule_id}|${t.sink}|${t.arg_index}|${t.source}"
+        if !st.contains_str(k) { st.insert(k, true) }
+    }
+    let added: Vec<TaintFinding> = []
+    let removed: Vec<TaintFinding> = []
+    for t in tgt {
+        if !sb.contains_str("${t.rule_id}|${t.sink}|${t.arg_index}|${t.source}") { added.push(t.clone()) }
+    }
+    for t in base {
+        if !st.contains_str("${t.rule_id}|${t.sink}|${t.arg_index}|${t.source}") { removed.push(t.clone()) }
+    }
+    (added, removed)
+}
+
+pub fn build_dossier_diff_html_with_taint(
     info_a: BinaryInfo,
     info_b: BinaryInfo,
     d: BinDiffReport,
     added_findings: [AuditFinding],
     removed_findings: [AuditFinding],
     added_caps: [CapaMatch],
-    removed_caps: [CapaMatch]
+    removed_caps: [CapaMatch],
+    added_taint: [TaintFinding],
+    removed_taint: [TaintFinding]
 ) -> str {
     let out = std.bytes.Bytes.new()
     let pa = html_escape(info_a.path)
@@ -334,6 +393,21 @@ pub fn build_dossier_diff_html(
     }
     out.push_str("</div>")
 
+    out.push_str("<div class=\"card\"><h2>Dataflow Taint Deltas (+${added_taint.len()} / -${removed_taint.len()})</h2>")
+    if added_taint.len() == 0u64 && removed_taint.len() == 0u64 {
+        out.push_str("<div class=\"muted\">No dataflow taint finding deltas.</div>")
+    } else {
+        out.push_str("<table><thead><tr><th>Delta</th><th>Rule</th><th>CWE</th><th>Sink</th><th>Source</th></tr></thead><tbody>")
+        for tf in added_taint {
+            out.push_str("<tr><td class=\"rm\">+NEW</td><td>${html_escape(tf.rule_id)}</td><td>${html_escape(tf.cwe)}</td><td>${html_escape(tf.sink)}(arg${tf.arg_index})</td><td>${html_escape(tf.provenance)}: ${html_escape(tf.source)}</td></tr>")
+        }
+        for tf in removed_taint {
+            out.push_str("<tr><td class=\"add\">-FIXED</td><td>${html_escape(tf.rule_id)}</td><td>${html_escape(tf.cwe)}</td><td>${html_escape(tf.sink)}(arg${tf.arg_index})</td><td>${html_escape(tf.provenance)}: ${html_escape(tf.source)}</td></tr>")
+        }
+        out.push_str("</tbody></table>")
+    }
+    out.push_str("</div>")
+
     out.push_str("<div class=\"card\"><h2>Mitigation &amp; Import Deltas</h2>")
     if d.mitigation_changes.len() == 0u64 && d.added_imports.len() == 0u64 && d.removed_imports.len() == 0u64 {
         out.push_str("<div class=\"muted\">No mitigation or import deltas.</div>")
@@ -364,6 +438,18 @@ pub fn build_dossier_diff_html(
     std.text.from_utf8_lossy(out.view_of())
 }
 
+pub fn build_dossier_diff_html(
+    info_a: BinaryInfo,
+    info_b: BinaryInfo,
+    d: BinDiffReport,
+    added_findings: [AuditFinding],
+    removed_findings: [AuditFinding],
+    added_caps: [CapaMatch],
+    removed_caps: [CapaMatch]
+) -> str {
+    build_dossier_diff_html_with_taint(info_a, info_b, d, added_findings, removed_findings, added_caps, removed_caps, [], [])
+}
+
 pub fn bray_dossier_diff_out(base_b: [u8], base_path: str, tgt_b: [u8], tgt_path: str, as_json: bool) -> str {
     let info_a = inspect_bytes(base_b, base_path)
     let info_b = inspect_bytes(tgt_b, tgt_path)
@@ -373,10 +459,13 @@ pub fn bray_dossier_diff_out(base_b: [u8], base_path: str, tgt_b: [u8], tgt_path
     let fb = audit_binary(info_b, sigs_b.view_of())
     let ca = infer_capabilities(info_a, sigs_a.view_of())
     let cb = infer_capabilities(info_b, sigs_b.view_of())
+    let ta = collect_taint_for_dossier(base_b, info_a, base_path)
+    let tb = collect_taint_for_dossier(tgt_b, info_b, tgt_path)
     let d = diff_binaries(base_b, tgt_b, base_path, tgt_path)
     let key = derive_sip_key_bytes("bloodray.dossier.diff", base_b)
     let fd = diff_findings_sets(fa.view_of(), fb.view_of(), key)
     let cd = diff_caps_sets(ca.view_of(), cb.view_of(), key)
+    let td = diff_taint_sets(ta.view_of(), tb.view_of(), key)
     if as_json {
         let out = std.bytes.Bytes.new()
         out.push_byte(123u8)
@@ -392,8 +481,10 @@ pub fn bray_dossier_diff_out(base_b: [u8], base_path: str, tgt_b: [u8], tgt_path
         push_kv_u64(mut out, "removed_findings", fd.1.len(), true)
         push_kv_u64(mut out, "added_capabilities", cd.0.len(), true)
         push_kv_u64(mut out, "removed_capabilities", cd.1.len(), true)
+        push_kv_u64(mut out, "added_taint_findings", td.0.len(), true)
+        push_kv_u64(mut out, "removed_taint_findings", td.1.len(), true)
         out.push_byte(125u8)
         return std.text.from_utf8_lossy(out.view_of())
     }
-    build_dossier_diff_html(info_a, info_b, d, fd.0.view_of(), fd.1.view_of(), cd.0.view_of(), cd.1.view_of())
+    build_dossier_diff_html_with_taint(info_a, info_b, d, fd.0.view_of(), fd.1.view_of(), cd.0.view_of(), cd.1.view_of(), td.0.view_of(), td.1.view_of())
 }

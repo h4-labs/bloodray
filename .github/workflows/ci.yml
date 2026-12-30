@@ -54,6 +54,7 @@ jobs:
           python3 scripts/oracle_x86_64.py ./bloodray
           python3 scripts/oracle_cross_arch.py ./bloodray
           python3 scripts/oracle_emulate_cross.py ./bloodray
+          python3 scripts/oracle_taint_cross.py ./bloodray
 
       - name: MCP stdio JSON-RPC server end-to-end check
         run: python3 scripts/test_mcp_stdio.py ./bloodray
