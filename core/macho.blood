@@ -256,6 +256,14 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
             let min = (minos >> 8u32) & 0xffu32
             let pat = minos & 0xffu32
             info.abi_tag = "$pname $maj.$min.$pat"
+        } else if (cmd == 0x24u32 || cmd == 0x25u32) && cmdsize >= 16u64 && info.abi_tag.len() == 0u64 {
+            // LC_VERSION_MIN_MACOSX / LC_VERSION_MIN_IPHONEOS
+            let ver = rd_u32(b, pos + 8u64, le) ?? 0u32
+            let pname = if cmd == 0x24u32 { "macOS" } else { "iOS" }
+            let maj = (ver >> 16u32) & 0xffffu32
+            let min = (ver >> 8u32) & 0xffu32
+            let pat = ver & 0xffu32
+            info.abi_tag = "$pname $maj.$min.$pat"
         } else if cmd == 0x02u32 && cmdsize >= 24u64 {
             // LC_SYMTAB
             symoff = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()

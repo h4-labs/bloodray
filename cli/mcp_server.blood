@@ -105,8 +105,8 @@ priv fn extract_id_raw(root: std.json.Cursor) -> (str, bool) {
 
 priv fn tools_list_json() -> str {
     let p_file = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to ELF/PE/Mach-O/WASM binary\"}},\"required\":[\"path\"]}"
-    let p_code = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to binary\"},\"section\":{\"type\":\"string\",\"description\":\"Optional section name or raw\"},\"arch\":{\"type\":\"string\",\"description\":\"Optional arch override for raw mode: x86_64|aarch64|riscv64\"},\"count\":{\"type\":\"integer\",\"description\":\"Max instructions\"}},\"required\":[\"path\"]}"
-    let p_cfg = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to binary\"},\"section\":{\"type\":\"string\"},\"arch\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"},\"format\":{\"type\":\"string\",\"description\":\"json|dot|mermaid\"}},\"required\":[\"path\"]}"
+    let p_code = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to binary\"},\"section\":{\"type\":\"string\",\"description\":\"Optional section name or raw\"},\"func\":{\"type\":\"string\",\"description\":\"Optional function name, demangled name, or 0xVA resolved via symbols/.eh_frame/Go pclntab\"},\"arch\":{\"type\":\"string\",\"description\":\"Optional arch override for raw mode: x86_64|aarch64|riscv64\"},\"count\":{\"type\":\"integer\",\"description\":\"Max instructions\"}},\"required\":[\"path\"]}"
+    let p_cfg = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to binary\"},\"section\":{\"type\":\"string\"},\"func\":{\"type\":\"string\",\"description\":\"Optional function name or 0xVA\"},\"arch\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"},\"format\":{\"type\":\"string\",\"description\":\"json|dot|mermaid\"}},\"required\":[\"path\"]}"
     let p_str = "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"min_len\":{\"type\":\"integer\"},\"count\":{\"type\":\"integer\"}},\"required\":[\"path\"]}"
     let p_diff = "{\"type\":\"object\",\"properties\":{\"path_a\":{\"type\":\"string\"},\"path_b\":{\"type\":\"string\"}},\"required\":[\"path_a\",\"path_b\"]}"
     let p_dem = "{\"type\":\"object\",\"properties\":{\"symbol\":{\"type\":\"string\",\"description\":\"Itanium C++, Rust legacy (_ZN), or Rust v0 (_R) symbol\"}},\"required\":[\"symbol\"]}"
@@ -165,17 +165,36 @@ priv fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.F
     }
     let data = mcp_read_bytes(path) ?? { mcp_tool_text(id_raw, "failed to read $path", true); return }
     let sec = json_str_or(args, "section", "")
+    let func_q = json_str_or(args, "func", "")
     let arch = json_str_or(args, "arch", "")
     let cnt = json_u64_or(args, "count", 256u64)
     let fmt = json_str_or(args, "format", "json")
 
     match tname {
         "bray_inspect" => mcp_tool_text(id_raw, bray_inspect_json(data.view_of(), path), false)
-        "bray_disasm" => mcp_tool_text(id_raw, bray_disasm_section_arch(data.view_of(), path, sec, .None, cnt, true, arch), false)
-        "bray_cfg" => mcp_tool_text(id_raw, bray_cfg_out_arch(data.view_of(), path, sec, cnt, fmt, arch), false)
+        "bray_disasm" => {
+            if func_q.len() > 0u64 {
+                mcp_tool_text(id_raw, bray_func_disasm(data.view_of(), path, func_q, cnt, true), false)
+            } else {
+                mcp_tool_text(id_raw, bray_disasm_section_arch(data.view_of(), path, sec, .None, cnt, true, arch), false)
+            }
+        }
+        "bray_cfg" => {
+            if func_q.len() > 0u64 {
+                mcp_tool_text(id_raw, bray_func_flow_graph(data.view_of(), path, func_q, cnt, fmt), false)
+            } else {
+                mcp_tool_text(id_raw, bray_cfg_out_arch(data.view_of(), path, sec, cnt, fmt, arch), false)
+            }
+        }
         "bray_xrefs" => mcp_tool_text(id_raw, bray_xrefs_json(data.view_of(), path, sec, cnt), false)
         "bray_callgraph" => mcp_tool_text(id_raw, bray_callgraph_out(data.view_of(), path, sec, cnt, fmt), false)
-        "bray_ir" => mcp_tool_text(id_raw, bray_ir_out(data.view_of(), path, sec, cnt, true), false)
+        "bray_ir" => {
+            if func_q.len() > 0u64 {
+                mcp_tool_text(id_raw, bray_func_decompile(data.view_of(), path, func_q, cnt, true), false)
+            } else {
+                mcp_tool_text(id_raw, bray_ir_out(data.view_of(), path, sec, cnt, true), false)
+            }
+        }
         "bray_strings" => {
             let ml = json_u64_or(args, "min_len", 4u64)
             mcp_tool_text(id_raw, bray_strings_json(data.view_of(), path, ml, cnt), false)

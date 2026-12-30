@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0
+- Added **function-scoped analysis (`--func <name|demangled|0xVA>`)** across `disasm`, `cfg`, `ir`, `decompile`, and MCP (`bray_disasm`, `bray_cfg`, `bray_ir`), resolving exact function boundaries from ELF `.eh_frame`, Go `pclntab`, symbol tables, and WASM `name` sections (`resolve_symbol_range`).
+- Added Mach-O `LC_VERSION_MIN_MACOSX` / `LC_VERSION_MIN_IPHONEOS` fallback in `core/macho.blood`.
+- Added unit tests for `resolve_symbol_range` (`47/47` tests, `17/17 × 200` seeds = `3,400` adversarial cases).
+
 ## 1.9.0
 - Upgraded `core/macho.blood` with `LC_UUID` (canonical dashed UUID -> `build_id`), `LC_LOAD_DYLINKER` (`interp`), and `LC_BUILD_VERSION` (platform + `minos` -> `abi_tag`).
 - Upgraded `core/notes.blood` with ELF `.gnu_debuglink` recovery (debug file name + CRC32 -> `pdb_path`).
