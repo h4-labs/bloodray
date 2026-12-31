@@ -1109,6 +1109,7 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
         match pe_rva_to_offset(info.sections.view_of(), exp_dd.0, size_of_headers) {
             .Some(eo) => {
                 if range_ok(b.len(), eo, 40u64) {
+                    let exp_ts = rd_u32_le(b, eo + 4u64) ?? 0u32
                     let name_rva = (rd_u32_le(b, eo + 12u64) ?? 0u32).to_u64()
                     let num_funcs = (rd_u32_le(b, eo + 20u64) ?? 0u32).to_u64()
                     let num_names = (rd_u32_le(b, eo + 24u64) ?? 0u32).to_u64()
@@ -1118,6 +1119,7 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
                     let funcs_off: Option<u64> = if funcs_rva > 0u64 { pe_rva_to_offset(info.sections.view_of(), funcs_rva, size_of_headers) } else { .None }
                     let ords_off: Option<u64> = if ords_rva > 0u64 { pe_rva_to_offset(info.sections.view_of(), ords_rva, size_of_headers) } else { .None }
                     let exp_end = std.u64.wrapping_add(exp_dd.0, exp_dd.1)
+                    let fwd_cnt: u64 = 0u64
                     match pe_rva_to_offset(info.sections.view_of(), name_rva, size_of_headers) {
                         .Some(no) => info.soname = rd_cstr(b, no, 128u64)
                         .None => {}
@@ -1151,6 +1153,7 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
                                             }
                                             let is_fwd = fn_rva >= exp_dd.0 && fn_rva < exp_end && exp_end > exp_dd.0
                                             if is_fwd {
+                                                fwd_cnt += 1u64
                                                 let fwd_tgt = match pe_rva_to_offset(info.sections.view_of(), fn_rva, size_of_headers) {
                                                     .Some(fdo) => rd_cstr(b, fdo, 128u64)
                                                     .None => ""
@@ -1179,6 +1182,10 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
                             }
                         }
                         .None => {}
+                    }
+                    let ord_only = if num_funcs > num_names { num_funcs - num_names } else { 0u64 }
+                    if num_funcs > 0u64 || num_names > 0u64 {
+                        info.mitigations.notes.push("PE exports: $num_names named, $ord_only ordinal-only, $fwd_cnt forwarded (ts=${hex_u64_w(exp_ts.to_u64(), 8u64)})")
                     }
                 }
             }

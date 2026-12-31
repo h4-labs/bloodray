@@ -123,7 +123,7 @@ priv fn tools_list_json() -> str {
     out.push_str("{\"name\":\"bray_ir\",\"description\":\"Lift machine code to typed Micro-IR and C-like pseudocode.\",\"inputSchema\":$p_code},")
     out.push_str("{\"name\":\"bray_strings\",\"description\":\"Extract and classify ASCII and UTF-16LE strings.\",\"inputSchema\":$p_str},")
     out.push_str("{\"name\":\"bray_sigs\",\"description\":\"Scan for XOR-masked cryptographic, packer, and compiler signatures.\",\"inputSchema\":$p_file},")
-    out.push_str("{\"name\":\"bray_audit\",\"description\":\"Run 22-rule binary security audit emitting OASIS SARIF 2.1.0 JSON.\",\"inputSchema\":$p_file},")
+    out.push_str("{\"name\":\"bray_audit\",\"description\":\"Run 24-rule binary security audit emitting OASIS SARIF 2.1.0 JSON.\",\"inputSchema\":$p_file},")
     out.push_str("{\"name\":\"bray_diff\",\"description\":\"Structural BinDiff comparing imports, sections, mitigations, and mnemonic 3-gram similarity.\",\"inputSchema\":$p_diff},")
     out.push_str("{\"name\":\"bray_demangle\",\"description\":\"Demangle Itanium C++ (_Z), Rust legacy (_ZN), and Rust v0 (_R) symbols.\",\"inputSchema\":$p_dem},")
     out.push_str("{\"name\":\"bray_scan_yara\",\"description\":\"Scan binary using hex+wildcard patterns or a multi-rule YARA-subset file.\",\"inputSchema\":$p_yara},")

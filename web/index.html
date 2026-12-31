@@ -987,11 +987,18 @@
       const dlWarn = (info.warnings || []).find((w) => w.includes("delay-loaded"));
       const tlsWarn = (info.warnings || []).find((w) => w.includes("PE defines TLS directory"));
       const manWarn = (info.warnings || []).find((w) => w.startsWith("PE manifest requests elevation:"));
-      const manNote = !manWarn ? ((info.mitigations && info.mitigations.notes) || []).find((n) => n.startsWith("PE manifest: ")) : null;
-      const initNote = ((info.mitigations && info.mitigations.notes) || []).find((n) => n.startsWith("ELF pre-entry constructors:") || n.startsWith("Mach-O __mod_init_func:"));
+      const notes = (info.mitigations && info.mitigations.notes) || [];
+      const manNote = !manWarn ? notes.find((n) => n.startsWith("PE manifest: ")) : null;
+      const initNote = notes.find((n) => n.startsWith("ELF pre-entry constructors:") || n.startsWith("Mach-O __mod_init_func:"));
+      const finiNote = notes.find((n) => n.startsWith("ELF exit destructors:") || n.startsWith("Mach-O __mod_term_func:"));
+      const richNote = notes.find((n) => n.startsWith("PE Rich header:"));
+      const gcfNote = notes.find((n) => n.startsWith("LoadConfig: GuardCF table"));
+      const expNote = notes.find((n) => n.startsWith("PE exports:"));
+      const weakDylibNote = notes.find((n) => n.startsWith("Mach-O LC_LOAD_WEAK_DYLIB:") || n.startsWith("Mach-O LC_REEXPORT_DYLIB:"));
       const clrWarn = (info.warnings || []).find((w) => w.startsWith("PE CLR/.NET assembly"));
+      const clrMixWarn = (info.warnings || []).find((w) => w.startsWith("PE CLR/.NET mixed-mode"));
       const verWarns = (info.warnings || []).filter((w) => w.startsWith("PE version: "));
-      if (goWarn || ehWarn || pdWarn || dlWarn || tlsWarn || manWarn || manNote || initNote || clrWarn || verWarns.length) {
+      if (goWarn || ehWarn || pdWarn || dlWarn || tlsWarn || manWarn || manNote || initNote || finiNote || richNote || gcfNote || expNote || weakDylibNote || clrWarn || clrMixWarn || verWarns.length) {
         const badgeRow = [];
         if (goWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#bc8cff;border-color:rgba(188,140,255,.5);margin-right:8px", text: `Go pclntab: ${goWarn}` }));
         if (ehWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#79c0ff;border-color:rgba(121,192,255,.5);margin-right:8px", text: `.eh_frame: ${ehWarn}` }));
@@ -1001,7 +1008,13 @@
         if (manWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#f85149;border-color:rgba(248,81,73,.5);margin-right:8px", text: manWarn }));
         else if (manNote) badgeRow.push(el("span", { class: "badge info", style: "color:#3fb950;border-color:rgba(63,185,80,.5);margin-right:8px", text: manNote }));
         if (initNote) badgeRow.push(el("span", { class: "badge info", style: "color:#bc8cff;border-color:rgba(188,140,255,.5);margin-right:8px", text: initNote }));
+        if (finiNote) badgeRow.push(el("span", { class: "badge info", style: "color:#8b9bb4;border-color:rgba(139,155,180,.5);margin-right:8px", text: finiNote }));
+        if (richNote) badgeRow.push(el("span", { class: "badge info", style: "color:#79c0ff;border-color:rgba(121,192,255,.5);margin-right:8px", text: richNote }));
+        if (gcfNote) badgeRow.push(el("span", { class: "badge info", style: "color:#3fb950;border-color:rgba(63,185,80,.5);margin-right:8px", text: gcfNote }));
+        if (expNote) badgeRow.push(el("span", { class: "badge info", style: "color:#58a6ff;border-color:rgba(88,166,255,.5);margin-right:8px", text: expNote }));
+        if (weakDylibNote) badgeRow.push(el("span", { class: "badge info", style: "color:#d29922;border-color:rgba(210,153,34,.5);margin-right:8px", text: weakDylibNote }));
         if (clrWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#58a6ff;border-color:rgba(88,166,255,.5);margin-right:8px", text: clrWarn }));
+        if (clrMixWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#f85149;border-color:rgba(248,81,73,.5);margin-right:8px", text: clrMixWarn }));
         for (const vw of verWarns.slice(0, 6)) {
           badgeRow.push(el("span", { class: "badge info", style: "color:#3fb950;border-color:rgba(63,185,80,.5);margin-right:8px", text: vw.slice(12) }));
         }
@@ -1806,7 +1819,7 @@
       loadBinaryA(makeSyntheticElf(0x400100, 3, 6, true), "demo-pie.elf64");
     }
 
-    const demoBtnIds = ["demoPie", "demoWeak", "demoArm64", "demoRv64", "demoWasm", "demoXor", "demoA64Xor", "demoRv64Xor", "demoTaint", "demoSelf"];
+    const demoBtnIds = ["demoPie", "demoWeak", "demoArm64", "demoRv64", "demoWasm", "demoXor", "demoA64Xor", "demoRv64Xor", "demoTaint", "demoPe64", "demoSelf"];
     function setDemoActive(id) {
       for (const k of demoBtnIds) {
         const elBtn = document.getElementById(k);
