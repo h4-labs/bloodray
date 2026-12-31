@@ -317,6 +317,21 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
     }
     capa_push(mut out, CapaSpec { id: "CAPA020", technique_id: "T1027.002", tactic: "defense-evasion", name: "PE TLS directory pre-entry callback surface", confidence: "low" }, ev20)
 
+    // CAPA021 — Elevated UAC Manifest (T1548.002)
+    let ev21: Vec<str> = []
+    for w in info.warnings {
+        if w.contains("PE manifest requests elevation:") { push_unique_capped(mut ev21, "pe:rt_manifest_elevation", 12u64) }
+    }
+    capa_push(mut out, CapaSpec { id: "CAPA021", technique_id: "T1548.002", tactic: "privilege-escalation", name: "Elevated execution level requested in RT_MANIFEST", confidence: "medium" }, ev21)
+
+    // CAPA022 — Cross-Format Pre-Entry Constructors (T1037)
+    let ev22: Vec<str> = []
+    for n in info.mitigations.notes {
+        if n.contains("ELF pre-entry constructors:") { push_unique_capped(mut ev22, "elf:init_array", 12u64) }
+        if n.contains("Mach-O __mod_init_func:") { push_unique_capped(mut ev22, "macho:mod_init_func", 12u64) }
+    }
+    capa_push(mut out, CapaSpec { id: "CAPA022", technique_id: "T1037", tactic: "persistence", name: "Pre-entry constructor table executes before main()", confidence: "low" }, ev22)
+
     out
 }
 

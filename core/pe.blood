@@ -451,6 +451,68 @@ pub fn pe_parse_delay_imports(
     added
 }
 
+priv fn pe_parse_guard_cf_table(
+    b: [u8],
+    tbl_va: u64,
+    count: u64,
+    gf: u32,
+    hdr_sz: u64,
+    mut info: BinaryInfo
+) -> u64 {
+    if count == 0u64 || tbl_va <= info.image_base { return 0u64 }
+    let tbl_rva = tbl_va - info.image_base
+    let tbl_off = pe_rva_to_offset(info.sections.view_of(), tbl_rva, hdr_sz) ?? { return 0u64 }
+    let stride = 4u64 + ((gf >> 28u32) & 0xfu32).to_u64()
+    if stride < 4u64 || stride > 19u64 { return 0u64 }
+    let seen = std.SecureMap.with_key<str, bool>(derive_sip_key_bytes("bloodray.pe.guard_cf", b))
+    for sym in info.symbols {
+        if sym.vaddr > 0u64 { seen.insert(hex_u64(sym.vaddr), true) }
+    }
+    let lim = if count < 256u64 { count } else { 256u64 }
+    let valid: u64 = 0u64
+    let added: u64 = 0u64
+    for i in 0..lim {
+        let eo = tbl_off + i * stride
+        if !range_ok(b.len(), eo, 4u64) { break }
+        let fn_rva = (rd_u32_le(b, eo) ?? 0u32).to_u64()
+        if fn_rva == 0u64 { continue }
+        let sec_name = ""
+        let is_exec = false
+        for sec in info.sections {
+            if sec.perms.contains("x") && fn_rva >= sec.vaddr && fn_rva < sec.vaddr + sec.size {
+                is_exec = true
+                sec_name = sec.name.clone()
+                break
+            }
+        }
+        if !is_exec { continue }
+        valid += 1u64
+        let fn_va = std.u64.wrapping_add(info.image_base, fn_rva)
+        let pk = hex_u64(fn_va)
+        if !seen.contains_str(pk) {
+            seen.insert(pk, true)
+            if info.symbols.len() < MAX_SYMBOLS {
+                info.symbols.push(Symbol {
+                    name: "cfg_fn_$added"
+                    vaddr: fn_va
+                    size: 0u64
+                    bind: "CFG"
+                    sym_type: "FUNC"
+                    section: sec_name
+                    is_import: false
+                    is_export: false
+                    is_dynamic: false
+                })
+                added += 1u64
+            }
+        }
+    }
+    if valid > 0u64 {
+        info.mitigations.notes.push("LoadConfig: GuardCF table has $count target(s), $valid exec checked (stride=${stride}B)")
+    }
+    added
+}
+
 pub fn pe_parse_load_config(
     b: [u8],
     lc_rva: u64,
@@ -482,6 +544,9 @@ pub fn pe_parse_load_config(
             }
             if (gf & 0x00000400u32) != 0u32 {
                 info.mitigations.notes.push("LoadConfig: CF function table present")
+                let tbl_va = rd_u64_le(b, off + 128u64) ?? 0u64
+                let tbl_cnt = rd_u64_le(b, off + 136u64) ?? 0u64
+                let _ = pe_parse_guard_cf_table(b, tbl_va, tbl_cnt, gf, hdr_sz, mut info)
             }
             if (gf & 0x00004000u32) != 0u32 {
                 info.mitigations.notes.push("LoadConfig: CF export suppression info present")
@@ -509,6 +574,9 @@ pub fn pe_parse_load_config(
             }
             if (gf & 0x00000400u32) != 0u32 {
                 info.mitigations.notes.push("LoadConfig: CF function table present")
+                let tbl_va = (rd_u32_le(b, off + 80u64) ?? 0u32).to_u64()
+                let tbl_cnt = (rd_u32_le(b, off + 84u64) ?? 0u32).to_u64()
+                let _ = pe_parse_guard_cf_table(b, tbl_va, tbl_cnt, gf, hdr_sz, mut info)
             }
             if (gf & 0x00020000u32) != 0u32 {
                 info.mitigations.notes.push("LoadConfig: RFG instrumented (RF_INSTRUMENTED)")

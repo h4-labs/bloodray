@@ -2886,3 +2886,58 @@ test "property: pe clr header parser survives arbitrary bytes" (seed: u64, mut r
     let _ = pe_parse_rich_entries(raw.view_of(), raw.len(), mut info)
     assert true
 }
+
+test "pe load_config recovers GuardCFFunctionTable targets with stride and skips non-exec" {
+    let img = std.bytes.Bytes.new()
+    for _ in 0..0x200u64 { img.push_byte(0u8) }
+    // LoadConfig64 at file offset 0x00 (RVA 0x1000)
+    img.put_u32_le(0x00u64, 0x94u32)                 // Size = 148
+    img.put_u64_le(0x58u64, 0x140004000u64)         // SecurityCookie
+    img.put_u64_le(0x80u64, 0x1400010a0u64)         // GuardCFFunctionTable VA (offset 0xa0)
+    img.put_u64_le(0x88u64, 3u64)                   // GuardCFFunctionCount = 3
+    img.put_u32_le(0x90u64, 0x10000500u32)          // CF_INSTRUMENTED | CF_FUNCTION_TABLE_PRESENT | extra=1B (stride=5)
+    // Entry 0 (offset 0xa0): RVA 0x2010 (exec)
+    img.put_u32_le(0xa0u64, 0x2010u32)
+    // Entry 1 (offset 0xa5): RVA 0x2020 (exec, already named -> deduped)
+    img.put_u32_le(0xa5u64, 0x2020u32)
+    // Entry 2 (offset 0xaa): RVA 0x1050 (non-exec -> skipped)
+    img.put_u32_le(0xaau64, 0x1050u32)
+    let info = empty_binary_info("cfg.exe", img.len(), "0", "pe32+", "")
+    info.image_base = 0x140000000u64
+    info.sections.push(Section { name: ".rdata", sec_type: "DATA", flags: 0x40000040u64, perms: "r--", vaddr: 0x1000u64, offset: 0x00u64, size: 0x200u64, entsize: 0u64, entropy_milli: 0u64 })
+    info.sections.push(Section { name: ".text", sec_type: "CODE", flags: 0x60000020u64, perms: "r-x", vaddr: 0x2000u64, offset: 0x100u64, size: 0x100u64, entsize: 0u64, entropy_milli: 0u64 })
+    info.symbols.push(Symbol { name: "known_fn", vaddr: 0x140002020u64, size: 16u64, bind: "PDATA", sym_type: "FUNC", section: ".text", is_import: false, is_export: false, is_dynamic: false })
+    let flags = pe_parse_load_config(img.view_of(), 0x1000u64, 0x94u64, 0u64, true, mut info)
+    assert flags.0 && flags.1
+    assert info.symbols.len() == 2u64
+    assert info.symbols[1].name == "cfg_fn_0" && info.symbols[1].vaddr == 0x140002010u64 && info.symbols[1].bind == "CFG"
+    let saw_note = false
+    for n in info.mitigations.notes { if n.contains("stride=5B") && n.contains("2 exec checked") { saw_note = true } }
+    assert saw_note
+}
+
+test "capa CAPA021 detects elevated RT_MANIFEST and CAPA022 detects pre-entry constructors" {
+    let pe_info = empty_binary_info("uac.exe", 512u64, "0", "pe32+", "")
+    pe_info.warnings.push("PE manifest requests elevation: level=requireAdministrator uiAccess=false")
+    let cpe = infer_capabilities(pe_info, [])
+    let saw_21 = false
+    for c in cpe { if c.id == "CAPA021" && c.technique_id == "T1548.002" { saw_21 = true } }
+    assert saw_21
+
+    let elf_info = empty_binary_info("ctor.elf", 512u64, "0", "elf64", "")
+    elf_info.mitigations.notes.push("ELF pre-entry constructors: 2 handler(s) in .init_array/.preinit_array")
+    let celf = infer_capabilities(elf_info, [])
+    let saw_22 = false
+    for c in celf { if c.id == "CAPA022" && c.technique_id == "T1037" { saw_22 = true } }
+    assert saw_22
+}
+
+test "property: pe guard cf table parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(200u64)
+    let info = empty_binary_info("fuzz_cfg.exe", raw.len(), "seed", "pe32+", "")
+    info.image_base = 0x140000000u64
+    info.sections.push(Section { name: ".rdata", sec_type: "DATA", flags: 0x40000040u64, perms: "r--", vaddr: 0x1000u64, offset: 0u64, size: raw.len(), entsize: 0u64, entropy_milli: 0u64 })
+    info.sections.push(Section { name: ".text", sec_type: "CODE", flags: 0x60000020u64, perms: "r-x", vaddr: 0x2000u64, offset: 0u64, size: 0x10000u64, entsize: 0u64, entropy_milli: 0u64 })
+    let _ = pe_parse_load_config(raw.view_of(), 0x1000u64 + (seed & 0x3fu64), raw.len(), 0u64, (seed & 1u64) == 0u64, mut info)
+    assert info.symbols.len() <= 256u64
+}
