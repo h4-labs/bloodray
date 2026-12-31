@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run Blood Scanner
-        uses: hashgraph-online/blood-scanner@7c09d86fb0c751c02025d5269734dcb15dc9d79f # v0.17.0
+        uses: hashgraph-online/blood-scanner@08f16d57065b7aef035bb7bd31ad53810d2563e6 # v0.19.0
         with:
           min-score: "85"
           fail-on-severity: "high"

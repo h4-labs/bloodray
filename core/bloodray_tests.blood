@@ -2651,3 +2651,50 @@ test "property: pe rt_manifest parser survives arbitrary bytes" (seed: u64, mut 
     let _ = pe_parse_manifest(raw.view_of(), 0x3000u64, raw.len() - off, 0u64, mut info)
     assert info.warnings.len() <= 2u64
 }
+
+test "pe arm64 .pdata parses packed and xdata entries and skips invalid flags" {
+    let img: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0..0x240u64 { img.push_byte(0u8) }
+    // Entry 0 (off 0x100): packed flag=1, FunctionLength=5 (20 bytes) at RVA 0x1008
+    img.put_u32_le(0x100u64, 0x1008u32)
+    img.put_u32_le(0x104u64, (5u32 << 2u32) | 1u32)
+    // Entry 1 (off 0x108): xdata flag=0 pointing to RVA 0x2080 (off 0x180), w0: FunctionLength=16 (64 bytes), vers=0
+    img.put_u32_le(0x108u64, 0x1020u32)
+    img.put_u32_le(0x10cu64, 0x2080u32)
+    img.put_u32_le(0x180u64, 16u32)
+    // Entry 2 (off 0x110): invalid flag=3 -> skipped
+    img.put_u32_le(0x110u64, 0x1060u32)
+    img.put_u32_le(0x114u64, (4u32 << 2u32) | 3u32)
+    // Entry 3 (off 0x118): non-exec RVA 0x2000 -> skipped
+    img.put_u32_le(0x118u64, 0x2000u32)
+    img.put_u32_le(0x11cu64, (4u32 << 2u32) | 1u32)
+    // Entry 4 (off 0x120): xdata with vers=1 -> skipped
+    img.put_u32_le(0x120u64, 0x1080u32)
+    img.put_u32_le(0x124u64, 0x2090u32)
+    img.put_u32_le(0x190u64, (1u32 << 18u32) | 8u32)
+    // Entry 5 (off 0x128): unaligned begin_rva 0x1002 -> skipped
+    img.put_u32_le(0x128u64, 0x1002u32)
+    img.put_u32_le(0x12cu64, (4u32 << 2u32) | 1u32)
+
+    let info = empty_binary_info("arm64.exe", img.len(), "0", "pe32+", "")
+    info.arch = "aarch64"
+    info.image_base = 0x140000000u64
+    info.sections.push(Section { name: ".text", sec_type: "COFF_SEC", flags: 0x60000020u64, perms: "r-x", vaddr: 0x1000u64, offset: 0x200u64, size: 0x200u64, entsize: 0x200u64, entropy_milli: 0u64 })
+    info.sections.push(Section { name: ".pdata", sec_type: "COFF_SEC", flags: 0x40000040u64, perms: "r--", vaddr: 0x2000u64, offset: 0x100u64, size: 0x100u64, entsize: 0x100u64, entropy_milli: 0u64 })
+    let n = pe_parse_arm64_pdata_funcs(img.view_of(), 0x2000u64, 48u64, 0x100u64, mut info)
+    assert n == 2u64
+    assert info.symbols.len() == 2u64
+    assert info.symbols[0].vaddr == 0x140001008u64 && info.symbols[0].size == 20u64 && info.symbols[0].bind == "PDATA"
+    assert info.symbols[1].vaddr == 0x140001020u64 && info.symbols[1].size == 64u64 && info.symbols[1].bind == "PDATA"
+}
+
+test "property: pe arm64 pdata parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(224u64)
+    let info = empty_binary_info("fuzz_arm64.exe", raw.len(), "seed", "pe32+", "")
+    info.arch = "aarch64"
+    info.image_base = 0x140000000u64
+    info.sections.push(Section { name: ".text", sec_type: "COFF_SEC", flags: 0x60000020u64, perms: "r-x", vaddr: 0x1000u64, offset: 0u64, size: raw.len(), entsize: raw.len(), entropy_milli: 0u64 })
+    let off = if raw.len() > 0u64 { seed % raw.len() } else { 0u64 }
+    let _ = pe_parse_arm64_pdata_funcs(raw.view_of(), 0x1000u64, raw.len() - off, 0u64, mut info)
+    assert info.symbols.len() <= 2048u64
+}
