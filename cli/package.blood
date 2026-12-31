@@ -1,6 +1,6 @@
 Package {
     name: "bloodray"
-    version: "7.6.0"
+    version: "7.7.0"
     entry: "main"
     deps: [
         Dep { name: "bloodray_core", source: .Path { path: "../core" }, caps: [] }

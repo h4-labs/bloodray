@@ -125,6 +125,7 @@ pub fn audit_binary(info: BinaryInfo, sigs: [SigMatch]) -> Vec<AuditFinding> {
         }
     }
     let saw_weak_or_reexp = false
+    let saw_up_or_lazy = false
     for n in m.notes {
         if n.contains("ELF pre-entry constructors:") || n.contains("Mach-O __mod_init_func:") {
             add_finding(mut findings, AuditFinding { rule_id: "BRAY022", level: "note", title: "Pre-entry constructor table", message: n.clone(), location: loc.clone() })
@@ -132,6 +133,10 @@ pub fn audit_binary(info: BinaryInfo, sigs: [SigMatch]) -> Vec<AuditFinding> {
         if !saw_weak_or_reexp && (n.contains("Mach-O LC_LOAD_WEAK_DYLIB:") || n.contains("Mach-O LC_REEXPORT_DYLIB:")) {
             saw_weak_or_reexp = true
             add_finding(mut findings, AuditFinding { rule_id: "BRAY024", level: "note", title: "Weak or re-exported Mach-O dylib", message: n.clone(), location: loc.clone() })
+        }
+        if !saw_up_or_lazy && (n.contains("Mach-O LC_LOAD_UPWARD_DYLIB:") || n.contains("Mach-O LC_LAZY_LOAD_DYLIB:")) {
+            saw_up_or_lazy = true
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY031", level: "note", title: "Upward or lazy Mach-O dylib load", message: n.clone(), location: loc.clone() })
         }
         if n.contains("ELF DT_FLAGS_1:") && (n.contains("DF_1_INITFIRST") || n.contains("DF_1_INTERPOSE")) {
             add_finding(mut findings, AuditFinding { rule_id: "BRAY025", level: "warning", title: "ELF loader interpose or init-first flag", message: n.clone(), location: loc.clone() })
@@ -211,6 +216,7 @@ pub fn emit_sarif_json(info: BinaryInfo, findings: [AuditFinding]) -> str {
     push_sarif_rule(mut out, "BRAY028", "Unstripped PE COFF symbol table", "PE binary retains a COFF symbol table exposing internal symbol or function names.", true)
     push_sarif_rule(mut out, "BRAY029", "PE ASLR without base relocations", "PE sets DYNAMIC_BASE without any base relocation blocks, rendering ASLR ineffective.", true)
     push_sarif_rule(mut out, "BRAY030", "External debuglink reference", "ELF .gnu_debuglink references an external debug file (or unsafe relative/absolute path).", true)
+    push_sarif_rule(mut out, "BRAY031", "Upward or lazy Mach-O dylib load", "LC_LOAD_UPWARD_DYLIB or LC_LAZY_LOAD_DYLIB alters Mach-O dynamic library load order or deferred binding.", true)
     out.push_byte(93u8)
     out.push_byte(125u8)
     out.push_byte(125u8)

@@ -209,8 +209,8 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
                     })
                 }
             }
-        } else if (cmd == 0x0cu32 || cmd == 0x0du32 || cmd == 0x80000018u32 || cmd == 0x8000001fu32) && cmdsize >= 24u64 {
-            // LC_LOAD_DYLIB / LC_ID_DYLIB / LC_LOAD_WEAK_DYLIB / LC_REEXPORT_DYLIB
+        } else if (cmd == 0x0cu32 || cmd == 0x0du32 || cmd == 0x80000018u32 || cmd == 0x8000001fu32 || cmd == 0x80000023u32 || cmd == 0x20u32) && cmdsize >= 24u64 {
+            // LC_LOAD_DYLIB / LC_ID_DYLIB / LC_LOAD_WEAK_DYLIB / LC_REEXPORT_DYLIB / LC_LOAD_UPWARD_DYLIB / LC_LAZY_LOAD_DYLIB
             let name_off = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()
             if name_off < cmdsize {
                 let dlib = rd_cstr(b, pos + name_off, cmdsize - name_off)
@@ -222,6 +222,10 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
                         push_unique_capped(mut info.mitigations.notes, "Mach-O LC_LOAD_WEAK_DYLIB: $dlib", 64u64)
                     } else if cmd == 0x8000001fu32 {
                         push_unique_capped(mut info.mitigations.notes, "Mach-O LC_REEXPORT_DYLIB: $dlib", 64u64)
+                    } else if cmd == 0x80000023u32 {
+                        push_unique_capped(mut info.mitigations.notes, "Mach-O LC_LOAD_UPWARD_DYLIB: $dlib", 64u64)
+                    } else if cmd == 0x20u32 {
+                        push_unique_capped(mut info.mitigations.notes, "Mach-O LC_LAZY_LOAD_DYLIB: $dlib", 64u64)
                     }
                 }
             }
