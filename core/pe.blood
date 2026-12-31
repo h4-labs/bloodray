@@ -82,6 +82,140 @@ priv fn pe_find_rich_key(b: [u8], pe_off: u64) -> str {
     ""
 }
 
+pub fn pe_parse_rich_entries(b: [u8], pe_off: u64, mut info: BinaryInfo) -> u64 {
+    if pe_off < 0x58u64 || pe_off > b.len() { return 0u64 }
+    let p: u64 = 0x48u64
+    let end = if pe_off > 8u64 { pe_off - 8u64 } else { 0u64 }
+    while (p <= end && range_ok(b.len(), p, 8u64)) {
+        let marker = rd_u32_le(b, p) ?? 0u32
+        if marker == 0x68636952u32 { // "Rich"
+            let xor_key = rd_u32_le(b, p + 4u64) ?? 0u32
+            let q: u64 = 0x40u64
+            while (q + 4u64 <= p) {
+                let v = (rd_u32_le(b, q) ?? 0u32) ^ xor_key
+                if v == 0x536e6144u32 { // "DanS"
+                    let cur = q + 16u64 // skip DanS + 3 zero-XOR padding DWORDs
+                    let total: u64 = 0u64
+                    let summary = ""
+                    while (cur + 8u64 <= p && total < 32u64) {
+                        let comp = (rd_u32_le(b, cur) ?? 0u32) ^ xor_key
+                        let cnt = (rd_u32_le(b, cur + 4u64) ?? 0u32) ^ xor_key
+                        cur += 8u64
+                        if comp == 0u32 && cnt == 0u32 { continue }
+                        let prod = comp >> 16u32
+                        let build = comp & 0xffffu32
+                        if total < 6u64 {
+                            if summary.len() > 0u64 { summary.push(" ") }
+                            summary.push("$prod:$build(x$cnt)")
+                        }
+                        total += 1u64
+                    }
+                    if total > 0u64 {
+                        info.mitigations.notes.push("PE Rich header: $total tool entry(ies) [$summary]")
+                    }
+                    return total
+                }
+                q += 4u64
+            }
+            return 0u64
+        }
+        p += 4u64
+    }
+    0u64
+}
+
+priv fn pe_clean_ascii_token(b: [u8], off: u64, max_len: u64) -> str {
+    let lim = if max_len < 64u64 { max_len } else { 64u64 }
+    let out = std.bytes.Bytes.new()
+    for i in 0..lim {
+        if off + i >= b.len() { break }
+        let ch = b[off + i]
+        if ch == 0u8 { break }
+        if ch >= 32u8 && ch <= 126u8 {
+            out.push_byte(ch)
+        } else {
+            return ""
+        }
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+pub fn pe_parse_clr_header(b: [u8], clr_rva: u64, clr_sz: u64, hdr_sz: u64, mut info: BinaryInfo) -> bool {
+    if clr_rva == 0u64 || clr_sz < 72u64 { return false }
+    let off = pe_rva_to_offset(info.sections.view_of(), clr_rva, hdr_sz) ?? { return false }
+    if !range_ok(b.len(), off, 72u64) { return false }
+    let cb = rd_u32_le(b, off) ?? 0u32
+    if cb < 72u32 { return false }
+    let maj = rd_u16_le(b, off + 4u64) ?? 0u16
+    let min = rd_u16_le(b, off + 6u64) ?? 0u16
+    let meta_rva = (rd_u32_le(b, off + 8u64) ?? 0u32).to_u64()
+    let meta_sz = (rd_u32_le(b, off + 12u64) ?? 0u32).to_u64()
+    let flags = rd_u32_le(b, off + 16u64) ?? 0u32
+    let ep_tok = rd_u32_le(b, off + 20u64) ?? 0u32
+
+    let fl = ""
+    if (flags & 0x00000001u32) != 0u32 { fl.push("ILONLY") }
+    if (flags & 0x00000002u32) != 0u32 { if fl.len() > 0u64 { fl.push(",") }; fl.push("32BITREQ") }
+    if (flags & 0x00000008u32) != 0u32 { if fl.len() > 0u64 { fl.push(",") }; fl.push("STRONGNAME") }
+    if (flags & 0x00000010u32) != 0u32 { if fl.len() > 0u64 { fl.push(",") }; fl.push("NATIVE_EP") }
+    if (flags & 0x00010000u32) != 0u32 { if fl.len() > 0u64 { fl.push(",") }; fl.push("TRACKDEBUG") }
+    if (flags & 0x00020000u32) != 0u32 { if fl.len() > 0u64 { fl.push(",") }; fl.push("32BITPREF") }
+    if fl.len() == 0u64 { fl = "NONE" }
+    info.mitigations.notes.push("PE CLR/.NET header: v$maj.$min flags=[$fl] ep=${hex_u64(ep_tok.to_u64())}")
+
+    let mixed_mode = ((flags & 0x00000001u32) == 0u32) || ((flags & 0x00000010u32) != 0u32)
+    let clr_ver = ""
+    let streams = ""
+    if meta_rva > 0u64 && meta_sz >= 16u64 {
+        if pe_rva_to_offset(info.sections.view_of(), meta_rva, hdr_sz) is .Some(moff) {
+            if range_ok(b.len(), moff, 16u64) && (rd_u32_le(b, moff) ?? 0u32) == 0x424a5342u32 { // "BSJB"
+                let vlen = (rd_u32_le(b, moff + 12u64) ?? 0u32).to_u64()
+                if vlen > 0u64 && vlen <= 64u64 && range_ok(b.len(), moff + 16u64, vlen) {
+                    clr_ver = pe_clean_ascii_token(b, moff + 16u64, vlen)
+                    let padded = (vlen + 3u64) & 0xfffffffffffffffcu64
+                    let hdr_p = moff + 16u64 + padded
+                    if range_ok(b.len(), hdr_p, 4u64) {
+                        let nstreams_raw = (rd_u16_le(b, hdr_p + 2u64) ?? 0u16).to_u64()
+                        let nstreams = if nstreams_raw < 16u64 { nstreams_raw } else { 16u64 }
+                        let sp = hdr_p + 4u64
+                        let scount: u64 = 0u64
+                        while scount < nstreams && range_ok(b.len(), sp, 12u64) {
+                            let name_off = sp + 8u64
+                            let nlen: u64 = 0u64
+                            while name_off + nlen < b.len() && nlen < 32u64 && b[name_off + nlen] != 0u8 {
+                                nlen += 1u64
+                            }
+                            if name_off + nlen >= b.len() || nlen == 0u64 || b[name_off + nlen] != 0u8 { break }
+                            let sname = pe_clean_ascii_token(b, name_off, nlen)
+                            if sname.len() > 0u64 {
+                                if streams.len() > 0u64 { streams.push(",") }
+                                streams.push(sname)
+                            }
+                            let step = (nlen + 4u64) & 0xfffffffffffffffcu64
+                            sp = name_off + step
+                            scount += 1u64
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if clr_ver.len() > 0u64 {
+        if streams.len() > 0u64 {
+            info.mitigations.notes.push("PE CLR metadata: $clr_ver streams=[$streams]")
+        } else {
+            info.mitigations.notes.push("PE CLR metadata: $clr_ver")
+        }
+        info.warnings.push("PE CLR/.NET assembly ($clr_ver)")
+    } else {
+        info.warnings.push("PE CLR/.NET assembly (v$maj.$min)")
+    }
+    if mixed_mode {
+        info.warnings.push("PE CLR/.NET mixed-mode native code detected")
+    }
+    true
+}
+
 priv const MAX_PDATA_ENTRIES: u64 = 16384u64
 priv const MAX_PDATA_FUNCS: u64 = 2048u64
 priv const MAX_TLS_CALLBACKS: u64 = 64u64
@@ -1076,6 +1210,7 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
         info.build_id = cv.1
     }
     info.rich_xor_key = pe_find_rich_key(b, pe_off)
+    let _ = pe_parse_rich_entries(b, pe_off, mut info)
     info.imphash_sha256 = pe_compute_imphash_sha256(info.imports.view_of())
     let tls_dd = pe_data_dir(b, dd_base, num_rvas, 9u64)
     let min_tls_sz: u64 = if is64 { 40u64 } else { 24u64 }
@@ -1106,6 +1241,8 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     let _ = pe_parse_manifest(b, rsrc_dd.0, rsrc_dd.1, size_of_headers, mut info)
     let lc_dd = pe_data_dir(b, dd_base, num_rvas, 10u64)
     let lc_flags = pe_parse_load_config(b, lc_dd.0, lc_dd.1, size_of_headers, is64, mut info)
+    let clr_dd = pe_data_dir(b, dd_base, num_rvas, 14u64)
+    let _ = pe_parse_clr_header(b, clr_dd.0, clr_dd.1, size_of_headers, mut info)
 
     // PE mitigations
     let has_aslr = (dll_chars & 0x0040u16) != 0u16
