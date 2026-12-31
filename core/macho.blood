@@ -248,6 +248,22 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
             if stack_sz > 0u64 {
                 push_unique_capped(mut info.mitigations.notes, "Mach-O LC_MAIN stacksize: $stack_sz B", 64u64)
             }
+        } else if cmd == 0x2du32 && cmdsize >= 16u64 {
+            // LC_LINKER_OPTION (count: u32, followed by NUL-terminated linker flags)
+            let cnt = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()
+            let lim_c = if cnt < 8u64 { cnt } else { 8u64 }
+            let cur = pos + 12u64
+            let opts_acc: Vec<str> = []
+            for _ in 0u64..lim_c {
+                if cur >= pos + cmdsize { break }
+                let s = rd_cstr(b, cur, (pos + cmdsize) - cur)
+                if s.len() > 0u64 { opts_acc.push(s.clone()) }
+                cur += s.len() + 1u64
+            }
+            if opts_acc.len() > 0u64 {
+                let joined = std.text.join(opts_acc, " ")
+                push_unique_capped(mut info.mitigations.notes, "Mach-O LC_LINKER_OPTION: $joined", 64u64)
+            }
         } else if cmd == 0x2au32 && cmdsize >= 16u64 {
             // LC_SOURCE_VERSION (A.B.C.D.E bit-packed 24.10.10.10.10)
             let sv = rd_u64(b, pos + 8u64, le) ?? 0u64

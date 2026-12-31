@@ -582,6 +582,8 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
     if dyn_off > 0u64 && dyn_sz >= dyn_ent_sz && dyn_off < b.len() {
         let strtab_va: u64 = 0u64
         let needed_offs: Vec<u64> = []
+        let has_rpath = false
+        let has_runpath = false
         let rpath_offs: Vec<u64> = []
         let soname_off: Option<u64> = .None
         let raw_tags: Vec<(u64, u64)> = []
@@ -597,7 +599,8 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
             if tag == 1u64 { needed_offs.push(val) }
             else if tag == 5u64 { strtab_va = val }
             else if tag == 14u64 { soname_off = .Some(val) }
-            else if tag == 15u64 || tag == 29u64 { rpath_offs.push(val) }
+            else if tag == 15u64 { has_rpath = true; rpath_offs.push(val) }
+            else if tag == 29u64 { has_runpath = true; rpath_offs.push(val) }
             else if tag == 24u64 { bind_now = true }
             else if tag == 30u64 {
                 if (val & 0x8u64) != 0u64 { bind_now = true } // DF_BIND_NOW
@@ -649,6 +652,9 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
                             info.warnings.push("unsafe RPATH/RUNPATH: $rs")
                         }
                     }
+                }
+                if has_rpath && !has_runpath {
+                    push_unique_capped(mut info.mitigations.notes, "ELF legacy DT_RPATH (overrides LD_LIBRARY_PATH)", 64u64)
                 }
             }
             .None => {}

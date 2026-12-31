@@ -3646,3 +3646,54 @@ test "macho LC_LOAD_UPWARD_DYLIB emits BRAY031 note" {
     let saw = for f in findings { if f.rule_id == "BRAY031" && f.level == "note" { break true } } else { false }
     assert saw
 }
+
+test "v7.8.0 ELF legacy DT_RPATH without DT_RUNPATH emits note and BRAY032" {
+    let elf = std.bytes.Bytes.new()
+    for _ in 0u64..0x200u64 { elf.push_byte(0u8) }
+    elf.set(0u64, 0x7fu8); elf.set(1u64, 0x45u8); elf.set(2u64, 0x4cu8); elf.set(3u64, 0x46u8)
+    elf.set(4u64, 2u8); elf.set(5u64, 1u8); elf.set(6u64, 1u8)
+    elf.put_u16_le(16u64, 3u16); elf.put_u16_le(18u64, 62u16)
+    elf.put_u32_le(20u64, 1u32)
+    elf.put_u64_le(32u64, 0x40u64)
+    elf.put_u16_le(52u64, 64u16); elf.put_u16_le(54u64, 56u16); elf.put_u16_le(56u64, 2u16)
+    elf.put_u32_le(0x40u64, 1u32); elf.put_u32_le(0x44u64, 5u32)
+    elf.put_u64_le(0x48u64, 0u64); elf.put_u64_le(0x50u64, 0u64); elf.put_u64_le(0x58u64, 0u64)
+    elf.put_u64_le(0x60u64, 0x200u64); elf.put_u64_le(0x68u64, 0x200u64)
+    elf.put_u32_le(0x78u64, 2u32); elf.put_u32_le(0x7cu64, 6u32)
+    elf.put_u64_le(0x80u64, 0x100u64); elf.put_u64_le(0x88u64, 0x100u64); elf.put_u64_le(0x90u64, 0x100u64)
+    elf.put_u64_le(0x98u64, 0x40u64); elf.put_u64_le(0xa0u64, 0x40u64)
+    elf.put_u64_le(0x100u64, 5u64); elf.put_u64_le(0x108u64, 0x180u64)
+    elf.put_u64_le(0x110u64, 15u64); elf.put_u64_le(0x118u64, 1u64)
+    let rp = "/opt/lib"
+    for i in 0..rp.len() { elf.set(0x181u64 + i, rp.byte(i)) }
+    let info = parse_elf(elf.view_of(), "rpath.so", "0")
+    let saw_note = for n in info.mitigations.notes { if n.contains("ELF legacy DT_RPATH") { break true } } else { false }
+    assert saw_note
+    let findings = audit_binary(info, [])
+    let saw_rule = for f in findings { if f.rule_id == "BRAY032" { break true } } else { false }
+    assert saw_rule
+}
+
+test "v7.8.0 Mach-O LC_LINKER_OPTION emits note and BRAY032" {
+    let m = std.bytes.Bytes.new()
+    for _ in 0u64..0x80u64 { m.push_byte(0u8) }
+    m.put_u32_le(0u64, 0xfeedfacfu32)
+    m.put_u32_le(4u64, 0x0100000cu32)
+    m.put_u32_le(12u64, 2u32)
+    m.put_u32_le(16u64, 1u32)
+    m.put_u32_le(20u64, 40u32)
+    m.put_u32_le(24u64, 0x00200000u32)
+    m.put_u32_le(0x20u64, 0x2du32)
+    m.put_u32_le(0x24u64, 40u32)
+    m.put_u32_le(0x28u64, 2u32)
+    let s1 = "-framework"
+    for i in 0..s1.len() { m.set(0x2cu64 + i, s1.byte(i)) }
+    let s2 = "Security"
+    for i in 0..s2.len() { m.set(0x37u64 + i, s2.byte(i)) }
+    let info = parse_macho(m.view_of(), "lopt.macho", "0")
+    let saw_note = for n in info.mitigations.notes { if n.contains("Mach-O LC_LINKER_OPTION: -framework Security") { break true } } else { false }
+    assert saw_note
+    let findings = audit_binary(info, [])
+    let saw_rule = for f in findings { if f.rule_id == "BRAY032" { break true } } else { false }
+    assert saw_rule
+}
