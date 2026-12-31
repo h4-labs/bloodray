@@ -699,9 +699,26 @@ pub fn pe_parse_version_info(b: [u8], rsrc_rva: u64, rsrc_sz: u64, hdr_sz: u64, 
     added
 }
 
-priv fn pe_find_pdb_path(b: [u8], secs: [Section], dbg_rva: u64, dbg_sz: u64, hdr_sz: u64) -> str {
-    if dbg_rva == 0u64 || dbg_sz < 28u64 { return "" }
-    let off = pe_rva_to_offset(secs, dbg_rva, hdr_sz) ?? { return "" }
+priv fn pe_rsds_symsrv_id(b: [u8], raw_ptr: u64) -> str {
+    if !range_ok(b.len(), raw_ptr, 24u64) { return "" }
+    let d1 = rd_u32_le(b, raw_ptr + 4u64) ?? 0u32
+    let d2 = rd_u16_le(b, raw_ptr + 8u64) ?? 0u16
+    let d3 = rd_u16_le(b, raw_ptr + 10u64) ?? 0u16
+    let age = rd_u32_le(b, raw_ptr + 20u64) ?? 0u32
+    let out = std.bytes.Bytes.new()
+    out.push_hex(d1.to_u64(), 8u64, .Upper)
+    out.push_hex(d2.to_u64(), 4u64, .Upper)
+    out.push_hex(d3.to_u64(), 4u64, .Upper)
+    for i in 0..8u64 {
+        out.push_hex(b[raw_ptr + 12u64 + i].to_u64(), 2u64, .Upper)
+    }
+    out.push_hex(age.to_u64(), 0u64, .Upper)
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+pub fn pe_find_codeview_rsds(b: [u8], secs: [Section], dbg_rva: u64, dbg_sz: u64, hdr_sz: u64) -> (str, str) {
+    if dbg_rva == 0u64 || dbg_sz < 28u64 { return ("", "") }
+    let off = pe_rva_to_offset(secs, dbg_rva, hdr_sz) ?? { return ("", "") }
     let entries = dbg_sz / 28u64
     let lim = if entries < 16u64 { entries } else { 16u64 }
     for i in 0..lim {
@@ -711,17 +728,22 @@ priv fn pe_find_pdb_path(b: [u8], secs: [Section], dbg_rva: u64, dbg_sz: u64, hd
         if dtype == 2u32 { // IMAGE_DEBUG_TYPE_CODEVIEW
             let raw_sz = (rd_u32_le(b, eo + 16u64) ?? 0u32).to_u64()
             let raw_ptr = (rd_u32_le(b, eo + 24u64) ?? 0u32).to_u64()
-            if raw_sz >= 25u64 && raw_sz <= 4096u64 && range_ok(b.len(), raw_ptr, raw_sz) {
+            if raw_sz >= 24u64 && raw_sz <= 4096u64 && range_ok(b.len(), raw_ptr, raw_sz) {
                 let cv_sig = rd_u32_le(b, raw_ptr) ?? 0u32
                 if cv_sig == 0x53445352u32 { // "RSDS"
-                    let path_off = raw_ptr + 24u64
-                    let max_p = if raw_sz - 24u64 < 512u64 { raw_sz - 24u64 } else { 512u64 }
-                    return rd_cstr(b, path_off, max_p)
+                    let symsrv_id = pe_rsds_symsrv_id(b, raw_ptr)
+                    let pdb = if raw_sz > 24u64 {
+                        let max_p = if raw_sz - 24u64 < 512u64 { raw_sz - 24u64 } else { 512u64 }
+                        rd_cstr(b, raw_ptr + 24u64, max_p)
+                    } else {
+                        ""
+                    }
+                    return (pdb, symsrv_id)
                 }
             }
         }
     }
-    ""
+    ("", "")
 }
 
 priv fn pe_cert_type_name(ct: u16) -> str {
@@ -1048,7 +1070,11 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     let cert_dd = pe_data_dir(b, dd_base, num_rvas, 4u64)
     let has_cert = pe_parse_authenticode(b, cert_dd.0, cert_dd.1, mut info)
     let dbg_dd = pe_data_dir(b, dd_base, num_rvas, 6u64)
-    info.pdb_path = pe_find_pdb_path(b, info.sections.view_of(), dbg_dd.0, dbg_dd.1, size_of_headers)
+    let cv = pe_find_codeview_rsds(b, info.sections.view_of(), dbg_dd.0, dbg_dd.1, size_of_headers)
+    info.pdb_path = cv.0
+    if cv.1.len() > 0u64 && info.build_id.len() == 0u64 {
+        info.build_id = cv.1
+    }
     info.rich_xor_key = pe_find_rich_key(b, pe_off)
     info.imphash_sha256 = pe_compute_imphash_sha256(info.imports.view_of())
     let tls_dd = pe_data_dir(b, dd_base, num_rvas, 9u64)
