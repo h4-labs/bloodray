@@ -442,6 +442,11 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
             } else if p_type == 3u32 && p_offset < b.len() {
                 info.interp = rd_cstr(b, p_offset, 256u64)
             } else if p_type == 4u32 || p_type == 0x6474e553u32 {
+                let abi = parse_gnu_abi_tag(b, p_offset, p_filesz, le)
+                if abi.len() > 0u64 {
+                    if info.abi_tag.len() == 0u64 { info.abi_tag = abi.clone() }
+                    push_unique_capped(mut info.mitigations.notes, "ELF GNU ABI tag: $abi", 64u64)
+                }
                 let gp = parse_gnu_property_notes(b, p_offset, p_filesz, le, is64)
                 if gp.cet_ibt { info.mitigations.cet_ibt = true }
                 if gp.cet_shstk { info.mitigations.cet_shstk = true }
@@ -526,6 +531,11 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
                 push_unique_capped(mut info.mitigations.notes, "ELF SHT_RELR: $data_sz B (compact relative relocations)", 64u64)
             }
             if sh_type == 7u32 {
+                let abi = parse_gnu_abi_tag(b, data_off, data_sz, le)
+                if abi.len() > 0u64 {
+                    if info.abi_tag.len() == 0u64 { info.abi_tag = abi.clone() }
+                    push_unique_capped(mut info.mitigations.notes, "ELF GNU ABI tag: $abi", 64u64)
+                }
                 let gp = parse_gnu_property_notes(b, data_off, data_sz, le, is64)
                 if gp.cet_ibt { info.mitigations.cet_ibt = true }
                 if gp.cet_shstk { info.mitigations.cet_shstk = true }
@@ -996,4 +1006,39 @@ pub fn elf_parse_versym(b: [u8], le: bool, sec_types: [u32], mut info: BinaryInf
         push_unique_capped(mut info.mitigations.notes, "ELF SHT_GNU_VERSYM: $total entries ($versioned versioned, $hidden hidden)", 64u64)
     }
     total
+}
+
+pub fn parse_gnu_abi_tag(b: [u8], off: u64, sz: u64, le: bool) -> str {
+    if sz < 16u64 || sz > 65536u64 || !range_ok(b.len(), off, sz) { return "" }
+    let end = off + sz
+    let p = off
+    let steps: u64 = 0u64
+    while (p + 12u64 <= end && steps < 64u64) {
+        let namesz = (rd_u32(b, p, le) ?? 0u32).to_u64()
+        let descsz = (rd_u32(b, p + 4u64, le) ?? 0u32).to_u64()
+        let ntype = rd_u32(b, p + 8u64, le) ?? 0u32
+        let na = (namesz + 3u64) & 0xfffffffffffffffcu64
+        let da = (descsz + 3u64) & 0xfffffffffffffffcu64
+        if na > end - p - 12u64 { break }
+        let desc_off = p + 12u64 + na
+        if da > end - desc_off { break }
+        if ntype == 1u32 && namesz == 4u64 && descsz == 16u64
+            && b[p + 12u64] == 0x47u8 && b[p + 13u64] == 0x4eu8 && b[p + 14u64] == 0x55u8 && b[p + 15u64] == 0u8 {
+            let os_id = rd_u32(b, desc_off, le) ?? 0u32
+            let maj = rd_u32(b, desc_off + 4u64, le) ?? 0u32
+            let min = rd_u32(b, desc_off + 8u64, le) ?? 0u32
+            let sub = rd_u32(b, desc_off + 12u64, le) ?? 0u32
+            let os_name = match os_id {
+                0u32 => "Linux"
+                1u32 => "GNU/Hurd"
+                2u32 => "Solaris"
+                3u32 => "FreeBSD"
+                _ => "OS($os_id)"
+            }
+            return "$os_name $maj.$min.$sub"
+        }
+        p = desc_off + da
+        steps += 1u64
+    }
+    ""
 }

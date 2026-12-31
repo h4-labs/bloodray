@@ -3475,3 +3475,88 @@ test "property: pe coff symbol parser survives arbitrary bytes" (seed: u64, mut 
     let n = pe_parse_coff_symbols(raw.view_of(), seed & 0x3fu64, 0x140000000u64, mut info)
     assert n <= MAX_SYMBOLS
 }
+
+
+test "pe base relocations count DIR64/HIGHLOW/pad and flag DYNAMIC_BASE without relocs as BRAY029" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0u64..0x1a0u64 { b.push_byte(0u8) }
+    b.set(0u64, 0x4du8); b.set(1u64, 0x5au8)
+    b.put_u32_le(0x3cu64, 0x40u32)
+    b.set(0x40u64, 0x50u8); b.set(0x41u64, 0x45u8)
+    b.put_u16_le(0x44u64, 0x8664u16)
+    b.put_u16_le(0x46u64, 1u16)
+    b.put_u16_le(0x54u64, 0xf0u16)
+    b.put_u16_le(0x58u64, 0x20bu16)
+    b.put_u32_le(0x94u64, 0x180u32) // SizeOfHeaders
+    b.put_u16_le(0x9eu64, 0x0040u16) // DYNAMIC_BASE
+    b.put_u32_le(0xc4u64, 16u32)     // NumberOfRvaAndSizes
+    // DD[5] (BASERELOC) at opt(0x58) + 112 + 40 = 0xf0 -> RVA 0x2000, sz 16
+    b.put_u32_le(0xf0u64, 0x2000u32)
+    b.put_u32_le(0xf4u64, 16u32)
+    // Section 0 (.reloc) at 0x148..0x16f (vaddr 0x2000, raw_sz 0x20, raw_ptr 0x180)
+    b.put_u32_le(0x154u64, 0x2000u32)
+    b.put_u32_le(0x158u64, 0x20u32)
+    b.put_u32_le(0x15cu64, 0x180u32)
+    // Relocation block at 0x180: PageRVA=0x1000, BlockSize=16 (4 entries: DIR64, DIR64, HIGHLOW, ABSOLUTE)
+    b.put_u32_le(0x180u64, 0x1000u32)
+    b.put_u32_le(0x184u64, 16u32)
+    b.put_u16_le(0x188u64, 0xa010u16)
+    b.put_u16_le(0x18au64, 0xa020u16)
+    b.put_u16_le(0x18cu64, 0x3030u16)
+    b.put_u16_le(0x18eu64, 0x0000u16)
+    let info = parse_pe(b.view_of(), "with_reloc.exe", "0")
+    let saw_note = false
+    for n in info.mitigations.notes {
+        if n == "PE base relocations: 1 blocks (2 DIR64, 1 HIGHLOW, 1 pad)" { saw_note = true }
+    }
+    assert saw_note
+    let f_ok = audit_binary(info, [])
+    let saw29_ok = for f in f_ok { if f.rule_id == "BRAY029" { break true } } else { false }
+    assert !saw29_ok
+
+    // Clear DD[5] while keeping DYNAMIC_BASE -> BRAY029 fires
+    b.put_u32_le(0xf0u64, 0u32)
+    b.put_u32_le(0xf4u64, 0u32)
+    let bad = parse_pe(b.view_of(), "fake_aslr.exe", "0")
+    let f_bad = audit_binary(bad, [])
+    let saw29_bad = for f in f_bad { if f.rule_id == "BRAY029" { break true } } else { false }
+    assert saw29_bad
+}
+
+test "elf NT_GNU_ABI_TAG decodes Linux kernel ABI version" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0u64..0x100u64 { b.push_byte(0u8) }
+    b.set(0u64, 0x7fu8); b.set(1u64, 0x45u8); b.set(2u64, 0x4cu8); b.set(3u64, 0x46u8)
+    b.set(4u64, 2u8); b.set(5u64, 1u8); b.set(6u64, 1u8)
+    b.put_u16_le(16u64, 3u16)
+    b.put_u16_le(18u64, 62u16)
+    b.put_u64_le(40u64, 0x40u64)
+    b.put_u16_le(58u64, 64u16)
+    b.put_u16_le(60u64, 2u16)
+    // Section 1 at 0x80: SHT_NOTE (7), offset 0xc0, size 32
+    b.put_u32_le(0x84u64, 7u32)
+    b.put_u64_le(0x98u64, 0xc0u64)
+    b.put_u64_le(0xa0u64, 32u64)
+    // NT_GNU_ABI_TAG (namesz=4, descsz=16, type=1, "GNU\0", os=0 Linux, 3.2.0)
+    b.put_u32_le(0xc0u64, 4u32)
+    b.put_u32_le(0xc4u64, 16u32)
+    b.put_u32_le(0xc8u64, 1u32)
+    b.set(0xccu64, 0x47u8); b.set(0xcdu64, 0x4eu8); b.set(0xceu64, 0x55u8); b.set(0xcfu64, 0u8)
+    b.put_u32_le(0xd0u64, 0u32)
+    b.put_u32_le(0xd4u64, 3u32)
+    b.put_u32_le(0xd8u64, 2u32)
+    b.put_u32_le(0xdcu64, 0u32)
+    let info = parse_elf(b.view_of(), "abi.so", "0")
+    assert info.abi_tag == "Linux 3.2.0"
+    let saw = for n in info.mitigations.notes { if n == "ELF GNU ABI tag: Linux 3.2.0" { break true } } else { false }
+    assert saw
+}
+
+test "property: pe basereloc and elf abi_tag survive arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(200u64)
+    let info = empty_binary_info("fuzz_reloc.exe", raw.len(), "seed", "pe32+", "")
+    info.sections.push(Section { name: ".reloc", sec_type: "COFF_SEC", flags: 0x42000040u64, perms: "r--", vaddr: 0x2000u64, offset: 0u64, size: raw.len(), entsize: 0u64, entropy_milli: 0u64 })
+    let n = pe_parse_basereloc(raw.view_of(), info.sections.view_of(), 0x2000u64, raw.len(), 0u64, mut info)
+    assert n <= 2048u64
+    let _ = parse_gnu_abi_tag(raw.view_of(), seed & 0x1fu64, raw.len(), (seed & 1u64) == 0u64)
+}
