@@ -1011,11 +1011,13 @@
       const dicNote = notes.find((n) => n.startsWith("Mach-O LC_DATA_IN_CODE:"));
       const gnuHashNote = notes.find((n) => n.startsWith("ELF SHT_GNU_HASH:"));
       const upLazyNote = notes.find((n) => n.startsWith("Mach-O LC_LOAD_UPWARD_DYLIB:") || n.startsWith("Mach-O LC_LAZY_LOAD_DYLIB:"));
+      const legacyRpathNote = notes.find((n) => n.startsWith("ELF legacy DT_RPATH"));
+      const linkerOptNote = notes.find((n) => n.startsWith("Mach-O LC_LINKER_OPTION:"));
       const rcWarn = (info.warnings || []).find((w) => w.startsWith("PE high-entropy RT_RCDATA payload"));
       const clrWarn = (info.warnings || []).find((w) => w.startsWith("PE CLR/.NET assembly"));
       const clrMixWarn = (info.warnings || []).find((w) => w.startsWith("PE CLR/.NET mixed-mode"));
       const verWarns = (info.warnings || []).filter((w) => w.startsWith("PE version: "));
-      if (goWarn || ehWarn || pdWarn || dlWarn || tlsWarn || manWarn || manNote || initNote || finiNote || richNote || gcfNote || expNote || weakDylibNote || verneedNote || srcVerNote || dbgNote || boundNote || flags1Note || encWarn || rcNote || relrNote || coffNote || versymNote || relocNote || abiNote || dbgLinkNote || dicNote || gnuHashNote || upLazyNote || rcWarn || clrWarn || clrMixWarn || verWarns.length) {
+      if (goWarn || ehWarn || pdWarn || dlWarn || tlsWarn || manWarn || manNote || initNote || finiNote || richNote || gcfNote || expNote || weakDylibNote || verneedNote || srcVerNote || dbgNote || boundNote || flags1Note || encWarn || rcNote || relrNote || coffNote || versymNote || relocNote || abiNote || dbgLinkNote || dicNote || gnuHashNote || upLazyNote || legacyRpathNote || linkerOptNote || rcWarn || clrWarn || clrMixWarn || verWarns.length) {
         const badgeRow = [];
         if (goWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#bc8cff;border-color:rgba(188,140,255,.5);margin-right:8px", text: `Go pclntab: ${goWarn}` }));
         if (ehWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#79c0ff;border-color:rgba(121,192,255,.5);margin-right:8px", text: `.eh_frame: ${ehWarn}` }));
@@ -1046,6 +1048,8 @@
         if (dicNote) badgeRow.push(el("span", { class: "badge info", style: "color:#58a6ff;border-color:rgba(88,166,255,.5);margin-right:8px", text: dicNote }));
         if (gnuHashNote) badgeRow.push(el("span", { class: "badge info", style: "color:#3fb950;border-color:rgba(63,185,80,.5);margin-right:8px", text: gnuHashNote }));
         if (upLazyNote) badgeRow.push(el("span", { class: "badge info", style: "color:#d29922;border-color:rgba(210,153,34,.5);margin-right:8px", text: upLazyNote }));
+        if (legacyRpathNote) badgeRow.push(el("span", { class: "badge info", style: "color:#d29922;border-color:rgba(210,153,34,.5);margin-right:8px", text: legacyRpathNote }));
+        if (linkerOptNote) badgeRow.push(el("span", { class: "badge info", style: "color:#58a6ff;border-color:rgba(88,166,255,.5);margin-right:8px", text: linkerOptNote }));
         if (rcWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#f85149;border-color:rgba(248,81,73,.5);margin-right:8px", text: rcWarn }));
         if (clrWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#58a6ff;border-color:rgba(88,166,255,.5);margin-right:8px", text: clrWarn }));
         if (clrMixWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#f85149;border-color:rgba(248,81,73,.5);margin-right:8px", text: clrMixWarn }));
