@@ -948,6 +948,54 @@ pub fn pe_find_codeview_rsds(b: [u8], secs: [Section], dbg_rva: u64, dbg_sz: u64
     ("", "")
 }
 
+pub fn pe_parse_bound_imports(
+    b: [u8],
+    secs: [Section],
+    bound_rva: u64,
+    bound_sz: u64,
+    hdr_sz: u64,
+    mut info: BinaryInfo,
+) -> u64 {
+    if bound_rva == 0u64 || bound_sz < 8u64 { return 0u64 }
+    let base_off = if bound_rva < hdr_sz {
+        bound_rva
+    } else {
+        pe_rva_to_offset(secs, bound_rva, hdr_sz) ?? { return 0u64 }
+    }
+    if base_off >= b.len() { return 0u64 }
+    let dir_end = if range_ok(b.len(), base_off, bound_sz) { base_off + bound_sz } else { b.len() }
+    let dir_len = dir_end - base_off
+    let pos = base_off
+    let count: u64 = 0u64
+    let steps: u64 = 0u64
+    let preview = ""
+    while steps < 64u64 && count < 32u64 && pos + 8u64 <= dir_end && range_ok(b.len(), pos, 8u64) {
+        steps += 1u64
+        let ts = rd_u32_le(b, pos) ?? 0u32
+        let name_off = (rd_u16_le(b, pos + 4u64) ?? 0u16).to_u64()
+        let fwd_cnt = (rd_u16_le(b, pos + 6u64) ?? 0u16).to_u64()
+        if ts == 0u32 && name_off == 0u64 { break }
+        if name_off < dir_len {
+            let dll = rd_cstr(b, base_off + name_off, dir_len - name_off)
+            if dll.len() > 0u64 {
+                if count < 6u64 {
+                    if preview.len() > 0u64 { preview.push(", ") }
+                    preview.push(dll)
+                }
+                count += 1u64
+            }
+        }
+        let skip = 8u64 + fwd_cnt * 8u64
+        if skip > dir_end - pos { break }
+        pos += skip
+    }
+    if count > 0u64 {
+        let suffix = if count > 6u64 { ", ..." } else { "" }
+        push_unique_capped(mut info.mitigations.notes, "PE bound imports: $count DLL(s) ($preview$suffix)", 64u64)
+    }
+    count
+}
+
 pub fn pe_parse_debug_notes(
     b: [u8],
     secs: [Section],
@@ -1327,6 +1375,9 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
         info.build_id = cv.1
     }
     let dbg_res = pe_parse_debug_notes(b, info.sections.view_of(), dbg_dd.0, dbg_dd.1, size_of_headers, mut info)
+    let bound_dd = pe_data_dir(b, dd_base, num_rvas, 11u64)
+    let _ = pe_parse_bound_imports(b, info.sections.view_of(), bound_dd.0, bound_dd.1, size_of_headers, mut info)
+
     info.rich_xor_key = pe_find_rich_key(b, pe_off)
     let _ = pe_parse_rich_entries(b, pe_off, mut info)
     info.imphash_sha256 = pe_compute_imphash_sha256(info.imports.view_of())

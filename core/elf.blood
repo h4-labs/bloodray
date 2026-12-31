@@ -582,6 +582,10 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
             } else if tag == 0x6ffffffbu64 {
                 if (val & 0x1u64) != 0u64 { bind_now = true } // DF_1_NOW
                 if (val & 0x08000000u64) != 0u64 { has_pie_flag = true } // DF_1_PIE
+                let f1 = elf_format_flags1(val)
+                if f1.len() > 0u64 {
+                    push_unique_capped(mut info.mitigations.notes, "ELF DT_FLAGS_1: $f1", 64u64)
+                }
             }
         }
         let strtab_off_opt = vaddr_to_offset_segs(info.segments.view_of(), strtab_va)
@@ -802,6 +806,20 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
     let _ = elf_parse_init_arrays(b, le, mut info)
     compute_mitigation_score(mut info.mitigations, is_exec_or_dyn)
     info
+}
+
+pub fn elf_format_flags1(val: u64) -> str {
+    let out = ""
+    if (val & 0x1u64) != 0u64 { out.push("DF_1_NOW") }
+    if (val & 0x8u64) != 0u64 { if out.len() > 0u64 { out.push("|") }; out.push("DF_1_NODELETE") }
+    if (val & 0x10u64) != 0u64 { if out.len() > 0u64 { out.push("|") }; out.push("DF_1_LOADFLTR") }
+    if (val & 0x20u64) != 0u64 { if out.len() > 0u64 { out.push("|") }; out.push("DF_1_INITFIRST") }
+    if (val & 0x40u64) != 0u64 { if out.len() > 0u64 { out.push("|") }; out.push("DF_1_NOOPEN") }
+    if (val & 0x80u64) != 0u64 { if out.len() > 0u64 { out.push("|") }; out.push("DF_1_ORIGIN") }
+    if (val & 0x400u64) != 0u64 { if out.len() > 0u64 { out.push("|") }; out.push("DF_1_INTERPOSE") }
+    if (val & 0x800u64) != 0u64 { if out.len() > 0u64 { out.push("|") }; out.push("DF_1_NODEFLIB") }
+    if (val & 0x08000000u64) != 0u64 { if out.len() > 0u64 { out.push("|") }; out.push("DF_1_PIE") }
+    out
 }
 
 pub fn elf_parse_verneed(
