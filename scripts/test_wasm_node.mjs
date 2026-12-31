@@ -134,7 +134,7 @@ if ((selfSig.matches || []).some((m) => m.name === "Amazon-LC LibCrypto" || m.na
   throw new Error(`self-scan signature false positive: ${JSON.stringify(selfSig.matches)}`);
 }
 const selfSarif = JSON.parse(callBuf("bray_audit", raw, "bloodray.wasm"));
-if (selfSarif.version !== "2.1.0" || selfSarif.runs[0].tool.driver.rules.length !== 27) {
+if (selfSarif.version !== "2.1.0" || selfSarif.runs[0].tool.driver.rules.length !== 28) {
   throw new Error("unexpected SARIF audit");
 }
 const selfDiff = JSON.parse(callDiff(raw, raw));
