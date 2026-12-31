@@ -3073,3 +3073,138 @@ test "BRAY023 and CAPA023 fire on CLR mixed-mode PE and BRAY024 and CAPA024 on M
     }
     assert saw_c24
 }
+
+
+test "elf_parse_verneed extracts library versions and guards malformed offsets" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..0x180u64 { b.push_byte(0u8) }
+    // Verneed entry 0 at 0x00: libc.so.6 (2 aux: GLIBC_2.2.5, GLIBC_2.34)
+    b.put_u16_le(0x00u64, 1u16)  // vn_version
+    b.put_u16_le(0x02u64, 2u16)  // vn_cnt
+    b.put_u32_le(0x04u64, 1u32)  // vn_file -> "libc.so.6" at 0x101
+    b.put_u32_le(0x08u64, 0x10u32) // vn_aux -> 0x10
+    b.put_u32_le(0x0cu64, 0x30u32) // vn_next -> 0x30
+    // Vernaux 0 at 0x10
+    b.put_u32_le(0x18u64, 11u32) // vna_name -> "GLIBC_2.2.5" at 0x10b
+    b.put_u32_le(0x1cu64, 0x10u32) // vna_next -> 0x20
+    // Vernaux 1 at 0x20
+    b.put_u32_le(0x28u64, 23u32) // vna_name -> "GLIBC_2.34" at 0x117
+    b.put_u32_le(0x2cu64, 0u32)
+    // Verneed entry 1 at 0x30: libm.so.6 (1 aux: GLIBC_2.29)
+    b.put_u16_le(0x30u64, 1u16)
+    b.put_u16_le(0x32u64, 1u16)
+    b.put_u32_le(0x34u64, 34u32) // "libm.so.6" at 0x122
+    b.put_u32_le(0x38u64, 0x10u32) // -> 0x40
+    b.put_u32_le(0x3cu64, 0x20u32) // -> 0x50 (malformed vn_aux < 16 skipped cleanly)
+    // Vernaux at 0x40
+    b.put_u32_le(0x48u64, 44u32) // "GLIBC_2.29" at 0x12c
+    b.put_u32_le(0x4cu64, 0u32)
+    // Malformed entry 2 at 0x50 (vn_aux == 4, vn_next == 0)
+    b.put_u16_le(0x50u64, 1u16)
+    b.put_u16_le(0x52u64, 1u16)
+    b.put_u32_le(0x54u64, 1u32)
+    b.put_u32_le(0x58u64, 4u32)
+    b.put_u32_le(0x5cu64, 0u32)
+    // .dynstr at 0x100
+    let s1 = "libc.so.6"
+    for i in 0..s1.len() { b.set(0x101u64 + i, s1.byte(i)) }
+    let s2 = "GLIBC_2.2.5"
+    for i in 0..s2.len() { b.set(0x10bu64 + i, s2.byte(i)) }
+    let s3 = "GLIBC_2.34"
+    for i in 0..s3.len() { b.set(0x117u64 + i, s3.byte(i)) }
+    let s4 = "libm.so.6"
+    for i in 0..s4.len() { b.set(0x122u64 + i, s4.byte(i)) }
+    let s5 = "GLIBC_2.29"
+    for i in 0..s5.len() { b.set(0x12cu64 + i, s5.byte(i)) }
+
+    let info = empty_binary_info("ver.elf", b.len(), "0", "elf64", "")
+    info.sections.push(Section { name: ".dynstr", sec_type: "SHT_STRTAB", flags: 2u64, perms: "r--", vaddr: 0x100u64, offset: 0x100u64, size: 0x80u64, entsize: 0u64, entropy_milli: 0u64 })
+    info.sections.push(Section { name: ".gnu.version_r", sec_type: "SHT_GNU_VERNEED", flags: 2u64, perms: "r--", vaddr: 0x0u64, offset: 0u64, size: 0x80u64, entsize: 0u64, entropy_milli: 0u64 })
+    let stypes: Vec<u32> = [3u32, 0x6ffffffeu32]
+    let slinks: Vec<u64> = [0u64, 0u64]
+    assert elf_parse_verneed(b.view_of(), true, stypes.view_of(), slinks.view_of(), mut info) == 2u64
+    let saw = false
+    for n in info.mitigations.notes {
+        if n == "ELF verneed: libc.so.6 (GLIBC_2.2.5, GLIBC_2.34), libm.so.6 (GLIBC_2.29)" {
+            saw = true
+        }
+    }
+    assert saw
+}
+
+test "macho LC_SOURCE_VERSION and LC_MAIN stacksize are recorded in notes" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..0x80u64 { b.push_byte(0u8) }
+    // Mach-O 64 LE header (32 bytes)
+    b.put_u32_le(0u64, 0xfeedfacfu32)
+    b.put_u32_le(4u64, 0x0100000cu32) // ARM64
+    b.put_u32_le(12u64, 2u32) // MH_EXECUTE
+    b.put_u32_le(16u64, 2u32) // ncmds
+    b.put_u32_le(20u64, 40u32) // sizeofcmds (24 + 16)
+    // LC_MAIN at 0x20 (cmdsize = 24)
+    b.put_u32_le(0x20u64, 0x80000028u32)
+    b.put_u32_le(0x24u64, 24u32)
+    b.put_u64_le(0x28u64, 0x1000u64) // entryoff
+    b.put_u64_le(0x30u64, 1048576u64) // stacksize
+    // LC_SOURCE_VERSION at 0x38 (cmdsize = 16): 1234.5.6.7.8
+    let sv: u64 = (1234u64 << 40u64) | (5u64 << 30u64) | (6u64 << 20u64) | (7u64 << 10u64) | 8u64
+    b.put_u32_le(0x38u64, 0x2au32)
+    b.put_u32_le(0x3cu64, 16u32)
+    b.put_u64_le(0x40u64, sv)
+
+    let info = parse_macho(b.view_of(), "ver.macho", "0")
+    let saw_sv = false
+    let saw_stack = false
+    for n in info.mitigations.notes {
+        if n == "Mach-O LC_SOURCE_VERSION: 1234.5.6.7.8" { saw_sv = true }
+        if n == "Mach-O LC_MAIN stacksize: 1048576 B" { saw_stack = true }
+    }
+    assert saw_sv && saw_stack
+}
+
+test "pe_parse_debug_notes extracts debug entries and guards raw_ptr zero" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..0x200u64 { b.push_byte(0u8) }
+    // DOS header "MZ" has bit 0 set (0x5a4d), verifying raw_ptr == 0 is NOT misread as CET_COMPAT
+    b.set(0u64, 0x4du8)
+    b.set(1u64, 0x5au8)
+    let info0 = empty_binary_info("mz.exe", b.len(), "0", "pe32+", "")
+    info0.sections.push(Section { name: ".rdata", sec_type: "DATA", flags: 0x40000040u64, perms: "r--", vaddr: 0x1000u64, offset: 0x80u64, size: 0x100u64, entsize: 0u64, entropy_milli: 0u64 })
+    b.put_u32_le(0x80u64 + 12u64, 20u32) // EX_DLLCHARACTERISTICS
+    b.put_u32_le(0x80u64 + 16u64, 4u32)
+    b.put_u32_le(0x80u64 + 24u64, 0u32) // raw_ptr = 0 -> must NOT read MZ
+    let r0 = pe_parse_debug_notes(b.view_of(), info0.sections.view_of(), 0x1000u64, 28u64, 0x40u64, mut info0)
+    assert r0.0 == 0u64 && !r0.1
+
+    // Full 4 entries: VC_FEATURE(12), POGO(13), REPRO(16), EX_DLLCHARACTERISTICS(20, CET_COMPAT)
+    b.put_u32_le(0x80u64 + 12u64, 12u32)
+    b.put_u32_le(0x9cu64 + 12u64, 13u32)
+    b.put_u32_le(0xb8u64 + 12u64, 16u32)
+    b.put_u32_le(0xd4u64 + 12u64, 20u32)
+    b.put_u32_le(0xd4u64 + 16u64, 4u32)
+    b.put_u32_le(0xd4u64 + 24u64, 0x140u32)
+    b.put_u32_le(0x140u64, 0x0001u32)
+    let info1 = empty_binary_info("dbg.exe", b.len(), "0", "pe32+", "")
+    info1.sections.push(Section { name: ".rdata", sec_type: "DATA", flags: 0x40000040u64, perms: "r--", vaddr: 0x1000u64, offset: 0x80u64, size: 0x100u64, entsize: 0u64, entropy_milli: 0u64 })
+    let r1 = pe_parse_debug_notes(b.view_of(), info1.sections.view_of(), 0x1000u64, 112u64, 0x40u64, mut info1)
+    assert r1.0 == 4u64 && r1.1
+    let seen: u64 = 0u64
+    for n in info1.mitigations.notes {
+        if n == "PE debug: VC_FEATURE telemetry present" { seen += 1u64 }
+        if n == "PE debug: POGO profile-guided metadata present" { seen += 1u64 }
+        if n == "PE debug: REPRO deterministic build" { seen += 1u64 }
+        if n == "PE debug: CET_COMPAT (Shadow Stack)" { seen += 1u64 }
+    }
+    assert seen == 4u64
+}
+
+test "property: elf verneed parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(200u64)
+    let info = empty_binary_info("fuzz_vn.elf", raw.len(), "seed", "elf64", "")
+    info.sections.push(Section { name: ".dynstr", sec_type: "SHT_STRTAB", flags: 2u64, perms: "r--", vaddr: 0x100u64, offset: 0u64, size: raw.len(), entsize: 0u64, entropy_milli: 0u64 })
+    info.sections.push(Section { name: ".gnu.version_r", sec_type: "SHT_GNU_VERNEED", flags: 2u64, perms: "r--", vaddr: 0x200u64, offset: 0u64, size: raw.len(), entsize: 0u64, entropy_milli: 0u64 })
+    let stypes: Vec<u32> = [3u32, 0x6ffffffeu32]
+    let slinks: Vec<u64> = [0u64, 0u64]
+    let n = elf_parse_verneed(raw.view_of(), (seed & 1u64) == 0u64, stypes.view_of(), slinks.view_of(), mut info)
+    assert n <= 16u64
+}
