@@ -253,6 +253,14 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
             let dv = (sv >> 10u64) & 0x3ffu64
             let ev = sv & 0x3ffu64
             push_unique_capped(mut info.mitigations.notes, "Mach-O LC_SOURCE_VERSION: $a.$bv.$cv.$dv.$ev", 64u64)
+        } else if cmd == 0x29u32 && cmdsize >= 16u64 {
+            // LC_DATA_IN_CODE (linkedit_data_command)
+            let dc_off = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()
+            let dc_sz = (rd_u32(b, pos + 12u64, le) ?? 0u32).to_u64()
+            if dc_sz >= 8u64 && dc_off <= s_end - base_off && dc_sz <= (s_end - base_off) - dc_off {
+                let cnt = dc_sz / 8u64
+                push_unique_capped(mut info.mitigations.notes, "Mach-O LC_DATA_IN_CODE: $cnt entries ($dc_sz B)", 64u64)
+            }
         } else if cmd == 0x0eu32 && cmdsize >= 12u64 {
             // LC_LOAD_DYLINKER
             let doff = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()

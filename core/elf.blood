@@ -530,6 +530,9 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
             if sh_type == 19u32 && data_sz > 0u64 {
                 push_unique_capped(mut info.mitigations.notes, "ELF SHT_RELR: $data_sz B (compact relative relocations)", 64u64)
             }
+            if name == ".gnu_debuglink" && data_sz >= 8u64 && data_sz <= 1024u64 && range_ok(b.len(), data_off, data_sz) {
+                elf_parse_gnu_debuglink(b, data_off, data_sz, le, mut info)
+            }
             if sh_type == 7u32 {
                 let abi = parse_gnu_abi_tag(b, data_off, data_sz, le)
                 if abi.len() > 0u64 {
@@ -1041,4 +1044,18 @@ pub fn parse_gnu_abi_tag(b: [u8], off: u64, sz: u64, le: bool) -> str {
         steps += 1u64
     }
     ""
+}
+
+pub fn elf_parse_gnu_debuglink(b: [u8], off: u64, sz: u64, le: bool, mut info: BinaryInfo) -> bool {
+    if sz < 8u64 || sz > 1024u64 || !range_ok(b.len(), off, sz) { return false }
+    let fname = rd_cstr(b, off, if sz < 256u64 { sz } else { 256u64 })
+    if fname.len() == 0u64 { return false }
+    let aligned = (fname.len() + 1u64 + 3u64) & 0xfffffffffffffffcu64
+    if aligned > sz || sz - aligned < 4u64 { return false }
+    let crc = rd_u32(b, off + aligned, le) ?? 0u32
+    push_unique_capped(mut info.mitigations.notes, "ELF .gnu_debuglink: $fname (crc32=${hex_u64(crc.to_u64())})", 64u64)
+    if fname.contains("/") || fname.contains("..") || fname.contains("\\") {
+        info.warnings.push("ELF .gnu_debuglink references unsafe path: $fname")
+    }
+    true
 }

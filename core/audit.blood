@@ -86,6 +86,7 @@ pub fn audit_binary(info: BinaryInfo, sigs: [SigMatch]) -> Vec<AuditFinding> {
             }
         }
     }
+    let saw_unsafe_dbg = false
     for w in info.warnings {
         if w.contains("overlay") || w.contains("cryptid") {
             add_finding(mut findings, AuditFinding { rule_id: "BRAY013", level: "warning", title: "Suspicious payload structure", message: w.clone(), location: loc.clone() })
@@ -118,6 +119,10 @@ pub fn audit_binary(info: BinaryInfo, sigs: [SigMatch]) -> Vec<AuditFinding> {
         if w.contains("without base relocations") {
             add_finding(mut findings, AuditFinding { rule_id: "BRAY029", level: "warning", title: "PE ASLR without base relocations", message: w.clone(), location: loc.clone() })
         }
+        if w.contains("ELF .gnu_debuglink references unsafe path:") {
+            saw_unsafe_dbg = true
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY030", level: "warning", title: "External debuglink reference", message: w.clone(), location: loc.clone() })
+        }
     }
     let saw_weak_or_reexp = false
     for n in m.notes {
@@ -130,6 +135,9 @@ pub fn audit_binary(info: BinaryInfo, sigs: [SigMatch]) -> Vec<AuditFinding> {
         }
         if n.contains("ELF DT_FLAGS_1:") && (n.contains("DF_1_INITFIRST") || n.contains("DF_1_INTERPOSE")) {
             add_finding(mut findings, AuditFinding { rule_id: "BRAY025", level: "warning", title: "ELF loader interpose or init-first flag", message: n.clone(), location: loc.clone() })
+        }
+        if !saw_unsafe_dbg && n.contains("ELF .gnu_debuglink:") {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY030", level: "note", title: "External debuglink reference", message: n.clone(), location: loc.clone() })
         }
     }
     if info.format == "wasm32" && info.imports.len() > 0u64 {
@@ -202,6 +210,7 @@ pub fn emit_sarif_json(info: BinaryInfo, findings: [AuditFinding]) -> str {
     push_sarif_rule(mut out, "BRAY027", "High-entropy PE RT_RCDATA payload", "PE RT_RCDATA resource >= 1 KiB with Shannon entropy >= 7.20 bits/byte.", true)
     push_sarif_rule(mut out, "BRAY028", "Unstripped PE COFF symbol table", "PE binary retains a COFF symbol table exposing internal symbol or function names.", true)
     push_sarif_rule(mut out, "BRAY029", "PE ASLR without base relocations", "PE sets DYNAMIC_BASE without any base relocation blocks, rendering ASLR ineffective.", true)
+    push_sarif_rule(mut out, "BRAY030", "External debuglink reference", "ELF .gnu_debuglink references an external debug file (or unsafe relative/absolute path).", true)
     out.push_byte(93u8)
     out.push_byte(125u8)
     out.push_byte(125u8)
