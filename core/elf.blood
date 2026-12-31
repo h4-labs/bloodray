@@ -798,6 +798,75 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
     info.mitigations.fortify = has_fortify
     info.mitigations.rwx_segments = has_rwx
     info.mitigations.stripped = !has_symtab
+    let _ = elf_parse_init_arrays(b, le, mut info)
     compute_mitigation_score(mut info.mitigations, is_exec_or_dyn)
     info
+}
+
+
+priv fn elf_va_is_exec(secs: [Section], va: u64) -> bool {
+    for s in secs {
+        if s.size > 0u64 && s.perms.contains("x") && va >= s.vaddr && va - s.vaddr < s.size {
+            return true
+        }
+    }
+    false
+}
+
+pub fn elf_parse_init_arrays(b: [u8], le: bool, mut info: BinaryInfo) -> u64 {
+    let is64 = info.format == "elf64"
+    let step: u64 = if is64 { 8u64 } else { 4u64 }
+    let sent: u64 = if is64 { 0xffffffffffffffffu64 } else { 0xffffffffu64 }
+    let seen_key = derive_sip_key_bytes("bloodray.elf.init", b)
+    let seen_va: std.SecureMap<str, bool> = std.SecureMap.with_key(seen_key)
+    for sym in info.symbols {
+        if sym.vaddr > 0u64 {
+            let k = hex_u64(sym.vaddr)
+            if !seen_va.contains_str(k) { seen_va.insert(k, true) }
+        }
+    }
+    let total: u64 = 0u64
+    let added: u64 = 0u64
+    for si in 0..info.sections.len() {
+        let sec = info.sections[si].clone()
+        if sec.sec_type != "SHT_INIT_ARRAY" && sec.sec_type != "SHT_PREINIT_ARRAY" { continue }
+        if sec.size < step || !range_ok(b.len(), sec.offset, sec.size) { continue }
+        let prefix = if sec.sec_type == "SHT_PREINIT_ARRAY" { "preinit_array" } else { "init_array" }
+        let count_raw = sec.size / step
+        let lim = if count_raw < 64u64 { count_raw } else { 64u64 }
+        for i in 0..lim {
+            let eo = sec.offset + i * step
+            if !range_ok(b.len(), eo, step) { break }
+            let fn_va: u64 = if is64 {
+                rd_u64(b, eo, le) ?? 0u64
+            } else {
+                (rd_u32(b, eo, le) ?? 0u32).to_u64()
+            }
+            if fn_va == 0u64 || fn_va == sent { continue }
+            if !elf_va_is_exec(info.sections.view_of(), fn_va) { continue }
+            total += 1u64
+            let pk = hex_u64(fn_va)
+            if !seen_va.contains_str(pk) {
+                seen_va.insert(pk, true)
+                if info.symbols.len() < MAX_SYMBOLS {
+                    info.symbols.push(Symbol {
+                        name: "${prefix}_$added"
+                        vaddr: fn_va
+                        size: 0u64
+                        bind: "INIT"
+                        sym_type: "FUNC"
+                        section: sec.name.clone()
+                        is_import: false
+                        is_export: false
+                        is_dynamic: false
+                    })
+                    added += 1u64
+                }
+            }
+        }
+    }
+    if total > 0u64 {
+        info.mitigations.notes.push("ELF pre-entry constructors: $total handler(s) in .init_array/.preinit_array")
+    }
+    total
 }
