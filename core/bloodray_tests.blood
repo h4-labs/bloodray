@@ -3609,3 +3609,40 @@ test "property: elf gnu_debuglink survives arbitrary bytes" (seed: u64, mut rand
     let _ = elf_parse_gnu_debuglink(raw.view_of(), seed & 0xfu64, raw.len(), (seed & 1u64) == 0u64, mut info)
     assert info.mitigations.notes.len() <= 64u64
 }
+
+test "elf SHT_GNU_HASH records buckets, symoffset, and bloom size" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..0x100u64 { b.push_byte(0u8) }
+    b.set(0u64, 0x7fu8); b.set(1u64, 0x45u8); b.set(2u64, 0x4cu8); b.set(3u64, 0x46u8)
+    b.set(4u64, 2u8); b.set(5u64, 1u8)
+    b.put_u16_le(16u64, 3u16); b.put_u16_le(18u64, 62u16)
+    b.put_u64_le(40u64, 0x40u64)
+    b.put_u16_le(58u64, 64u16); b.put_u16_le(60u64, 2u16)
+    // Section 1 at 0x80: SHT_GNU_HASH (0x6ffffff6), offset 0xc0, size 16
+    b.put_u32_le(0x84u64, 0x6ffffff6u32)
+    b.put_u64_le(0x98u64, 0xc0u64); b.put_u64_le(0xa0u64, 16u64)
+    b.put_u32_le(0xc0u64, 17u32); b.put_u32_le(0xc4u64, 4u32); b.put_u32_le(0xc8u64, 2u32); b.put_u32_le(0xccu64, 6u32)
+    let info = parse_elf(b.view_of(), "gh.so", "0")
+    let saw = for n in info.mitigations.notes { if n == "ELF SHT_GNU_HASH: 17 buckets, symoffset=4, bloom=2" { break true } } else { false }
+    assert saw
+}
+
+test "macho LC_LOAD_UPWARD_DYLIB emits BRAY031 note" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..0x80u64 { b.push_byte(0u8) }
+    b.put_u32_le(0u64, 0xfeedfacfu32)
+    b.put_u32_le(4u64, 0x01000007u32)
+    b.put_u32_le(12u64, 2u32)
+    b.put_u32_le(16u64, 1u32)
+    b.put_u32_le(20u64, 48u32)
+    // LC_LOAD_UPWARD_DYLIB (0x80000023) at 0x20: cmdsize=48, name_off=24
+    b.put_u32_le(0x20u64, 0x80000023u32)
+    b.put_u32_le(0x24u64, 48u32)
+    b.put_u32_le(0x28u64, 24u32)
+    let lib = "/usr/lib/libfoo.dylib"
+    for i in 0..lib.len() { b.set(0x38u64 + i, lib.byte(i)) }
+    let info = parse_macho(b.view_of(), "up.macho", "0")
+    let findings = audit_binary(info, [])
+    let saw = for f in findings { if f.rule_id == "BRAY031" && f.level == "note" { break true } } else { false }
+    assert saw
+}

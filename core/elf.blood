@@ -530,6 +530,12 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
             if sh_type == 19u32 && data_sz > 0u64 {
                 push_unique_capped(mut info.mitigations.notes, "ELF SHT_RELR: $data_sz B (compact relative relocations)", 64u64)
             }
+            if sh_type == 0x6ffffff6u32 && data_sz >= 16u64 && range_ok(b.len(), data_off, 16u64) {
+                let nbuckets = rd_u32(b, data_off, le) ?? 0u32
+                let symoffset = rd_u32(b, data_off + 4u64, le) ?? 0u32
+                let bloom_sz = rd_u32(b, data_off + 8u64, le) ?? 0u32
+                push_unique_capped(mut info.mitigations.notes, "ELF SHT_GNU_HASH: $nbuckets buckets, symoffset=$symoffset, bloom=$bloom_sz", 64u64)
+            }
             if name == ".gnu_debuglink" && data_sz >= 8u64 && data_sz <= 1024u64 && range_ok(b.len(), data_off, data_sz) {
                 elf_parse_gnu_debuglink(b, data_off, data_sz, le, mut info)
             }
