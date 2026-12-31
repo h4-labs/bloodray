@@ -2969,3 +2969,107 @@ test "elf fini_array and macho mod_term_func register FINI destructors without t
     assert minfo.symbols.len() == 1u64
     assert minfo.symbols[0].name == "mod_term_0" && minfo.symbols[0].bind == "FINI"
 }
+
+test "pe export directory summary reports named ordinal-only and forwarded counts" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..0x300u64 { b.push_byte(0u8) }
+    // DOS header
+    b.set(0u64, 0x4du8)
+    b.set(1u64, 0x5au8)
+    b.put_u32_le(0x3cu64, 0x80u32)
+    // PE header + COFF
+    let pe = 0x80u64
+    b.set(pe, 0x50u8)
+    b.set(pe + 1u64, 0x45u8)
+    b.put_u16_le(pe + 4u64, 0x8664u16)
+    b.put_u16_le(pe + 6u64, 1u16) // 1 section
+    b.put_u16_le(pe + 20u64, 240u16) // opt header size
+    b.put_u16_le(pe + 22u64, 0x2002u16) // DLL
+    // Optional header PE32+
+    let opt = pe + 24u64
+    b.put_u16_le(opt, 0x20bu16)
+    b.put_u32_le(opt + 16u64, 0x1000u32)
+    b.put_u64_le(opt + 24u64, 0x180000000u64)
+    b.put_u32_le(opt + 60u64, 0x200u32) // size_of_headers
+    b.put_u32_le(opt + 108u64, 16u32) // num rvas
+    // Export DD[0]: RVA 0x1000, size 0x100
+    b.put_u32_le(opt + 112u64, 0x1000u32)
+    b.put_u32_le(opt + 116u64, 0x100u32)
+    // Section .rdata at RVA 0x1000, raw 0x200, size 0x100
+    let sec = opt + 240u64
+    b.set(sec, 46u8); b.set(sec + 1u64, 114u8); b.set(sec + 2u64, 100u8); b.set(sec + 3u64, 97u8); b.set(sec + 4u64, 116u8); b.set(sec + 5u64, 97u8)
+    b.put_u32_le(sec + 8u64, 0x100u32)
+    b.put_u32_le(sec + 12u64, 0x1000u32)
+    b.put_u32_le(sec + 16u64, 0x100u32)
+    b.put_u32_le(sec + 20u64, 0x200u32)
+    b.put_u32_le(sec + 36u64, 0x40000040u32)
+    // IMAGE_EXPORT_DIRECTORY at file 0x200 (RVA 0x1000)
+    let ed = 0x200u64
+    b.put_u32_le(ed + 4u64, 0x65432100u32) // TimeDateStamp
+    b.put_u32_le(ed + 12u64, 0x1060u32) // Name RVA
+    b.put_u32_le(ed + 20u64, 3u32) // NumberOfFunctions (1 ordinal-only)
+    b.put_u32_le(ed + 24u64, 2u32) // NumberOfNames
+    b.put_u32_le(ed + 28u64, 0x1030u32) // funcs RVA
+    b.put_u32_le(ed + 32u64, 0x1040u32) // names RVA
+    b.put_u32_le(ed + 36u64, 0x1050u32) // ords RVA
+    // funcs: [0x2000 (normal), 0x1090 (forwarded inside export dir), 0x2040 (ordinal-only)]
+    b.put_u32_le(0x230u64, 0x2000u32)
+    b.put_u32_le(0x234u64, 0x1090u32)
+    b.put_u32_le(0x238u64, 0x2040u32)
+    // names: ["FnA", "FnFwd"]
+    b.put_u32_le(0x240u64, 0x1070u32)
+    b.put_u32_le(0x244u64, 0x1078u32)
+    // ords: [0, 1]
+    b.put_u16_le(0x250u64, 0u16)
+    b.put_u16_le(0x252u64, 1u16)
+    // Strings
+    let s_dll = "foo.dll"
+    for i in 0..s_dll.len() { b.set(0x260u64 + i, s_dll.byte(i)) }
+    let s_a = "FnA"
+    for i in 0..s_a.len() { b.set(0x270u64 + i, s_a.byte(i)) }
+    let s_b = "FnFwd"
+    for i in 0..s_b.len() { b.set(0x278u64 + i, s_b.byte(i)) }
+    let s_fwd = "NTDLL.RtlZeroMemory"
+    for i in 0..s_fwd.len() { b.set(0x290u64 + i, s_fwd.byte(i)) }
+    let info = parse_pe(b.view_of(), "exp.dll", "0")
+    assert info.soname == "foo.dll"
+    assert info.exports.len() == 2u64
+    let saw_summary = false
+    for n in info.mitigations.notes {
+        if n == "PE exports: 2 named, 1 ordinal-only, 1 forwarded (ts=0x65432100)" {
+            saw_summary = true
+        }
+    }
+    assert saw_summary
+}
+
+test "BRAY023 and CAPA023 fire on CLR mixed-mode PE and BRAY024 and CAPA024 on Mach-O weak or reexport dylib" {
+    let pe_info = empty_binary_info("mixed.exe", 64u64, "a", "pe32+", "")
+    pe_info.warnings.push("PE CLR/.NET mixed-mode native code detected")
+    let pf = audit_binary(pe_info, [])
+    let saw_b23 = false
+    for f in pf { if f.rule_id == "BRAY023" && f.level == "warning" { saw_b23 = true } }
+    assert saw_b23
+    let pc = infer_capabilities(pe_info, [])
+    let saw_c23 = false
+    for c in pc { if c.id == "CAPA023" && c.technique_id == "T1620" { saw_c23 = true } }
+    assert saw_c23
+
+    let m_info = empty_binary_info("weak.dylib", 64u64, "b", "macho64", "")
+    m_info.mitigations.notes.push("Mach-O LC_LOAD_WEAK_DYLIB: /usr/lib/libOpt.dylib")
+    m_info.mitigations.notes.push("Mach-O LC_REEXPORT_DYLIB: /usr/lib/libRe.dylib")
+    let mf = audit_binary(m_info, [])
+    let b24_cnt: u64 = 0u64
+    for f in mf { if f.rule_id == "BRAY024" { b24_cnt += 1u64 } }
+    assert b24_cnt == 1u64
+    let sarif = emit_sarif_json(m_info, mf.view_of())
+    assert sarif.contains("BRAY023") && sarif.contains("BRAY024")
+    let mc = infer_capabilities(m_info, [])
+    let saw_c24 = false
+    for c in mc {
+        if c.id == "CAPA024" && c.technique_id == "T1574.006" && c.evidence.len() == 2u64 {
+            saw_c24 = true
+        }
+    }
+    assert saw_c24
+}

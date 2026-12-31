@@ -332,6 +332,21 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
     }
     capa_push(mut out, CapaSpec { id: "CAPA022", technique_id: "T1037", tactic: "persistence", name: "Pre-entry constructor table executes before main()", confidence: "low" }, ev22)
 
+    // CAPA023 — PE CLR/.NET Mixed-Mode Native Code (T1620)
+    let ev23: Vec<str> = []
+    for w in info.warnings {
+        if w.contains("PE CLR/.NET mixed-mode native code detected") { push_unique_capped(mut ev23, "pe:clr_mixed_mode", 12u64) }
+    }
+    capa_push(mut out, CapaSpec { id: "CAPA023", technique_id: "T1620", tactic: "defense-evasion", name: "CLR/.NET mixed-mode assembly combines IL and native code", confidence: "medium" }, ev23)
+
+    // CAPA024 — Mach-O Weak or Re-Exported Dylib Surface (T1574.006)
+    let ev24: Vec<str> = []
+    for n in info.mitigations.notes {
+        if n.contains("Mach-O LC_LOAD_WEAK_DYLIB:") { push_unique_capped(mut ev24, "macho:weak_dylib", 12u64) }
+        if n.contains("Mach-O LC_REEXPORT_DYLIB:") { push_unique_capped(mut ev24, "macho:reexport_dylib", 12u64) }
+    }
+    capa_push(mut out, CapaSpec { id: "CAPA024", technique_id: "T1574.006", tactic: "persistence", name: "Optional weak or re-exported dynamic library binding", confidence: "low" }, ev24)
+
     out
 }
 
