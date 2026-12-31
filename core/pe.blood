@@ -157,6 +157,71 @@ pub fn pe_parse_pdata_funcs(b: [u8], exc_rva: u64, exc_sz: u64, hdr_sz: u64, mut
     recovered
 }
 
+
+pub fn pe_parse_arm64_pdata_funcs(b: [u8], exc_rva: u64, exc_sz: u64, hdr_sz: u64, mut info: BinaryInfo) -> u64 {
+    if exc_rva == 0u64 || exc_sz < 8u64 { return 0u64 }
+    let tbl_off = pe_rva_to_offset(info.sections.view_of(), exc_rva, hdr_sz) ?? { return 0u64 }
+    let total = exc_sz / 8u64
+    let lim = if total < MAX_PDATA_ENTRIES { total } else { MAX_PDATA_ENTRIES }
+    let seen_key = derive_sip_key_bytes("bloodray.pe.arm64_pdata", b)
+    let seen_va: std.SecureMap<str, bool> = std.SecureMap.with_key(seen_key)
+    for sym in info.symbols {
+        if sym.vaddr > 0u64 {
+            let k = hex_u64(sym.vaddr)
+            if !seen_va.contains_str(k) { seen_va.insert(k, true) }
+        }
+    }
+    let recovered: u64 = 0u64
+    for i in 0..lim {
+        if recovered >= MAX_PDATA_FUNCS || info.symbols.len() >= MAX_SYMBOLS { break }
+        let eo = tbl_off + i * 8u64
+        if !range_ok(b.len(), eo, 8u64) { break }
+        let begin_rva = (rd_u32_le(b, eo) ?? 0u32).to_u64()
+        let uw = (rd_u32_le(b, eo + 4u64) ?? 0u32).to_u64()
+        if begin_rva == 0u64 || (begin_rva & 3u64) != 0u64 { continue }
+        if !pe_rva_is_exec(info.sections.view_of(), begin_rva) { continue }
+        let flag = uw & 3u64
+        let fn_len: u64 = if flag == 1u64 || flag == 2u64 {
+            ((uw >> 2u64) & 0x7ffu64) * 4u64
+        } else if flag == 0u64 {
+            if uw == 0u64 { continue }
+            let xoff = pe_rva_to_offset(info.sections.view_of(), uw, hdr_sz) ?? { continue }
+            let w0 = rd_u32_le(b, xoff) ?? { continue }
+            let vers = (w0 >> 18u32) & 3u32
+            if vers != 0u32 { continue }
+            (w0 & 0x3ffffu32).to_u64() * 4u64
+        } else {
+            continue
+        }
+        if fn_len == 0u64 || fn_len > 16777216u64 { continue }
+        let va = std.u64.wrapping_add(info.image_base, begin_rva)
+        let pk = hex_u64(va)
+        if !seen_va.contains_str(pk) {
+            seen_va.insert(pk.clone(), true)
+            info.symbols.push(Symbol {
+                name: "sub_$pk"
+                vaddr: va
+                size: fn_len
+                bind: "PDATA"
+                sym_type: "FUNC"
+                section: ".pdata"
+                is_import: false
+                is_export: false
+                is_dynamic: false
+            })
+            recovered += 1u64
+        } else {
+            for j in 0..info.symbols.len() {
+                if info.symbols[j].vaddr == va && info.symbols[j].size == 0u64 && info.symbols[j].bind == "TLS" {
+                    info.symbols[j].size = fn_len
+                    break
+                }
+            }
+        }
+    }
+    recovered
+}
+
 priv fn pe_delay_to_rva(val: u64, is_rva: bool, image_base: u64) -> Option<u64> {
     if val == 0u64 { return .None }
     if is_rva { .Some(val) }
@@ -1001,6 +1066,12 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
         let n_pdata = pe_parse_pdata_funcs(b, exc_dd.0, exc_dd.1, size_of_headers, mut info)
         if n_pdata > 0u64 {
             info.warnings.push("recovered $n_pdata function boundaries from PE32+ .pdata")
+        }
+    } else if is64 && info.arch == "aarch64" {
+        let exc_dd = pe_data_dir(b, dd_base, num_rvas, 3u64)
+        let n_pdata = pe_parse_arm64_pdata_funcs(b, exc_dd.0, exc_dd.1, size_of_headers, mut info)
+        if n_pdata > 0u64 {
+            info.warnings.push("recovered $n_pdata function boundaries from PE32+ ARM64 .pdata")
         }
     }
 

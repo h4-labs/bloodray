@@ -103,6 +103,14 @@ int _start(void) { return 0; }
 """
 
 
+
+ARM64_APP_SRC = r"""
+__attribute__((noinline)) int add_one(int x) { return x + 1; }
+__attribute__((noinline)) int compute(int x) { return add_one(x) * 3; }
+int _start(void) { return compute(10); }
+"""
+
+
 def find_tool(names):
     for n in names:
         p = shutil.which(n)
@@ -226,6 +234,25 @@ def main():
         ttaint = run_json([bray, "taint", str(tls_exe), "--func", tls_syms[0]["vaddr"], "--count", "128", "--format", "json"])
         assert len(ttaint["findings"]) == 1 and ttaint["findings"][0]["rule_id"] == "TAINT001" and ttaint["findings"][0]["sink"] == "WinExec", ttaint
         print(f"PASS [pe64-oracle tls]: tls_callback_0 ({tls_syms[0]['vaddr']}, sz={tls_syms[0]['size']}), BRAY019, CAPA020, and pre-entry TAINT001 verified")
+
+        # Verify real PE32+ ARM64 (0xAA64) 8-byte .pdata function boundary recovery
+        (td / "arm.c").write_text(ARM64_APP_SRC)
+        subprocess.run([
+            clang, "--target=aarch64-pc-windows-msvc", "-O1", "-funwind-tables",
+            "-ffreestanding", "-fno-builtin", "-fno-stack-protector",
+            "-c", str(td / "arm.c"), "-o", str(td / "arm.obj"),
+        ], check=True)
+        arm_exe = td / "arm.exe"
+        subprocess.run([
+            lld_link, "/entry:_start", "/subsystem:console", "/nodefaultlib",
+            f"/out:{arm_exe}", str(td / "arm.obj"),
+        ], check=True)
+        ainfo = run_json([bray, "inspect", str(arm_exe), "--format", "json"])
+        assert ainfo["format"] == "pe32+" and ainfo["arch"] == "aarch64", ainfo
+        apdata = [s for s in ainfo["symbols"] if s.get("bind") == "PDATA"]
+        assert len(apdata) >= 1 and apdata[0]["size"] > 0, f"ARM64 .pdata missing: {apdata}"
+        assert any("PE32+ ARM64 .pdata" in w for w in ainfo["warnings"]), ainfo["warnings"]
+        print(f"PASS [pe64-oracle arm64-pdata]: recovered {len(apdata)} ARM64 PE32+ function(s) (first={apdata[0]['vaddr']}, sz={apdata[0]['size']})")
     return 0
 
 
