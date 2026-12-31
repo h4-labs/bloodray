@@ -362,6 +362,13 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
     }
     capa_push(mut out, CapaSpec { id: "CAPA026", technique_id: "T1027", tactic: "defense-evasion", name: "Encrypted Mach-O executable payload (cryptid != 0)", confidence: "medium" }, ev26)
 
+    // CAPA027 — High-Entropy PE RT_RCDATA Embedded Payload (T1027.009)
+    let ev27: Vec<str> = []
+    for w in info.warnings {
+        if w.contains("PE high-entropy RT_RCDATA payload") { push_unique_capped(mut ev27, "pe:high_entropy_rcdata", 12u64) }
+    }
+    capa_push(mut out, CapaSpec { id: "CAPA027", technique_id: "T1027.009", tactic: "defense-evasion", name: "High-entropy embedded PE RT_RCDATA resource payload", confidence: "medium" }, ev27)
+
     out
 }
 

@@ -109,6 +109,9 @@ pub fn audit_binary(info: BinaryInfo, sigs: [SigMatch]) -> Vec<AuditFinding> {
         if w.contains("Mach-O encrypted payload detected") {
             add_finding(mut findings, AuditFinding { rule_id: "BRAY026", level: "warning", title: "Encrypted Mach-O payload", message: w.clone(), location: loc.clone() })
         }
+        if w.contains("PE high-entropy RT_RCDATA payload") {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY027", level: "warning", title: "High-entropy PE RT_RCDATA payload", message: w.clone(), location: loc.clone() })
+        }
     }
     let saw_weak_or_reexp = false
     for n in m.notes {
@@ -190,6 +193,7 @@ pub fn emit_sarif_json(info: BinaryInfo, findings: [AuditFinding]) -> str {
     push_sarif_rule(mut out, "BRAY024", "Weak or re-exported Mach-O dylib", "LC_LOAD_WEAK_DYLIB or LC_REEXPORT_DYLIB widens optional-library or symbol-forwarding surface.", true)
     push_sarif_rule(mut out, "BRAY025", "ELF loader interpose or init-first flag", "DT_FLAGS_1 sets DF_1_INITFIRST or DF_1_INTERPOSE, altering dynamic loader ordering or symbol resolution.", true)
     push_sarif_rule(mut out, "BRAY026", "Encrypted Mach-O payload", "LC_ENCRYPTION_INFO or LC_ENCRYPTION_INFO_64 reports non-zero cryptid.", true)
+    push_sarif_rule(mut out, "BRAY027", "High-entropy PE RT_RCDATA payload", "PE RT_RCDATA resource >= 1 KiB with Shannon entropy >= 7.20 bits/byte.", true)
     out.push_byte(93u8)
     out.push_byte(125u8)
     out.push_byte(125u8)
