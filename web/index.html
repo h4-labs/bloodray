@@ -988,8 +988,9 @@
       const tlsWarn = (info.warnings || []).find((w) => w.includes("PE defines TLS directory"));
       const manWarn = (info.warnings || []).find((w) => w.startsWith("PE manifest requests elevation:"));
       const manNote = !manWarn ? ((info.mitigations && info.mitigations.notes) || []).find((n) => n.startsWith("PE manifest: ")) : null;
+      const initNote = ((info.mitigations && info.mitigations.notes) || []).find((n) => n.startsWith("ELF pre-entry constructors:") || n.startsWith("Mach-O __mod_init_func:"));
       const verWarns = (info.warnings || []).filter((w) => w.startsWith("PE version: "));
-      if (goWarn || ehWarn || pdWarn || dlWarn || tlsWarn || manWarn || manNote || verWarns.length) {
+      if (goWarn || ehWarn || pdWarn || dlWarn || tlsWarn || manWarn || manNote || initNote || verWarns.length) {
         const badgeRow = [];
         if (goWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#bc8cff;border-color:rgba(188,140,255,.5);margin-right:8px", text: `Go pclntab: ${goWarn}` }));
         if (ehWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#79c0ff;border-color:rgba(121,192,255,.5);margin-right:8px", text: `.eh_frame: ${ehWarn}` }));
@@ -998,6 +999,7 @@
         if (tlsWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#f85149;border-color:rgba(248,81,73,.5);margin-right:8px", text: `TLS: ${tlsWarn}` }));
         if (manWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#f85149;border-color:rgba(248,81,73,.5);margin-right:8px", text: manWarn }));
         else if (manNote) badgeRow.push(el("span", { class: "badge info", style: "color:#3fb950;border-color:rgba(63,185,80,.5);margin-right:8px", text: manNote }));
+        if (initNote) badgeRow.push(el("span", { class: "badge info", style: "color:#bc8cff;border-color:rgba(188,140,255,.5);margin-right:8px", text: initNote }));
         for (const vw of verWarns.slice(0, 6)) {
           badgeRow.push(el("span", { class: "badge info", style: "color:#3fb950;border-color:rgba(63,185,80,.5);margin-right:8px", text: vw.slice(12) }));
         }

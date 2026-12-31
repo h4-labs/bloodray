@@ -387,6 +387,7 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
     } else {
         info.warnings.push("Mach-O missing LC_CODE_SIGNATURE")
     }
+    let _ = macho_parse_init_funcs(b, le, mut info)
     compute_mitigation_score(mut info.mitigations, filetype == 2u32 || filetype == 6u32)
     info
 }
@@ -534,4 +535,70 @@ pub fn parse_macho(b: [u8], path: str, sha: str) -> BinaryInfo {
         return empty_binary_info(path, b.len(), sha, "macho-fat", "no valid 64-bit slice in Fat binary")
     }
     empty_binary_info(path, b.len(), sha, "macho", "unrecognized Mach-O magic")
+}
+
+
+priv fn macho_va_is_exec(secs: [Section], va: u64) -> bool {
+    for s in secs {
+        if s.size > 0u64 && s.perms.contains("x") && va >= s.vaddr && va - s.vaddr < s.size {
+            return true
+        }
+    }
+    false
+}
+
+pub fn macho_parse_init_funcs(b: [u8], le: bool, mut info: BinaryInfo) -> u64 {
+    let is64 = info.format == "macho64"
+    let step: u64 = if is64 { 8u64 } else { 4u64 }
+    let seen_key = derive_sip_key_bytes("bloodray.macho.init", b)
+    let seen_va: std.SecureMap<str, bool> = std.SecureMap.with_key(seen_key)
+    for sym in info.symbols {
+        if sym.vaddr > 0u64 {
+            let k = hex_u64(sym.vaddr)
+            if !seen_va.contains_str(k) { seen_va.insert(k, true) }
+        }
+    }
+    let total: u64 = 0u64
+    let added: u64 = 0u64
+    for si in 0..info.sections.len() {
+        let sec = info.sections[si].clone()
+        if !sec.name.ends_with(".__mod_init_func") { continue }
+        if sec.size < step || !range_ok(b.len(), sec.offset, sec.size) { continue }
+        let count_raw = sec.size / step
+        let lim = if count_raw < 64u64 { count_raw } else { 64u64 }
+        for i in 0..lim {
+            let eo = sec.offset + i * step
+            if !range_ok(b.len(), eo, step) { break }
+            let fn_va: u64 = if is64 {
+                rd_u64(b, eo, le) ?? 0u64
+            } else {
+                (rd_u32(b, eo, le) ?? 0u32).to_u64()
+            }
+            if fn_va == 0u64 { continue }
+            if !macho_va_is_exec(info.sections.view_of(), fn_va) { continue }
+            total += 1u64
+            let pk = hex_u64(fn_va)
+            if !seen_va.contains_str(pk) {
+                seen_va.insert(pk, true)
+                if info.symbols.len() < MAX_SYMBOLS {
+                    info.symbols.push(Symbol {
+                        name: "mod_init_$added"
+                        vaddr: fn_va
+                        size: 0u64
+                        bind: "INIT"
+                        sym_type: "FUNC"
+                        section: sec.name.clone()
+                        is_import: false
+                        is_export: false
+                        is_dynamic: false
+                    })
+                    added += 1u64
+                }
+            }
+        }
+    }
+    if total > 0u64 {
+        info.mitigations.notes.push("Mach-O __mod_init_func: $total constructor(s) run before main")
+    }
+    total
 }
