@@ -347,6 +347,21 @@ pub fn infer_capabilities(info: BinaryInfo, sigs: [SigMatch]) -> Vec<CapaMatch> 
     }
     capa_push(mut out, CapaSpec { id: "CAPA024", technique_id: "T1574.006", tactic: "persistence", name: "Optional weak or re-exported dynamic library binding", confidence: "low" }, ev24)
 
+    // CAPA025 — ELF DT_FLAGS_1 Interposition / Init-First (T1574.006)
+    let ev25: Vec<str> = []
+    for n in info.mitigations.notes {
+        if n.contains("ELF DT_FLAGS_1:") && n.contains("DF_1_INITFIRST") { push_unique_capped(mut ev25, "elf:df_1_initfirst", 12u64) }
+        if n.contains("ELF DT_FLAGS_1:") && n.contains("DF_1_INTERPOSE") { push_unique_capped(mut ev25, "elf:df_1_interpose", 12u64) }
+    }
+    capa_push(mut out, CapaSpec { id: "CAPA025", technique_id: "T1574.006", tactic: "persistence", name: "Dynamic loader init-first or symbol interposition flag", confidence: "medium" }, ev25)
+
+    // CAPA026 — Mach-O Encrypted Payload (T1027)
+    let ev26: Vec<str> = []
+    for w in info.warnings {
+        if w.contains("Mach-O encrypted payload detected") { push_unique_capped(mut ev26, "macho:cryptid_nonzero", 12u64) }
+    }
+    capa_push(mut out, CapaSpec { id: "CAPA026", technique_id: "T1027", tactic: "defense-evasion", name: "Encrypted Mach-O executable payload (cryptid != 0)", confidence: "medium" }, ev26)
+
     out
 }
 
