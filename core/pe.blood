@@ -1482,7 +1482,8 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     info.mitigations.cet_ibt = has_cfg
     info.mitigations.cet_shstk = has_hi_va || dbg_res.1
     info.mitigations.rwx_segments = has_rwx
-    info.mitigations.stripped = true
+    let coff_n = pe_parse_coff_symbols(b, coff, image_base, mut info)
+    info.mitigations.stripped = coff_n == 0u64
     if has_cert { info.mitigations.notes.push("Authenticode certificate table present (signature not verified offline)") }
     if has_hi_va { info.mitigations.notes.push("HIGH_ENTROPY_VA enabled") }
     if has_cfg { info.mitigations.notes.push("Control Flow Guard (GUARD_CF) enabled") }
@@ -1491,4 +1492,75 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     if !has_dep { info.warnings.push("PE missing NX_COMPAT (DEP disabled)") }
     compute_mitigation_score(mut info.mitigations, true)
     info
+}
+
+pub fn pe_parse_coff_symbols(b: [u8], coff: u64, image_base: u64, mut info: BinaryInfo) -> u64 {
+    if !range_ok(b.len(), coff, 20u64) { return 0u64 }
+    let symtab_off = (rd_u32_le(b, coff + 8u64) ?? 0u32).to_u64()
+    let nsyms = (rd_u32_le(b, coff + 12u64) ?? 0u32).to_u64()
+    if symtab_off == 0u64 || nsyms == 0u64 || symtab_off >= b.len() { return 0u64 }
+    if nsyms > (b.len() - symtab_off) / 18u64 { return 0u64 }
+    let strtab_off = symtab_off + nsyms * 18u64
+    let strtab_sz: u64 = if range_ok(b.len(), strtab_off, 4u64) {
+        (rd_u32_le(b, strtab_off) ?? 0u32).to_u64()
+    } else {
+        0u64
+    }
+    let sip_key = derive_sip_key_bytes("bloodray.pe.coffsyms", b)
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(sip_key)
+    let i: u64 = 0u64
+    let scanned: u64 = 0u64
+    let recovered: u64 = 0u64
+    let funcs: u64 = 0u64
+    while (i < nsyms && scanned < MAX_SYMBOLS && info.symbols.len() < MAX_SYMBOLS) {
+        let eo = symtab_off + i * 18u64
+        if !range_ok(b.len(), eo, 18u64) { break }
+        let aux = b[eo + 17u64].to_u64()
+        let zeroes = rd_u32_le(b, eo) ?? 0u32
+        let nm = if zeroes == 0u32 {
+            let soff = (rd_u32_le(b, eo + 4u64) ?? 0u32).to_u64()
+            if soff >= 4u64 && soff < strtab_sz && strtab_off + soff < b.len() {
+                rd_cstr(b, strtab_off + soff, 256u64)
+            } else {
+                ""
+            }
+        } else {
+            rd_cstr(b, eo, 8u64)
+        }
+        let val = (rd_u32_le(b, eo + 8u64) ?? 0u32).to_u64()
+        let sec_num = rd_u16_le(b, eo + 12u64) ?? 0u16
+        let sym_type = rd_u16_le(b, eo + 14u64) ?? 0u16
+        let sclass = b[eo + 16u64]
+        let is_sec_tag = nm.starts_with(".") && sym_type == 0u16
+        if nm.len() > 0u64 && !is_sec_tag && (sclass == 2u8 || sclass == 3u8 || sclass == 101u8)
+            && sec_num >= 1u16 && sec_num.to_u64() <= info.sections.len() {
+            let sec = info.sections[sec_num.to_u64() - 1u64]
+            let va = std.u64.wrapping_add(std.u64.wrapping_add(image_base, sec.vaddr), val)
+            let dk = "$nm@${hex_u64(va)}"
+            if !seen.contains_str(dk) {
+                seen.insert(dk, true)
+                let is_fn = (sym_type & 0x20u16) != 0u16
+                if is_fn { funcs += 1u64 }
+                info.symbols.push(Symbol {
+                    name: nm
+                    vaddr: va
+                    size: 0u64
+                    bind: if sclass == 2u8 { "GLOBAL" } else { "LOCAL" }
+                    sym_type: if is_fn { "FUNC" } else { "OBJ" }
+                    section: sec.name.clone()
+                    is_import: false
+                    is_export: false
+                    is_dynamic: false
+                })
+                recovered += 1u64
+            }
+        }
+        i += 1u64 + aux
+        scanned += 1u64
+    }
+    if recovered > 0u64 {
+        info.warnings.push("PE COFF symbol table present ($nsyms symbols, $funcs funcs recovered)")
+        push_unique_capped(mut info.mitigations.notes, "PE COFF symbols: $nsyms ($funcs funcs, $recovered kept)", 64u64)
+    }
+    recovered
 }

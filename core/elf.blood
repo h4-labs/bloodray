@@ -806,6 +806,7 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
     info.mitigations.rwx_segments = has_rwx
     info.mitigations.stripped = !has_symtab
     let _ = elf_parse_verneed(b, le, sec_types.view_of(), sec_links.view_of(), mut info)
+    let _ = elf_parse_versym(b, le, sec_types.view_of(), mut info)
     let _ = elf_parse_init_arrays(b, le, mut info)
     compute_mitigation_score(mut info.mitigations, is_exec_or_dyn)
     info
@@ -970,4 +971,29 @@ pub fn elf_parse_init_arrays(b: [u8], le: bool, mut info: BinaryInfo) -> u64 {
         info.mitigations.notes.push("ELF exit destructors: $fini_total handler(s) in .fini_array")
     }
     total + fini_total
+}
+
+pub fn elf_parse_versym(b: [u8], le: bool, sec_types: [u32], mut info: BinaryInfo) -> u64 {
+    let total: u64 = 0u64
+    let versioned: u64 = 0u64
+    let hidden: u64 = 0u64
+    for si in 0..info.sections.len() {
+        if si >= sec_types.len() { break }
+        if sec_types[si] != 0x6fffffffu32 { continue } // SHT_GNU_VERSYM
+        let sec = info.sections[si]
+        if sec.size < 2u64 || !range_ok(b.len(), sec.offset, sec.size) { continue }
+        let n = sec.size / 2u64
+        let lim = if n < MAX_SYMBOLS { n } else { MAX_SYMBOLS }
+        for idx in 0..lim {
+            let raw = rd_u16(b, sec.offset + idx * 2u64, le) ?? 0u16
+            total += 1u64
+            let ver = raw & 0x7fffu16
+            if ver >= 2u16 { versioned += 1u64 }
+            if (raw & 0x8000u16) != 0u16 { hidden += 1u64 }
+        }
+    }
+    if total > 0u64 {
+        push_unique_capped(mut info.mitigations.notes, "ELF SHT_GNU_VERSYM: $total entries ($versioned versioned, $hidden hidden)", 64u64)
+    }
+    total
 }
