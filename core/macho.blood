@@ -240,6 +240,19 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
             // LC_MAIN
             entry_off = rd_u64(b, pos + 8u64, le) ?? 0u64
             has_entry = true
+            let stack_sz = rd_u64(b, pos + 16u64, le) ?? 0u64
+            if stack_sz > 0u64 {
+                push_unique_capped(mut info.mitigations.notes, "Mach-O LC_MAIN stacksize: $stack_sz B", 64u64)
+            }
+        } else if cmd == 0x2au32 && cmdsize >= 16u64 {
+            // LC_SOURCE_VERSION (A.B.C.D.E bit-packed 24.10.10.10.10)
+            let sv = rd_u64(b, pos + 8u64, le) ?? 0u64
+            let a = (sv >> 40u64) & 0xffffffu64
+            let bv = (sv >> 30u64) & 0x3ffu64
+            let cv = (sv >> 20u64) & 0x3ffu64
+            let dv = (sv >> 10u64) & 0x3ffu64
+            let ev = sv & 0x3ffu64
+            push_unique_capped(mut info.mitigations.notes, "Mach-O LC_SOURCE_VERSION: $a.$bv.$cv.$dv.$ev", 64u64)
         } else if cmd == 0x0eu32 && cmdsize >= 12u64 {
             // LC_LOAD_DYLINKER
             let doff = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()

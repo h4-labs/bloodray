@@ -264,7 +264,7 @@ def main():
         ], check=True)
         subprocess.run([
             lld_link, "/entry:_start", "/subsystem:console", "/nodefaultlib",
-            "/debug", f"/pdb:{dbg_pdb}", f"/out:{dbg_exe}", str(td / "dbg.obj"),
+            "/debug", "/Brepro", f"/pdb:{dbg_pdb}", f"/out:{dbg_exe}", str(td / "dbg.obj"),
         ], check=True)
         raw_dbg = dbg_exe.read_bytes()
         ridx = raw_dbg.find(b"RSDS")
@@ -276,18 +276,20 @@ def main():
         dinfo = run_json([bray, "inspect", str(dbg_exe), "--format", "json"])
         assert dinfo["build_id"] == expected_id, f"RSDS mismatch: {dinfo['build_id']} != {expected_id}"
         assert dinfo["pdb_path"].endswith("dbg.pdb"), dinfo["pdb_path"]
-        print(f"PASS [pe64-oracle rsds]: build_id={dinfo['build_id']} pdb={dinfo['pdb_path']}")
+        assert any("REPRO deterministic build" in n for n in dinfo["mitigations"]["notes"]), dinfo["mitigations"]["notes"]
+        print(f"PASS [pe64-oracle rsds+repro]: build_id={dinfo['build_id']} pdb={dinfo['pdb_path']} REPRO verified")
 
-        # Verify real ELF64 .comment compiler banner & BRAY022 pre-entry constructor rule
+        # Verify real ELF64 .comment compiler banner, SHT_GNU_VERNEED, & BRAY022 pre-entry constructor rule
         elf_c = td / "ctor.c"
         elf_bin = td / "ctor.elf"
         elf_c.write_text("__attribute__((constructor)) void c1(void) {}\nint main(void) { return 0; }\n")
         subprocess.run([clang, "-O1", str(elf_c), "-o", str(elf_bin)], check=True)
         einfo = run_json([bray, "inspect", str(elf_bin), "--format", "json"])
         assert any("Compiler:" in n and "clang" in n for n in einfo["mitigations"]["notes"]), einfo["mitigations"]["notes"]
+        assert any("ELF verneed:" in n and "libc.so.6" in n for n in einfo["mitigations"]["notes"]), einfo["mitigations"]["notes"]
         eaudit = run_json([bray, "audit", str(elf_bin), "--format", "json"])
         assert any(r["ruleId"] == "BRAY022" for r in eaudit["runs"][0]["results"]), eaudit
-        print("PASS [elf64-oracle comment+bray022]: Compiler note and BRAY022 verified")
+        print("PASS [elf64-oracle comment+verneed+bray022]: Compiler note, ELF verneed, and BRAY022 verified")
     return 0
 
 

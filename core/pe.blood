@@ -948,6 +948,48 @@ pub fn pe_find_codeview_rsds(b: [u8], secs: [Section], dbg_rva: u64, dbg_sz: u64
     ("", "")
 }
 
+pub fn pe_parse_debug_notes(
+    b: [u8],
+    secs: [Section],
+    dbg_rva: u64,
+    dbg_sz: u64,
+    hdr_sz: u64,
+    mut info: BinaryInfo,
+) -> (u64, bool) {
+    if dbg_rva == 0u64 || dbg_sz < 28u64 { return (0u64, false) }
+    let off = pe_rva_to_offset(secs, dbg_rva, hdr_sz) ?? { return (0u64, false) }
+    let entries = dbg_sz / 28u64
+    let lim = if entries < 16u64 { entries } else { 16u64 }
+    let count: u64 = 0u64
+    let cet_compat = false
+    for i in 0..lim {
+        let eo = off + i * 28u64
+        if !range_ok(b.len(), eo, 28u64) { break }
+        let dtype = rd_u32_le(b, eo + 12u64) ?? 0u32
+        let raw_sz = (rd_u32_le(b, eo + 16u64) ?? 0u32).to_u64()
+        let raw_ptr = (rd_u32_le(b, eo + 24u64) ?? 0u32).to_u64()
+        if dtype == 12u32 { // IMAGE_DEBUG_TYPE_VC_FEATURE
+            push_unique_capped(mut info.mitigations.notes, "PE debug: VC_FEATURE telemetry present", 64u64)
+            count += 1u64
+        } else if dtype == 13u32 { // IMAGE_DEBUG_TYPE_POGO
+            push_unique_capped(mut info.mitigations.notes, "PE debug: POGO profile-guided metadata present", 64u64)
+            count += 1u64
+        } else if dtype == 16u32 { // IMAGE_DEBUG_TYPE_REPRO
+            push_unique_capped(mut info.mitigations.notes, "PE debug: REPRO deterministic build", 64u64)
+            count += 1u64
+        } else if dtype == 20u32 && raw_ptr > 0u64 && raw_sz >= 4u64 && range_ok(b.len(), raw_ptr, 4u64) {
+            // IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS
+            let ex_flags = rd_u32_le(b, raw_ptr) ?? 0u32
+            if (ex_flags & 0x0001u32) != 0u32 {
+                cet_compat = true
+                push_unique_capped(mut info.mitigations.notes, "PE debug: CET_COMPAT (Shadow Stack)", 64u64)
+            }
+            count += 1u64
+        }
+    }
+    (count, cet_compat)
+}
+
 priv fn pe_cert_type_name(ct: u16) -> str {
     match ct {
         0x0001u16 => "X509"
@@ -1284,6 +1326,7 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     if cv.1.len() > 0u64 && info.build_id.len() == 0u64 {
         info.build_id = cv.1
     }
+    let dbg_res = pe_parse_debug_notes(b, info.sections.view_of(), dbg_dd.0, dbg_dd.1, size_of_headers, mut info)
     info.rich_xor_key = pe_find_rich_key(b, pe_off)
     let _ = pe_parse_rich_entries(b, pe_off, mut info)
     info.imphash_sha256 = pe_compute_imphash_sha256(info.imports.view_of())
@@ -1333,7 +1376,7 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     info.mitigations.canary = lc_flags.0 || has_cfg || has_no_seh
     info.mitigations.fortify = has_cert
     info.mitigations.cet_ibt = has_cfg
-    info.mitigations.cet_shstk = has_hi_va
+    info.mitigations.cet_shstk = has_hi_va || dbg_res.1
     info.mitigations.rwx_segments = has_rwx
     info.mitigations.stripped = true
     if has_cert { info.mitigations.notes.push("Authenticode certificate table present (signature not verified offline)") }

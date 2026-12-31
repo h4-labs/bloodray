@@ -798,9 +798,80 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
     info.mitigations.fortify = has_fortify
     info.mitigations.rwx_segments = has_rwx
     info.mitigations.stripped = !has_symtab
+    let _ = elf_parse_verneed(b, le, sec_types.view_of(), sec_links.view_of(), mut info)
     let _ = elf_parse_init_arrays(b, le, mut info)
     compute_mitigation_score(mut info.mitigations, is_exec_or_dyn)
     info
+}
+
+pub fn elf_parse_verneed(
+    b: [u8],
+    le: bool,
+    sec_types: [u32],
+    sec_links: [u64],
+    mut info: BinaryInfo,
+) -> u64 {
+    let summary = ""
+    let libs_added: u64 = 0u64
+    for si in 0..info.sections.len() {
+        if si >= sec_types.len() || si >= sec_links.len() { break }
+        if sec_types[si] != 0x6ffffffeu32 { continue } // SHT_GNU_VERNEED
+        let vsec = info.sections[si]
+        let str_idx = sec_links[si]
+        if str_idx >= info.sections.len() || vsec.size < 16u64 || !range_ok(b.len(), vsec.offset, vsec.size) {
+            continue
+        }
+        let ssec = info.sections[str_idx]
+        if ssec.size == 0u64 || !range_ok(b.len(), ssec.offset, ssec.size) { continue }
+        let sec_end = vsec.offset + vsec.size
+        let pos = vsec.offset
+        let iter: u64 = 0u64
+        while iter < 16u64 && libs_added < 16u64 && pos + 16u64 <= sec_end && range_ok(b.len(), pos, 16u64) {
+            iter += 1u64
+            let vn_ver = rd_u16(b, pos, le) ?? 0u16
+            let vn_cnt = (rd_u16(b, pos + 2u64, le) ?? 0u16).to_u64()
+            let vn_file = (rd_u32(b, pos + 4u64, le) ?? 0u32).to_u64()
+            let vn_aux = (rd_u32(b, pos + 8u64, le) ?? 0u32).to_u64()
+            let vn_next = (rd_u32(b, pos + 12u64, le) ?? 0u32).to_u64()
+            if vn_ver == 1u16 && vn_file < ssec.size && vn_cnt > 0u64 {
+                let lib_name = rd_cstr(b, ssec.offset + vn_file, ssec.size - vn_file)
+                if lib_name.len() > 0u64 {
+                    let vers = ""
+                    let vlim = if vn_cnt < 16u64 { vn_cnt } else { 16u64 }
+                    let apos = pos + vn_aux
+                    let a_added: u64 = 0u64
+                    if vn_aux >= 16u64 {
+                        for _ in 0..vlim {
+                            if apos + 16u64 > sec_end || !range_ok(b.len(), apos, 16u64) { break }
+                            let vna_name = (rd_u32(b, apos + 8u64, le) ?? 0u32).to_u64()
+                            let vna_next = (rd_u32(b, apos + 12u64, le) ?? 0u32).to_u64()
+                            if vna_name < ssec.size {
+                                let vnm = rd_cstr(b, ssec.offset + vna_name, ssec.size - vna_name)
+                                if vnm.len() > 0u64 && a_added < 4u64 {
+                                    if vers.len() > 0u64 { vers.push(", ") }
+                                    vers.push(vnm)
+                                    a_added += 1u64
+                                }
+                            }
+                            if vna_next < 16u64 || apos + vna_next > sec_end { break }
+                            apos += vna_next
+                        }
+                    }
+                    if vers.len() > 0u64 {
+                        if summary.len() > 0u64 { summary.push(", ") }
+                        summary.push("$lib_name ($vers)")
+                        libs_added += 1u64
+                    }
+                }
+            }
+            if vn_next < 16u64 || pos + vn_next > sec_end { break }
+            pos += vn_next
+        }
+    }
+    if libs_added > 0u64 {
+        info.mitigations.notes.push("ELF verneed: $summary")
+    }
+    libs_added
 }
 
 
