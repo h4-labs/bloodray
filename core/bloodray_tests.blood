@@ -3305,3 +3305,78 @@ test "property: pe bound import parser survives arbitrary bytes" (seed: u64, mut
     let n = pe_parse_bound_imports(raw.view_of(), info.sections.view_of(), seed & 0x3fu64, raw.len(), 0x100u64, mut info)
     assert n <= 32u64
 }
+
+
+test "pe_parse_rcdata_entropy flags high-entropy embedded payload with BRAY027 and CAPA027" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..0x700u64 { b.push_byte(0u8) }
+    // Root dir at 0x00: 0 named, 1 id (RT_RCDATA=10 -> subdir 0x20)
+    b.put_u16_le(12u64, 0u16)
+    b.put_u16_le(14u64, 1u16)
+    b.put_u32_le(16u64, 10u32)
+    b.put_u32_le(20u64, 0x80000020u32)
+    // Type subdir at 0x20: 1 entry (id=1 -> lang subdir 0x40)
+    b.put_u16_le(0x20u64 + 14u64, 1u16)
+    b.put_u32_le(0x20u64 + 16u64, 1u32)
+    b.put_u32_le(0x20u64 + 20u64, 0x80000040u32)
+    // Lang subdir at 0x40: 1 data entry (0x60)
+    b.put_u16_le(0x40u64 + 14u64, 1u16)
+    b.put_u32_le(0x40u64 + 16u64, 0x0409u32)
+    b.put_u32_le(0x40u64 + 20u64, 0x60u32)
+    // IMAGE_RESOURCE_DATA_ENTRY at 0x60: RVA 0x2100 (file 0x100), size 1024
+    b.put_u32_le(0x60u64, 0x2100u32)
+    b.put_u32_le(0x64u64, 1024u32)
+    // Fill 1024 bytes with 0..255 repeated 4x -> entropy = 8.00 bits/byte
+    for i in 0u64..1024u64 {
+        b.set(0x100u64 + i, (i & 0xffu64).to_u8())
+    }
+    let info = empty_binary_info("drop.exe", b.len(), "0", "pe32+", "")
+    info.sections.push(Section { name: ".rsrc", sec_type: "DATA", flags: 0x40000040u64, perms: "r--", vaddr: 0x2000u64, offset: 0u64, size: 0x700u64, entsize: 0u64, entropy_milli: 0u64 })
+    let n = pe_parse_rcdata_entropy(b.view_of(), 0x2000u64, 0x700u64, 0u64, mut info)
+    assert n == 1u64
+    let saw_w = false
+    for w in info.warnings {
+        if w.contains("PE high-entropy RT_RCDATA payload (sz=1024 B, H=8.00)") { saw_w = true }
+    }
+    assert saw_w
+    let fs = audit_binary(info, [])
+    let saw_b27 = false
+    for f in fs { if f.rule_id == "BRAY027" && f.level == "warning" { saw_b27 = true } }
+    assert saw_b27
+    let sarif = emit_sarif_json(info, fs.view_of())
+    assert sarif.contains("BRAY027")
+    let cs = infer_capabilities(info, [])
+    let saw_c27 = false
+    for c in cs { if c.id == "CAPA027" && c.technique_id == "T1027.009" { saw_c27 = true } }
+    assert saw_c27
+}
+
+test "elf SHT_RELR section emits compact relocations note" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..0x100u64 { b.push_byte(0u8) }
+    b.set(0u64, 0x7fu8); b.set(1u64, 0x45u8); b.set(2u64, 0x4cu8); b.set(3u64, 0x46u8)
+    b.set(4u64, 2u8); b.set(5u64, 1u8); b.set(6u64, 1u8)
+    b.put_u16_le(16u64, 3u16)  // ET_DYN
+    b.put_u16_le(18u64, 62u16) // EM_X86_64
+    b.put_u64_le(40u64, 0x40u64) // e_shoff
+    b.put_u16_le(58u64, 64u16) // e_shentsize
+    b.put_u16_le(60u64, 2u16)  // e_shnum
+    // Section 1 at 0x80: SHT_RELR (19), offset 0xc0, size 24
+    b.put_u32_le(0x84u64, 19u32)
+    b.put_u64_le(0x98u64, 0xc0u64)
+    b.put_u64_le(0xa0u64, 24u64)
+    let info = parse_elf(b.view_of(), "relr.so", "0")
+    let saw = false
+    for n in info.mitigations.notes {
+        if n == "ELF SHT_RELR: 24 B (compact relative relocations)" { saw = true }
+    }
+    assert saw
+}
+
+test "property: pe rcdata scanner survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(200u64)
+    let info = empty_binary_info("fuzz_rc.exe", raw.len(), "seed", "pe32+", "")
+    info.sections.push(Section { name: ".rsrc", sec_type: "DATA", flags: 0x40000040u64, perms: "r--", vaddr: 0x1000u64, offset: 0u64, size: raw.len(), entsize: 0u64, entropy_milli: 0u64 })
+    let n = pe_parse_rcdata_entropy(raw.view_of(), 0x1000u64 + (seed & 0x3fu64), raw.len(), 0u64, mut info)
+    assert n <= 16u64
+}

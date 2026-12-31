@@ -776,6 +776,58 @@ priv fn pe_find_xml_tag(xml: str, needle: str) -> Option<(u64, u64)> {
     .None
 }
 
+pub fn pe_parse_rcdata_entropy(b: [u8], rsrc_rva: u64, rsrc_sz: u64, hdr_sz: u64, mut info: BinaryInfo) -> u64 {
+    if rsrc_rva == 0u64 || rsrc_sz < 16u64 { return 0u64 }
+    let rsrc_off = pe_rva_to_offset(info.sections.view_of(), rsrc_rva, hdr_sz) ?? { return 0u64 }
+    let d1 = pe_res_find_child(b, rsrc_off, 0u64, 10u32, false) ?? { return 0u64 } // RT_RCDATA = 10
+    if !d1.1 { return 0u64 }
+    let dir_off = rsrc_off + d1.0.to_u64()
+    if !range_ok(b.len(), dir_off, 16u64) { return 0u64 }
+    let n_named = (rd_u16_le(b, dir_off + 12u64) ?? 0u16).to_u64()
+    let n_id = (rd_u16_le(b, dir_off + 14u64) ?? 0u16).to_u64()
+    let total = n_named + n_id
+    let lim = if total < 16u64 { total } else { 16u64 }
+    let count: u64 = 0u64
+    let max_sz: u64 = 0u64
+    let max_ent: u64 = 0u64
+    for i in 0..lim {
+        let eo = dir_off + 16u64 + i * 8u64
+        if !range_ok(b.len(), eo, 8u64) { break }
+        let off_raw = rd_u32_le(b, eo + 4u64) ?? 0u32
+        if (off_raw & 0x80000000u32) == 0u32 { continue }
+        let sub_rel = (off_raw & 0x7fffffffu32).to_u64()
+        let d3 = pe_res_find_child(b, rsrc_off, sub_rel, 0u32, true) ?? { continue }
+        if d3.1 { continue }
+        let data_ent = rsrc_off + d3.0.to_u64()
+        if !range_ok(b.len(), data_ent, 16u64) { continue }
+        let blob_rva = (rd_u32_le(b, data_ent) ?? 0u32).to_u64()
+        let blob_sz = (rd_u32_le(b, data_ent + 4u64) ?? 0u32).to_u64()
+        if blob_rva == 0u64 || blob_sz == 0u64 { continue }
+        let blob_off = pe_rva_to_offset(info.sections.view_of(), blob_rva, hdr_sz) ?? { continue }
+        if blob_off >= b.len() { continue }
+        let avail = b.len() - blob_off
+        let clamped = if blob_sz < avail { blob_sz } else { avail }
+        let sample_len = if clamped < 262144u64 { clamped } else { 262144u64 }
+        let ent = entropy_milli(b, blob_off, sample_len)
+        count += 1u64
+        if blob_sz > max_sz { max_sz = blob_sz }
+        if ent > max_ent { max_ent = ent }
+        if blob_sz >= 1024u64 && ent >= 7200u64 && info.warnings.len() < 128u64 {
+            let ew = ent / 1000u64
+            let ef = (ent % 1000u64) / 10u64
+            let ef_s = if ef < 10u64 { "0$ef" } else { "$ef" }
+            info.warnings.push("PE high-entropy RT_RCDATA payload (sz=$blob_sz B, H=$ew.$ef_s)")
+        }
+    }
+    if count > 0u64 {
+        let mw = max_ent / 1000u64
+        let mf = (max_ent % 1000u64) / 10u64
+        let mf_s = if mf < 10u64 { "0$mf" } else { "$mf" }
+        push_unique_capped(mut info.mitigations.notes, "PE RT_RCDATA: $count resource(s), max=$max_sz B (max H=$mw.$mf_s)", 64u64)
+    }
+    count
+}
+
 pub fn pe_parse_manifest(b: [u8], rsrc_rva: u64, rsrc_sz: u64, hdr_sz: u64, mut info: BinaryInfo) -> u64 {
     if rsrc_rva == 0u64 || rsrc_sz < 16u64 { return 0u64 }
     let rsrc_off = pe_rva_to_offset(info.sections.view_of(), rsrc_rva, hdr_sz) ?? { return 0u64 }
@@ -1408,6 +1460,7 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     let rsrc_dd = pe_data_dir(b, dd_base, num_rvas, 2u64)
     let _ = pe_parse_version_info(b, rsrc_dd.0, rsrc_dd.1, size_of_headers, mut info)
     let _ = pe_parse_manifest(b, rsrc_dd.0, rsrc_dd.1, size_of_headers, mut info)
+    let _ = pe_parse_rcdata_entropy(b, rsrc_dd.0, rsrc_dd.1, size_of_headers, mut info)
     let lc_dd = pe_data_dir(b, dd_base, num_rvas, 10u64)
     let lc_flags = pe_parse_load_config(b, lc_dd.0, lc_dd.1, size_of_headers, is64, mut info)
     let clr_dd = pe_data_dir(b, dd_base, num_rvas, 14u64)

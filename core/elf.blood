@@ -522,6 +522,9 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
             sec_links.push(sh_link)
             sec_types.push(sh_type)
             if sh_type == 2u32 { has_symtab = true }
+            if sh_type == 19u32 && data_sz > 0u64 {
+                push_unique_capped(mut info.mitigations.notes, "ELF SHT_RELR: $data_sz B (compact relative relocations)", 64u64)
+            }
             if sh_type == 7u32 {
                 let gp = parse_gnu_property_notes(b, data_off, data_sz, le, is64)
                 if gp.cet_ibt { info.mitigations.cet_ibt = true }
