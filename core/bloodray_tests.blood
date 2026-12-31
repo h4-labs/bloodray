@@ -3560,3 +3560,52 @@ test "property: pe basereloc and elf abi_tag survive arbitrary bytes" (seed: u64
     assert n <= 2048u64
     let _ = parse_gnu_abi_tag(raw.view_of(), seed & 0x1fu64, raw.len(), (seed & 1u64) == 0u64)
 }
+
+test "elf .gnu_debuglink emits note and flags traversal as BRAY030 warning" {
+    let fname = "../evil.debug"
+    let sname = ".gnu_debuglink"
+    let buf = std.bytes.Bytes.new()
+    for _ in 0..0x180u64 { buf.push_byte(0u8) }
+    buf.set(0u64, 0x7fu8); buf.set(1u64, 0x45u8); buf.set(2u64, 0x4cu8); buf.set(3u64, 0x46u8)
+    buf.set(4u64, 2u8); buf.set(5u64, 1u8)
+    buf.put_u16_le(16u64, 3u16); buf.put_u16_le(18u64, 62u16)
+    buf.put_u64_le(40u64, 0x40u64)
+    buf.put_u16_le(58u64, 64u16); buf.put_u16_le(60u64, 3u16); buf.put_u16_le(62u64, 2u16)
+    buf.put_u32_le(0x80u64, 1u32); buf.put_u32_le(0x84u64, 1u32)
+    buf.put_u64_le(0x98u64, 0x100u64); buf.put_u64_le(0xa0u64, 20u64)
+    buf.put_u32_le(0xc4u64, 3u32)
+    buf.put_u64_le(0xd8u64, 0x140u64); buf.put_u64_le(0xe0u64, 32u64)
+    for i in 0..fname.len() { buf.set(0x100u64 + i, fname.byte(i)) }
+    buf.put_u32_le(0x110u64, 0xdeadbeefu32)
+    for i in 0..sname.len() { buf.set(0x141u64 + i, sname.byte(i)) }
+    let info = parse_elf(buf.view_of(), "dbg.so", "0")
+    let saw_note = for n in info.mitigations.notes { if n == "ELF .gnu_debuglink: ../evil.debug (crc32=0xdeadbeef)" { break true } } else { false }
+    assert saw_note
+    let findings = audit_binary(info, [])
+    let saw_bray = for f in findings { if f.rule_id == "BRAY030" && f.level == "warning" { break true } } else { false }
+    assert saw_bray
+}
+
+test "macho LC_DATA_IN_CODE records entry count" {
+    let b = std.bytes.Bytes.new()
+    for _ in 0..0x80u64 { b.push_byte(0u8) }
+    b.put_u32_le(0u64, 0xfeedfacfu32)
+    b.put_u32_le(4u64, 0x01000007u32)
+    b.put_u32_le(12u64, 2u32)
+    b.put_u32_le(16u64, 1u32)
+    b.put_u32_le(20u64, 16u32)
+    b.put_u32_le(0x20u64, 0x29u32)
+    b.put_u32_le(0x24u64, 16u32)
+    b.put_u32_le(0x28u64, 0x40u32)
+    b.put_u32_le(0x2cu64, 24u32)
+    let info = parse_macho(b.view_of(), "dic.macho", "0")
+    let saw = for n in info.mitigations.notes { if n == "Mach-O LC_DATA_IN_CODE: 3 entries (24 B)" { break true } } else { false }
+    assert saw
+}
+
+test "property: elf gnu_debuglink survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(200u64)
+    let info = empty_binary_info("fuzz_dbg.elf", raw.len(), "seed", "elf64", "")
+    let _ = elf_parse_gnu_debuglink(raw.view_of(), seed & 0xfu64, raw.len(), (seed & 1u64) == 0u64, mut info)
+    assert info.mitigations.notes.len() <= 64u64
+}

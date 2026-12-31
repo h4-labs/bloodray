@@ -1007,11 +1007,13 @@
       const versymNote = notes.find((n) => n.startsWith("ELF SHT_GNU_VERSYM:"));
       const relocNote = notes.find((n) => n.startsWith("PE base relocations:"));
       const abiNote = notes.find((n) => n.startsWith("ELF GNU ABI tag:"));
+      const dbgLinkNote = notes.find((n) => n.startsWith("ELF .gnu_debuglink:"));
+      const dicNote = notes.find((n) => n.startsWith("Mach-O LC_DATA_IN_CODE:"));
       const rcWarn = (info.warnings || []).find((w) => w.startsWith("PE high-entropy RT_RCDATA payload"));
       const clrWarn = (info.warnings || []).find((w) => w.startsWith("PE CLR/.NET assembly"));
       const clrMixWarn = (info.warnings || []).find((w) => w.startsWith("PE CLR/.NET mixed-mode"));
       const verWarns = (info.warnings || []).filter((w) => w.startsWith("PE version: "));
-      if (goWarn || ehWarn || pdWarn || dlWarn || tlsWarn || manWarn || manNote || initNote || finiNote || richNote || gcfNote || expNote || weakDylibNote || verneedNote || srcVerNote || dbgNote || boundNote || flags1Note || encWarn || rcNote || relrNote || coffNote || versymNote || relocNote || abiNote || rcWarn || clrWarn || clrMixWarn || verWarns.length) {
+      if (goWarn || ehWarn || pdWarn || dlWarn || tlsWarn || manWarn || manNote || initNote || finiNote || richNote || gcfNote || expNote || weakDylibNote || verneedNote || srcVerNote || dbgNote || boundNote || flags1Note || encWarn || rcNote || relrNote || coffNote || versymNote || relocNote || abiNote || dbgLinkNote || dicNote || rcWarn || clrWarn || clrMixWarn || verWarns.length) {
         const badgeRow = [];
         if (goWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#bc8cff;border-color:rgba(188,140,255,.5);margin-right:8px", text: `Go pclntab: ${goWarn}` }));
         if (ehWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#79c0ff;border-color:rgba(121,192,255,.5);margin-right:8px", text: `.eh_frame: ${ehWarn}` }));
@@ -1038,6 +1040,8 @@
         if (versymNote) badgeRow.push(el("span", { class: "badge info", style: "color:#58a6ff;border-color:rgba(88,166,255,.5);margin-right:8px", text: versymNote }));
         if (relocNote) badgeRow.push(el("span", { class: "badge info", style: "color:#3fb950;border-color:rgba(63,185,80,.5);margin-right:8px", text: relocNote }));
         if (abiNote) badgeRow.push(el("span", { class: "badge info", style: "color:#79c0ff;border-color:rgba(121,192,255,.5);margin-right:8px", text: abiNote }));
+        if (dbgLinkNote) badgeRow.push(el("span", { class: "badge info", style: "color:#d29922;border-color:rgba(210,153,34,.5);margin-right:8px", text: dbgLinkNote }));
+        if (dicNote) badgeRow.push(el("span", { class: "badge info", style: "color:#58a6ff;border-color:rgba(88,166,255,.5);margin-right:8px", text: dicNote }));
         if (rcWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#f85149;border-color:rgba(248,81,73,.5);margin-right:8px", text: rcWarn }));
         if (clrWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#58a6ff;border-color:rgba(88,166,255,.5);margin-right:8px", text: clrWarn }));
         if (clrMixWarn) badgeRow.push(el("span", { class: "badge info", style: "color:#f85149;border-color:rgba(248,81,73,.5);margin-right:8px", text: clrMixWarn }));
