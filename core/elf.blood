@@ -826,12 +826,17 @@ pub fn elf_parse_init_arrays(b: [u8], le: bool, mut info: BinaryInfo) -> u64 {
         }
     }
     let total: u64 = 0u64
+    let fini_total: u64 = 0u64
     let added: u64 = 0u64
+    let fini_added: u64 = 0u64
     for si in 0..info.sections.len() {
         let sec = info.sections[si].clone()
-        if sec.sec_type != "SHT_INIT_ARRAY" && sec.sec_type != "SHT_PREINIT_ARRAY" { continue }
+        let is_init = sec.sec_type == "SHT_INIT_ARRAY" || sec.sec_type == "SHT_PREINIT_ARRAY"
+        let is_fini = sec.sec_type == "SHT_FINI_ARRAY"
+        if !is_init && !is_fini { continue }
         if sec.size < step || !range_ok(b.len(), sec.offset, sec.size) { continue }
-        let prefix = if sec.sec_type == "SHT_PREINIT_ARRAY" { "preinit_array" } else { "init_array" }
+        let prefix = if sec.sec_type == "SHT_PREINIT_ARRAY" { "preinit_array" } else if is_fini { "fini_array" } else { "init_array" }
+        let bind_name = if is_fini { "FINI" } else { "INIT" }
         let count_raw = sec.size / step
         let lim = if count_raw < 64u64 { count_raw } else { 64u64 }
         for i in 0..lim {
@@ -844,23 +849,24 @@ pub fn elf_parse_init_arrays(b: [u8], le: bool, mut info: BinaryInfo) -> u64 {
             }
             if fn_va == 0u64 || fn_va == sent { continue }
             if !elf_va_is_exec(info.sections.view_of(), fn_va) { continue }
-            total += 1u64
+            if is_fini { fini_total += 1u64 } else { total += 1u64 }
             let pk = hex_u64(fn_va)
             if !seen_va.contains_str(pk) {
                 seen_va.insert(pk, true)
                 if info.symbols.len() < MAX_SYMBOLS {
+                    let idx_lbl = if is_fini { fini_added } else { added }
                     info.symbols.push(Symbol {
-                        name: "${prefix}_$added"
+                        name: "${prefix}_$idx_lbl"
                         vaddr: fn_va
                         size: 0u64
-                        bind: "INIT"
+                        bind: bind_name.clone()
                         sym_type: "FUNC"
                         section: sec.name.clone()
                         is_import: false
                         is_export: false
                         is_dynamic: false
                     })
-                    added += 1u64
+                    if is_fini { fini_added += 1u64 } else { added += 1u64 }
                 }
             }
         }
@@ -868,5 +874,8 @@ pub fn elf_parse_init_arrays(b: [u8], le: bool, mut info: BinaryInfo) -> u64 {
     if total > 0u64 {
         info.mitigations.notes.push("ELF pre-entry constructors: $total handler(s) in .init_array/.preinit_array")
     }
-    total
+    if fini_total > 0u64 {
+        info.mitigations.notes.push("ELF exit destructors: $fini_total handler(s) in .fini_array")
+    }
+    total + fini_total
 }

@@ -2941,3 +2941,31 @@ test "property: pe guard cf table parser survives arbitrary bytes" (seed: u64, m
     let _ = pe_parse_load_config(raw.view_of(), 0x1000u64 + (seed & 0x3fu64), raw.len(), 0u64, (seed & 1u64) == 0u64, mut info)
     assert info.symbols.len() <= 256u64
 }
+
+test "elf fini_array and macho mod_term_func register FINI destructors without triggering BRAY022" {
+    let img = std.bytes.Bytes.new()
+    for _ in 0..0x40u64 { img.push_byte(0u8) }
+    img.put_u64_le(0x00u64, 0x401050u64)
+    img.put_u64_le(0x08u64, 0xffffffffffffffffu64)
+    img.put_u64_le(0x10u64, 0x408000u64) // non-exec -> skipped
+    let einfo = empty_binary_info("fini.elf", img.len(), "0", "elf64", "")
+    einfo.sections.push(Section { name: ".text", sec_type: "SHT_PROGBITS", flags: 6u64, perms: "r-x", vaddr: 0x401000u64, offset: 0x20u64, size: 0x200u64, entsize: 0u64, entropy_milli: 0u64 })
+    einfo.sections.push(Section { name: ".fini_array", sec_type: "SHT_FINI_ARRAY", flags: 3u64, perms: "rw-", vaddr: 0x408000u64, offset: 0u64, size: 24u64, entsize: 8u64, entropy_milli: 0u64 })
+    assert elf_parse_init_arrays(img.view_of(), true, mut einfo) == 1u64
+    assert einfo.symbols.len() == 1u64
+    assert einfo.symbols[0].name == "fini_array_0" && einfo.symbols[0].bind == "FINI"
+    let ef = audit_binary(einfo, [])
+    let saw_22 = false
+    for f in ef { if f.rule_id == "BRAY022" { saw_22 = true } }
+    assert !saw_22
+
+    let mimg = std.bytes.Bytes.new()
+    for _ in 0..0x40u64 { mimg.push_byte(0u8) }
+    mimg.put_u64_le(0x00u64, 0x100001080u64)
+    let minfo = empty_binary_info("term.macho", mimg.len(), "0", "macho64", "")
+    minfo.sections.push(Section { name: "__TEXT.__text", sec_type: "MACHO_SEC", flags: 5u64, perms: "r-x", vaddr: 0x100001000u64, offset: 0x20u64, size: 0x200u64, entsize: 0u64, entropy_milli: 0u64 })
+    minfo.sections.push(Section { name: "__DATA_CONST.__mod_term_func", sec_type: "MACHO_SEC", flags: 1u64, perms: "r--", vaddr: 0x100008000u64, offset: 0u64, size: 8u64, entsize: 0u64, entropy_milli: 0u64 })
+    assert macho_parse_init_funcs(mimg.view_of(), true, mut minfo) == 1u64
+    assert minfo.symbols.len() == 1u64
+    assert minfo.symbols[0].name == "mod_term_0" && minfo.symbols[0].bind == "FINI"
+}
