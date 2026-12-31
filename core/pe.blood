@@ -1488,7 +1488,10 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
     if has_hi_va { info.mitigations.notes.push("HIGH_ENTROPY_VA enabled") }
     if has_cfg { info.mitigations.notes.push("Control Flow Guard (GUARD_CF) enabled") }
     if has_no_seh { info.mitigations.notes.push("NO_SEH flag set") }
+    let reloc_dd = pe_data_dir(b, dd_base, num_rvas, 5u64)
+    let reloc_blocks = pe_parse_basereloc(b, info.sections.view_of(), reloc_dd.0, reloc_dd.1, size_of_headers, mut info)
     if !has_aslr { info.warnings.push("PE missing DYNAMIC_BASE (ASLR disabled)") }
+    else if reloc_blocks == 0u64 { info.warnings.push("PE DYNAMIC_BASE set without base relocations (ASLR ineffective)") }
     if !has_dep { info.warnings.push("PE missing NX_COMPAT (DEP disabled)") }
     compute_mitigation_score(mut info.mitigations, true)
     info
@@ -1563,4 +1566,39 @@ pub fn pe_parse_coff_symbols(b: [u8], coff: u64, image_base: u64, mut info: Bina
         push_unique_capped(mut info.mitigations.notes, "PE COFF symbols: $nsyms ($funcs funcs, $recovered kept)", 64u64)
     }
     recovered
+}
+
+pub fn pe_parse_basereloc(b: [u8], secs: [Section], rva: u64, sz: u64, hdr_sz: u64, mut info: BinaryInfo) -> u64 {
+    if rva == 0u64 || sz < 8u64 { return 0u64 }
+    let start = match pe_rva_to_offset(secs, rva, hdr_sz) {
+        .Some(off) => off
+        .None => return 0u64
+    }
+    if start >= b.len() { return 0u64 }
+    let avail = b.len() - start
+    let span = if sz < avail { sz } else { avail }
+    let end = start + span
+    let pos = start
+    let blocks: u64 = 0u64
+    let dir64: u64 = 0u64
+    let highlow: u64 = 0u64
+    let pad: u64 = 0u64
+    while (pos + 8u64 <= end && blocks < 2048u64) {
+        let block_sz = (rd_u32_le(b, pos + 4u64) ?? 0u32).to_u64()
+        if block_sz < 8u64 || (block_sz & 1u64) != 0u64 || block_sz > end - pos { break }
+        let n_ent = (block_sz - 8u64) / 2u64
+        for i in 0..n_ent {
+            let ent = rd_u16_le(b, pos + 8u64 + i * 2u64) ?? 0u16
+            let rtype = ent >> 12u16
+            if rtype == 10u16 { dir64 += 1u64 }
+            else if rtype == 3u16 { highlow += 1u64 }
+            else if rtype == 0u16 { pad += 1u64 }
+        }
+        blocks += 1u64
+        pos += block_sz
+    }
+    if blocks > 0u64 {
+        push_unique_capped(mut info.mitigations.notes, "PE base relocations: $blocks blocks ($dir64 DIR64, $highlow HIGHLOW, $pad pad)", 64u64)
+    }
+    blocks
 }
