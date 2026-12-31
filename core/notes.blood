@@ -1,7 +1,7 @@
-// Pure-Blood ELF PT_NOTE / SHT_NOTE forensics parser (caps: []).
+// Pure-Blood ELF PT_NOTE / SHT_NOTE and .comment forensics parser (caps: []).
 // Extracts GNU Build-ID (NT_GNU_BUILD_ID), GNU ABI tag (NT_GNU_ABI_TAG),
 // Go BuildID ("Go" note, type 4), FDO packaging metadata (0xcafe1a7e),
-// and ELF Core note indicators (NT_PRPSINFO, NT_FILE, NT_AUXV).
+// ELF Core note indicators (NT_PRPSINFO, NT_FILE, NT_AUXV), and compiler banners.
 
 priv fn note_abi_os(os_id: u32) -> str {
     match os_id {
@@ -61,6 +61,34 @@ priv fn parse_note_region(b: [u8], off: u64, sz: u64, le: bool, mut info: Binary
     }
 }
 
+priv fn parse_elf_comment(b: [u8], off: u64, sz: u64, mut info: BinaryInfo) {
+    if sz == 0u64 || sz > 4096u64 || !range_ok(b.len(), off, sz) { return }
+    let end = off + sz
+    let p = off
+    let found: u64 = 0u64
+    while p < end && found < 4u64 {
+        while p < end && b[p] == 0u8 { p += 1u64 }
+        if p >= end { break }
+        let start = p
+        let printable = true
+        while p < end && b[p] != 0u8 && (p - start) < 256u64 {
+            let ch = b[p]
+            if (ch < 32u8 || ch > 126u8) && ch != 9u8 { printable = false }
+            p += 1u64
+        }
+        let clen = p - start
+        if printable && clen >= 3u64 {
+            let raw = std.text.from_utf8_slice(b[start..p]) ?? ""
+            let clean = raw.trim()
+            if clean.len() >= 3u64 {
+                push_unique_capped(mut info.mitigations.notes, "Compiler: $clean", 64u64)
+                found += 1u64
+            }
+        }
+        while p < end && b[p] != 0u8 { p += 1u64 }
+    }
+}
+
 pub fn extract_elf_notes(b: [u8], mut info: BinaryInfo) {
     if (info.format != "elf64" && info.format != "elf32") || info.parse_error.len() > 0u64 {
         return
@@ -87,6 +115,8 @@ pub fn extract_elf_notes(b: [u8], mut info: BinaryInfo) {
                     }
                 }
             }
+        } else if sec.name == ".comment" && sec.size > 0u64 && sec.size <= 4096u64 {
+            parse_elf_comment(b, sec.offset, sec.size, mut info)
         }
     }
 }

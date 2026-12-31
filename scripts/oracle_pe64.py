@@ -253,6 +253,41 @@ def main():
         assert len(apdata) >= 1 and apdata[0]["size"] > 0, f"ARM64 .pdata missing: {apdata}"
         assert any("PE32+ ARM64 .pdata" in w for w in ainfo["warnings"]), ainfo["warnings"]
         print(f"PASS [pe64-oracle arm64-pdata]: recovered {len(apdata)} ARM64 PE32+ function(s) (first={apdata[0]['vaddr']}, sz={apdata[0]['size']})")
+        # Verify real PE32+ CodeView RSDS SymSrv key (GUID+Age) in info.build_id
+        import struct
+        dbg_exe = td / "dbg.exe"
+        dbg_pdb = td / "dbg.pdb"
+        (td / "dbg.c").write_text("void _start(void) {}\n")
+        subprocess.run([
+            clang, "--target=x86_64-pc-windows-msvc", "-g", "-gcodeview", "-O1",
+            "-ffreestanding", "-fno-builtin", "-c", str(td / "dbg.c"), "-o", str(td / "dbg.obj"),
+        ], check=True)
+        subprocess.run([
+            lld_link, "/entry:_start", "/subsystem:console", "/nodefaultlib",
+            "/debug", f"/pdb:{dbg_pdb}", f"/out:{dbg_exe}", str(td / "dbg.obj"),
+        ], check=True)
+        raw_dbg = dbg_exe.read_bytes()
+        ridx = raw_dbg.find(b"RSDS")
+        assert ridx >= 0, "RSDS record missing from dbg.exe"
+        d1, d2, d3 = struct.unpack_from("<IHH", raw_dbg, ridx + 4)
+        d4 = raw_dbg[ridx + 12:ridx + 20]
+        age, = struct.unpack_from("<I", raw_dbg, ridx + 20)
+        expected_id = f"{d1:08X}{d2:04X}{d3:04X}{d4.hex().upper()}{age:X}"
+        dinfo = run_json([bray, "inspect", str(dbg_exe), "--format", "json"])
+        assert dinfo["build_id"] == expected_id, f"RSDS mismatch: {dinfo['build_id']} != {expected_id}"
+        assert dinfo["pdb_path"].endswith("dbg.pdb"), dinfo["pdb_path"]
+        print(f"PASS [pe64-oracle rsds]: build_id={dinfo['build_id']} pdb={dinfo['pdb_path']}")
+
+        # Verify real ELF64 .comment compiler banner & BRAY022 pre-entry constructor rule
+        elf_c = td / "ctor.c"
+        elf_bin = td / "ctor.elf"
+        elf_c.write_text("__attribute__((constructor)) void c1(void) {}\nint main(void) { return 0; }\n")
+        subprocess.run([clang, "-O1", str(elf_c), "-o", str(elf_bin)], check=True)
+        einfo = run_json([bray, "inspect", str(elf_bin), "--format", "json"])
+        assert any("Compiler:" in n and "clang" in n for n in einfo["mitigations"]["notes"]), einfo["mitigations"]["notes"]
+        eaudit = run_json([bray, "audit", str(elf_bin), "--format", "json"])
+        assert any(r["ruleId"] == "BRAY022" for r in eaudit["runs"][0]["results"]), eaudit
+        print("PASS [elf64-oracle comment+bray022]: Compiler note and BRAY022 verified")
     return 0
 
 

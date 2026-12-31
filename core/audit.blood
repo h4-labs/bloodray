@@ -1,5 +1,5 @@
 // Binary security auditor and OASIS SARIF 2.1.0 emitter (caps: []).
-// Evaluates 20 deterministic hardening, memory-safety, import, entropy,
+// Evaluates 22 deterministic hardening, memory-safety, import, entropy,
 // signature, TLS/entitlement, and sandbox-authority rules across ELF, PE, Mach-O, and WASM.
 
 pub struct AuditFinding {
@@ -100,6 +100,14 @@ pub fn audit_binary(info: BinaryInfo, sigs: [SigMatch]) -> Vec<AuditFinding> {
             || w.contains("allow-unsigned-executable-memory") || w.contains("allow-dyld-environment-variables") {
             add_finding(mut findings, AuditFinding { rule_id: "BRAY020", level: "warning", title: "Relaxed Mach-O code signing", message: w.clone(), location: loc.clone() })
         }
+        if w.contains("PE manifest requests elevation:") {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY021", level: "warning", title: "Elevated UAC manifest", message: w.clone(), location: loc.clone() })
+        }
+    }
+    for n in m.notes {
+        if n.contains("ELF pre-entry constructors:") || n.contains("Mach-O __mod_init_func:") {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY022", level: "note", title: "Pre-entry constructor table", message: n.clone(), location: loc.clone() })
+        }
     }
     if info.format == "wasm32" && info.imports.len() > 0u64 {
         add_finding(mut findings, AuditFinding { rule_id: "BRAY016", level: "warning", title: "Non-freestanding WASM module", message: "WebAssembly module imports ${info.imports.len()} host symbols.", location: loc.clone() })
@@ -162,6 +170,8 @@ pub fn emit_sarif_json(info: BinaryInfo, findings: [AuditFinding]) -> str {
     push_sarif_rule(mut out, "BRAY018", "Legacy/TLS crypto marker", "Legacy TLS-library or SHA-1/MD5 constant marker detected.", true)
     push_sarif_rule(mut out, "BRAY019", "PE TLS directory present", "PE defines a TLS directory; inspect callbacks that run before entry point.", true)
     push_sarif_rule(mut out, "BRAY020", "Relaxed Mach-O code signing", "Ad-hoc signature or relaxed hardened-runtime entitlement detected.", true)
+    push_sarif_rule(mut out, "BRAY021", "Elevated UAC manifest", "PE RT_MANIFEST requests requireAdministrator, highestAvailable, or uiAccess.", true)
+    push_sarif_rule(mut out, "BRAY022", "Pre-entry constructor table", "ELF .init_array/.preinit_array or Mach-O __mod_init_func runs code before main().", true)
     out.push_byte(93u8)
     out.push_byte(125u8)
     out.push_byte(125u8)

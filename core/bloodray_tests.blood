@@ -712,9 +712,14 @@ test "pe rich header xor key, codeview pdb path, and imphash_sha256" {
     b.push_u32_le(0u32); b.push_u32_le(0u32); b.push_u32_le(0u32)
     b.push_u32_le(2u32); b.push_u32_le(38u32); b.push_u32_le(0x240u32); b.push_u32_le(0x240u32)
     while (b.len() < 0x240u64) { b.push_byte(0u8) }
-    // CodeView RSDS: "RSDS" + 16B GUID + 4B age + "C:\\src\\app.pdb\0"
+    // CodeView RSDS: "RSDS" + mixed-endian 16B GUID + 4B age + "C:\\src\\app.pdb\0"
     b.push_u32_le(0x53445352u32)
-    for _ in 0..20 { b.push_byte(1u8) }
+    b.push_u32_le(0x12345678u32)
+    b.push_u16_le(0x1234u16)
+    b.push_u16_le(0x5678u16)
+    b.push_byte(0x90u8); b.push_byte(0xabu8); b.push_byte(0xcdu8); b.push_byte(0xefu8)
+    b.push_byte(0x01u8); b.push_byte(0x23u8); b.push_byte(0x45u8); b.push_byte(0x67u8)
+    b.push_u32_le(0x0au32)
     b.push_str("C:\\src\\app.pdb"); b.push_byte(0u8)
     while (b.len() < 0x300u64) { b.push_byte(0u8) }
     let vec: Vec<u8> = []
@@ -723,6 +728,7 @@ test "pe rich header xor key, codeview pdb path, and imphash_sha256" {
     let info = inspect_bytes(vec.view_of(), "dbg.exe")
     assert info.rich_xor_key == "0x12345678"
     assert info.pdb_path == "C:\\src\\app.pdb"
+    assert info.build_id == "123456781234567890ABCDEF01234567A"
     let ih = pe_compute_imphash_sha256(["KERNEL32.dll!CreateFileW", "USER32.dll!MessageBoxA"])
     assert ih.len() == 64u64
 }
@@ -2749,4 +2755,50 @@ test "property: macho mod_init_func parser survives arbitrary bytes" (seed: u64,
     info.sections.push(Section { name: "__DATA.__mod_init_func", sec_type: "MACHO_SEC", flags: 1u64, perms: "r--", vaddr: 0x2000u64, offset: 0u64, size: raw.len(), entsize: 0u64, entropy_milli: 0u64 })
     let _ = macho_parse_init_funcs(raw.view_of(), (seed & 2u64) == 0u64, mut info)
     assert info.symbols.len() <= 64u64
+}
+
+test "elf .comment extracts unique compiler banners and ignores binary garbage" {
+    let img = std.bytes.Bytes.new()
+    img.push_byte(0u8)
+    img.push_str("GCC: (Ubuntu 14.2.0) 14.2.0"); img.push_byte(0u8)
+    img.push_str("GCC: (Ubuntu 14.2.0) 14.2.0"); img.push_byte(0u8)
+    img.push_byte(0xffu8); img.push_byte(0xfeu8); img.push_byte(0xfdu8); img.push_byte(0u8)
+    img.push_str("clang version 21.1.0"); img.push_byte(0u8)
+    let info = empty_binary_info("c.elf", img.len(), "0", "elf64", "")
+    info.sections.push(Section {
+        name: ".comment", sec_type: "SHT_PROGBITS", flags: 0x30u64, perms: "---",
+        vaddr: 0u64, offset: 0u64, size: img.len(), entsize: 1u64, entropy_milli: 0u64
+    })
+    extract_elf_notes(img.view_of(), mut info)
+    assert info.mitigations.notes.len() == 2u64
+    assert info.mitigations.notes[0] == "Compiler: GCC: (Ubuntu 14.2.0) 14.2.0"
+    assert info.mitigations.notes[1] == "Compiler: clang version 21.1.0"
+}
+
+test "audit BRAY021 flags elevated RT_MANIFEST and BRAY022 flags pre-entry constructors" {
+    let pe_info = empty_binary_info("admin.exe", 512u64, "0", "pe32+", "")
+    pe_info.warnings.push("PE manifest requests elevation: level=requireAdministrator uiAccess=false")
+    let pe_findings = audit_binary(pe_info, [])
+    let saw_21 = false
+    for f in pe_findings { if f.rule_id == "BRAY021" { saw_21 = true } }
+    assert saw_21
+    let pe_sarif = emit_sarif_json(pe_info, pe_findings.view_of())
+    assert pe_sarif.contains("BRAY021") && pe_sarif.contains("BRAY022")
+
+    let elf_info = empty_binary_info("ctor.elf", 512u64, "0", "elf64", "")
+    elf_info.mitigations.notes.push("ELF pre-entry constructors: 2 handler(s) in .init_array/.preinit_array")
+    let elf_findings = audit_binary(elf_info, [])
+    let saw_22 = false
+    for f in elf_findings { if f.rule_id == "BRAY022" { saw_22 = true } }
+    assert saw_22
+}
+
+test "property: pe codeview rsds parser survives arbitrary bytes" (seed: u64, mut random: std.Tape) {
+    let raw = random.bytes(160u64)
+    let secs: Vec<Section> = [Section {
+        name: ".rdata", sec_type: "IMAGE_SCN_CNT_INITIALIZED_DATA", flags: 0x40000040u64, perms: "r--",
+        vaddr: 0x1000u64, offset: 0u64, size: raw.len(), entsize: 0u64, entropy_milli: 0u64
+    }]
+    let _ = pe_find_codeview_rsds(raw.view_of(), secs.view_of(), 0x1000u64 + (seed & 0x3fu64), raw.len(), 0u64)
+    assert true
 }
