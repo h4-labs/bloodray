@@ -217,7 +217,12 @@ priv fn parse_macho64_slice(b: [u8], path: str, sha: str, base_off: u64, slice_l
                 if cmd == 0x0du32 {
                     info.soname = dlib
                 } else {
-                    push_unique_capped(mut info.needed, dlib, MAX_ENTRIES)
+                    push_unique_capped(mut info.needed, dlib.clone(), MAX_ENTRIES)
+                    if cmd == 0x80000018u32 {
+                        push_unique_capped(mut info.mitigations.notes, "Mach-O LC_LOAD_WEAK_DYLIB: $dlib", 64u64)
+                    } else if cmd == 0x8000001fu32 {
+                        push_unique_capped(mut info.mitigations.notes, "Mach-O LC_REEXPORT_DYLIB: $dlib", 64u64)
+                    }
                 }
             }
         } else if cmd == 0x8000001cu32 && cmdsize >= 12u64 {
@@ -559,10 +564,14 @@ pub fn macho_parse_init_funcs(b: [u8], le: bool, mut info: BinaryInfo) -> u64 {
         }
     }
     let total: u64 = 0u64
+    let fini_total: u64 = 0u64
     let added: u64 = 0u64
+    let fini_added: u64 = 0u64
     for si in 0..info.sections.len() {
         let sec = info.sections[si].clone()
-        if !sec.name.ends_with(".__mod_init_func") { continue }
+        let is_init = sec.name.ends_with(".__mod_init_func")
+        let is_fini = sec.name.ends_with(".__mod_term_func")
+        if !is_init && !is_fini { continue }
         if sec.size < step || !range_ok(b.len(), sec.offset, sec.size) { continue }
         let count_raw = sec.size / step
         let lim = if count_raw < 64u64 { count_raw } else { 64u64 }
@@ -576,23 +585,25 @@ pub fn macho_parse_init_funcs(b: [u8], le: bool, mut info: BinaryInfo) -> u64 {
             }
             if fn_va == 0u64 { continue }
             if !macho_va_is_exec(info.sections.view_of(), fn_va) { continue }
-            total += 1u64
+            if is_fini { fini_total += 1u64 } else { total += 1u64 }
             let pk = hex_u64(fn_va)
             if !seen_va.contains_str(pk) {
                 seen_va.insert(pk, true)
                 if info.symbols.len() < MAX_SYMBOLS {
+                    let sym_name = if is_fini { "mod_term_$fini_added" } else { "mod_init_$added" }
+                    let bind_name = if is_fini { "FINI" } else { "INIT" }
                     info.symbols.push(Symbol {
-                        name: "mod_init_$added"
+                        name: sym_name
                         vaddr: fn_va
                         size: 0u64
-                        bind: "INIT"
+                        bind: bind_name.clone()
                         sym_type: "FUNC"
                         section: sec.name.clone()
                         is_import: false
                         is_export: false
                         is_dynamic: false
                     })
-                    added += 1u64
+                    if is_fini { fini_added += 1u64 } else { added += 1u64 }
                 }
             }
         }
@@ -600,5 +611,8 @@ pub fn macho_parse_init_funcs(b: [u8], le: bool, mut info: BinaryInfo) -> u64 {
     if total > 0u64 {
         info.mitigations.notes.push("Mach-O __mod_init_func: $total constructor(s) run before main")
     }
-    total
+    if fini_total > 0u64 {
+        info.mitigations.notes.push("Mach-O __mod_term_func: $fini_total destructor(s) run at exit")
+    }
+    total + fini_total
 }
