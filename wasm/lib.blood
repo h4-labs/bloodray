@@ -60,6 +60,14 @@ pub fn bray_flow_export(input: [u8], filename: [u8], section: [u8], max_insns: u
     write_result(bray_cfg_out(input, fname, sec, lim, "json"), mut out_buf)
 }
 
+@export("bray_cfg_svg")
+pub fn bray_flow_svg_export(input: [u8], filename: [u8], section: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let fname = std.text.from_utf8_lossy(filename)
+    let sec = std.text.from_utf8_lossy(section)
+    let lim = if max_insns == 0u32 { 512u64 } else { max_insns.to_u64() }
+    write_result(bray_cfg_out(input, fname, sec, lim, "svg"), mut out_buf)
+}
+
 @export("bray_xrefs")
 pub fn bray_xrefs(input: [u8], filename: [u8], section: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
     let fname = std.text.from_utf8_lossy(filename)
