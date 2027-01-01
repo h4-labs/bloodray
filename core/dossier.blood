@@ -359,7 +359,29 @@ pub fn bray_dossier_out(b: [u8], path: str, as_json: bool) -> str {
         out.push_byte(125u8)
         return std.text.from_utf8_lossy(out.view_of())
     }
-    build_dossier_html_with_taint_and_summaries(info, findings.view_of(), caps.view_of(), sigs.view_of(), recovered.view_of(), taint_fs.view_of(), taint_sums.view_of())
+    let html = build_dossier_html_with_taint_and_summaries(info, findings.view_of(), caps.view_of(), sigs.view_of(), recovered.view_of(), taint_fs.view_of(), taint_sums.view_of())
+    if info.parse_error.len() == 0u64 {
+        let cfg_res = decode_code_insns(b, path, "", 1024u64)
+        if cfg_res.3.len() == 0u64 && cfg_res.1.len() > 0u64 {
+            let cfg = build_flow_graph(cfg_res.2, cfg_res.1.view_of(), b)
+            let t_addrs: Vec<u64> = []
+            let t_roles: Vec<str> = []
+            for tf in taint_fs {
+                for ws in tf.witness {
+                    t_addrs.push(ws.addr)
+                    t_roles.push(ws.role.clone())
+                }
+            }
+            let svg = emit_cfg_svg_with_taint(cfg, t_addrs.view_of(), t_roles.view_of())
+            let marker = "</body></html>"
+            let mpos = try { std.text.find(html, marker)? } catch { std.NotFound { .. } => html.len() }
+            if mpos < html.len() {
+                let card = "<div class=\"card\" style=\"overflow-x:auto\"><h2>Control-Flow Graph (Basic Blocks + Taint Overlay)</h2>$svg</div></body></html>\n"
+                return "${html[0..mpos]}$card"
+            }
+        }
+    }
+    html
 }
 
 priv fn diff_findings_sets(base: [AuditFinding], tgt: [AuditFinding], key: std.crypto.SipKey) -> (Vec<AuditFinding>, Vec<AuditFinding>) {

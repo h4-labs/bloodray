@@ -3888,3 +3888,57 @@ test "v8.1.0 audit and taint junit xml emitters escape special chars and default
     let tj_hit = emit_taint_junit("a<b.elf", "x86_64", "all-funcs(2)", tf, dm)
     assert tj_hit.contains("cmd &amp; exec") && tj_hit.contains("ret:&lt;env&gt;")
 }
+
+test "v9.0.0 layered CFG SVG renders loops, branch edges, taint overlay, and escapes XSS" {
+    let b0 = BasicBlock { id: 0u64, start_addr: 0x1000u64, end_addr: 0x1008u64, insn_start: 0u64, insn_count: 2u64, terminator: "je", idom_id: -1i64, rpo: 0i64, insn_addrs: [0x1000u64, 0x1004u64] }
+    let b1 = BasicBlock { id: 1u64, start_addr: 0x1010u64, end_addr: 0x1018u64, insn_start: 2u64, insn_count: 2u64, terminator: "jne", idom_id: 0i64, rpo: 1i64, insn_addrs: [0x1010u64, 0x1014u64] }
+    let b2 = BasicBlock { id: 2u64, start_addr: 0x1020u64, end_addr: 0x1024u64, insn_start: 4u64, insn_count: 1u64, terminator: "ret", idom_id: 0i64, rpo: 2i64, insn_addrs: [0x1020u64] }
+    let g = CfgReport {
+        name: "fn<script>&1"
+        entry: 0x1000u64
+        insn_count: 5u64
+        cyclomatic: 3u64
+        blocks: [b0, b1, b2]
+        edges: [
+            CfgEdge { src: 0u64, dst: 1u64, kind: "branch_true" }
+            CfgEdge { src: 0u64, dst: 2u64, kind: "branch_false" }
+            CfgEdge { src: 1u64, dst: 1u64, kind: "branch_true" }
+        ]
+        loops: [NaturalLoop { header_id: 1u64, header_addr: 0x1010u64, latch_id: 1u64, latch_addr: 0x1010u64, blocks: [1u64] }]
+    }
+    let svg = emit_cfg_svg_with_taint(g, [0x1000u64, 0x1020u64], ["source", "sink"])
+    assert svg.contains("<svg")
+    assert svg.contains("aria-label=\"control-flow graph diagram\"")
+    assert svg.contains("fn&lt;script&gt;&amp;1")
+    assert !svg.contains("<script")
+    assert svg.contains("data-edge=\"branch_true\"")
+    assert svg.contains("data-edge=\"branch_false\"")
+    assert svg.contains("data-edge=\"loop_back\"")
+    assert svg.contains(">SRC<") && svg.contains(">SINK<")
+    assert svg.contains("data-taint-role=\"source\"")
+    assert svg.contains("data-taint-role=\"sink\"")
+    let g2 = CfgReport {
+        name: "same_row"
+        entry: 0x2000u64
+        insn_count: 4u64
+        cyclomatic: 2u64
+        blocks: [
+            BasicBlock { id: 0u64, start_addr: 0x2000u64, end_addr: 0x2004u64, insn_start: 0u64, insn_count: 1u64, terminator: "je", idom_id: 0i64, rpo: 0i64, insn_addrs: [0x2000u64] }
+            BasicBlock { id: 1u64, start_addr: 0x2004u64, end_addr: 0x2008u64, insn_start: 1u64, insn_count: 1u64, terminator: "jmp", idom_id: 0i64, rpo: 1i64, insn_addrs: [0x2004u64] }
+            BasicBlock { id: 2u64, start_addr: 0x2008u64, end_addr: 0x200cu64, insn_start: 2u64, insn_count: 1u64, terminator: "jmp", idom_id: 0i64, rpo: 2i64, insn_addrs: [0x2008u64] }
+            BasicBlock { id: 3u64, start_addr: 0x200cu64, end_addr: 0x2010u64, insn_start: 3u64, insn_count: 1u64, terminator: "ret", idom_id: 0i64, rpo: 3i64, insn_addrs: [0x200cu64] }
+        ]
+        edges: [
+            CfgEdge { src: 0u64, dst: 1u64, kind: "branch_true" }
+            CfgEdge { src: 0u64, dst: 2u64, kind: "branch_false" }
+            CfgEdge { src: 0u64, dst: 3u64, kind: "fallthrough" }
+            CfgEdge { src: 1u64, dst: 2u64, kind: "fallthrough" }
+            CfgEdge { src: 1u64, dst: 3u64, kind: "jump" }
+        ]
+        loops: []
+    }
+    let svg2 = emit_cfg_svg_with_taint(g2, [], [])
+    assert svg2.contains("data-edge=\"fallthrough\" d=\"M")
+    assert svg2.contains(" L")
+    assert svg2.contains("data-edge=\"jump\"")
+}

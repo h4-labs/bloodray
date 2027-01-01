@@ -215,8 +215,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     }
     let data = read_file_bytes(file_path) ?? { return 1u8 }
     if cmd == "cfg" {
-        if fmt != "json" && fmt != "dot" && fmt != "mermaid" {
-            std.sys.Stdio.eprintln("bloodray: cfg format must be json|dot|mermaid")
+        if fmt != "json" && fmt != "dot" && fmt != "mermaid" && fmt != "svg" {
+            std.sys.Stdio.eprintln("bloodray: cfg format must be json|dot|mermaid|svg")
             return 2u8
         }
         let sec_arg = if raw_mode { "raw" } else { section }
