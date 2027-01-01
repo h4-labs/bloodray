@@ -325,11 +325,117 @@ pub fn emit_taint_diff_svg(d: TaintDiffReport) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+fn td_sarif_level(it: TaintDiffItem) -> str {
+    match it.state {
+        .Persisted => "warning"
+        _ => match it.severity {
+            "critical" => "error"
+            "high" => "error"
+            "warning" => "warning"
+            "medium" => "warning"
+            _ => "note"
+        }
+    }
+}
+
+fn td_item_fp(d: TaintDiffReport, it: TaintDiffItem) -> str {
+    sha256_hex(std.bytes.of_str("${d.path_a}|${d.path_b}|${it.key}").view_of())
+}
+
+pub fn emit_taint_diff_sarif(d: TaintDiffReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("{\"$$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"bloodray\",\"version\":")
+    push_json_str(mut out, VERSION)
+    out.push_str(",\"informationUri\":\"https://github.com/h4-labs/bloodray\",\"rules\":[")
+    out.push_str("{\"id\":\"BRAY-TDIFF-INTRODUCED\",\"name\":\"IntroducedTaintFlow\",\"shortDescription\":{\"text\":\"New inter-procedural binary taint flow introduced in target binary\"},\"defaultConfiguration\":{\"level\":\"error\"}},")
+    out.push_str("{\"id\":\"BRAY-TDIFF-PERSISTED\",\"name\":\"PersistedTaintFlow\",\"shortDescription\":{\"text\":\"Binary taint flow persisted from baseline to target binary\"},\"defaultConfiguration\":{\"level\":\"warning\"}}")
+    out.push_str("]}},\"properties\":{\"schema\":\"bloodray-taint-diff/v1\",\"path_a\":")
+    push_json_str(mut out, d.path_a)
+    out.push_str(",\"path_b\":")
+    push_json_str(mut out, d.path_b)
+    out.push_str(",\"verdict\":")
+    push_json_str(mut out, d.verdict)
+    out.push_str(",\"regression_score\":${d.regression_score},\"introduced_count\":${d.introduced_count},\"fixed_count\":${d.fixed_count},\"persisted_count\":${d.persisted_count}},\"results\":[")
+    let first = true
+    for it in d.items {
+        if match it.state { .Fixed => true, _ => false } { continue }
+        if !first { out.push_byte(44u8) }
+        first = false
+        let is_intro = match it.state { .Introduced => true, _ => false }
+        let sarif_rid = if is_intro { "BRAY-TDIFF-INTRODUCED" } else { "BRAY-TDIFF-PERSISTED" }
+        let bstate = if is_intro { "new" } else { "unchanged" }
+        let fn_s = if it.func_after.len() > 0u64 { it.func_after } else { it.func_before }
+        out.push_str("{\"ruleId\":")
+        push_json_str(mut out, sarif_rid)
+        out.push_str(",\"level\":")
+        push_json_str(mut out, td_sarif_level(it))
+        out.push_str(",\"baselineState\":")
+        push_json_str(mut out, bstate)
+        out.push_str(",\"message\":{\"text\":")
+        push_json_str(mut out, "[${it.cwe}/${it.severity}] ${fn_s}: ${it.source} -> ${it.sink}")
+        out.push_str("},\"partialFingerprints\":{\"primaryLocationLineHash\":")
+        push_json_str(mut out, td_item_fp(d, it))
+        out.push_str("},\"properties\":{\"state\":")
+        push_json_str(mut out, taint_diff_state_str(it.state))
+        out.push_str(",\"rule_id\":")
+        push_json_str(mut out, it.rule_id)
+        out.push_str(",\"cwe\":")
+        push_json_str(mut out, it.cwe)
+        out.push_str(",\"severity\":")
+        push_json_str(mut out, it.severity)
+        out.push_str("}}")
+    }
+    out.push_str("]}]}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_taint_diff_junit(d: TaintDiffReport) -> str {
+    let total = d.items.len()
+    let tests = if total == 0u64 { 1u64 } else { total }
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    out.push_str("<testsuites name=\"bloodray-taint-diff\" tests=\"${tests}\" failures=\"${d.introduced_count}\" errors=\"0\" skipped=\"0\">\n")
+    out.push_str("  <testsuite name=\"bloodray-taint-diff-v${html_escape(VERSION)}\" tests=\"${tests}\" failures=\"${d.introduced_count}\" errors=\"0\" skipped=\"0\">\n")
+    out.push_str("    <properties>\n")
+    out.push_str("      <property name=\"schema\" value=\"bloodray-taint-diff/v1\"/>\n")
+    out.push_str("      <property name=\"path_a\" value=\"${html_escape(d.path_a)}\"/>\n")
+    out.push_str("      <property name=\"path_b\" value=\"${html_escape(d.path_b)}\"/>\n")
+    out.push_str("      <property name=\"verdict\" value=\"${html_escape(d.verdict)}\"/>\n")
+    out.push_str("      <property name=\"regression_score\" value=\"${d.regression_score}\"/>\n")
+    out.push_str("      <property name=\"introduced_count\" value=\"${d.introduced_count}\"/>\n")
+    out.push_str("      <property name=\"fixed_count\" value=\"${d.fixed_count}\"/>\n")
+    out.push_str("      <property name=\"persisted_count\" value=\"${d.persisted_count}\"/>\n")
+    out.push_str("    </properties>\n")
+    if total == 0u64 {
+        out.push_str("    <testcase classname=\"bloodray.taint-diff\" name=\"TDIFF-CLEAN\"/>\n")
+    } else {
+        for it in d.items {
+            let st_s = taint_diff_state_str(it.state)
+            let cname = "bloodray.taint-diff.${html_escape(st_s)}.${html_escape(it.cwe)}"
+            let tname = "${html_escape(it.rule_id)} [${html_escape(it.severity)}]"
+            let fn_s = if it.func_after.len() > 0u64 { it.func_after } else { it.func_before }
+            match it.state {
+                .Introduced => {
+                    let msg = "${fn_s}: ${it.source} -> ${it.sink}"
+                    out.push_str("    <testcase classname=\"${cname}\" name=\"${tname}\"><failure type=\"introduced\" message=\"${html_escape(msg)}\">${html_escape(it.key)}</failure></testcase>\n")
+                }
+                _ => {
+                    out.push_str("    <testcase classname=\"${cname}\" name=\"${tname}\"/>\n")
+                }
+            }
+        }
+    }
+    out.push_str("  </testsuite>\n</testsuites>\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 pub fn bray_taint_diff_out(a: [u8], name_a: str, b: [u8], name_b: str, fmt: str, max_insns: u64) -> str {
     let d = diff_binary_taint(a, name_a, b, name_b, max_insns)
     match fmt {
         "json" => emit_taint_diff_json(d)
         "svg" => emit_taint_diff_svg(d)
+        "sarif" => emit_taint_diff_sarif(d)
+        "junit" => emit_taint_diff_junit(d)
         "md" => emit_taint_diff_md(d)
         "markdown" => emit_taint_diff_md(d)
         _ => emit_taint_diff_text(d)

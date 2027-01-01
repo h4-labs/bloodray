@@ -471,7 +471,7 @@ if (cliPath && fs.existsSync(cliPath)) {
     const n1 = w.bray_taint_diff(pA, 4, pNA, na.length, pB, 4, pNB, nb.length, pFJ, fj.length, 128, outP, outCap);
     if (n1 < 0) throw new Error(`bray_taint_diff json failed: ${n1}`);
     const tdObj = JSON.parse(dec.decode(new Uint8Array(w.memory.buffer, outP, n1)));
-    if (tdObj.schema !== "bloodray-taint-diff/v1" || tdObj.version !== "9.2.1") {
+    if (tdObj.schema !== "bloodray-taint-diff/v1" || tdObj.version !== "9.3.0") {
       throw new Error(`unexpected taint_diff schema/version: ${JSON.stringify(tdObj)}`);
     }
     const n2 = w.bray_taint_diff(pA, 4, pNA, na.length, pB, 4, pNB, nb.length, pFS, fsFmt.length, 128, outP, outCap);
@@ -480,7 +480,23 @@ if (cliPath && fs.existsSync(cliPath)) {
     if (!tdSvg.includes("<svg ") || tdSvg.includes("<script")) {
       throw new Error("invalid bray_taint_diff svg output");
     }
-    console.log("PASS [wasm-node 9]: bray_taint_diff JSON+SVG verified inside 0-import wasm32");
+    const fSarif = enc.encode("sarif"), fJunit = enc.encode("junit");
+    const pFSa = w.blood_alloc(fSarif.length, 1) >>> 0, pFJu = w.blood_alloc(fJunit.length, 1) >>> 0;
+    try {
+      new Uint8Array(w.memory.buffer, pFSa, fSarif.length).set(fSarif);
+      new Uint8Array(w.memory.buffer, pFJu, fJunit.length).set(fJunit);
+      const n3 = w.bray_taint_diff(pA, 4, pNA, na.length, pB, 4, pNB, nb.length, pFSa, fSarif.length, 128, outP, outCap);
+      if (n3 < 0) throw new Error(`bray_taint_diff sarif failed: ${n3}`);
+      const tdSarif = JSON.parse(dec.decode(new Uint8Array(w.memory.buffer, outP, n3)));
+      if (tdSarif.version !== "2.1.0" || !Array.isArray(tdSarif.runs[0].results)) throw new Error("invalid bray_taint_diff sarif");
+      const n4 = w.bray_taint_diff(pA, 4, pNA, na.length, pB, 4, pNB, nb.length, pFJu, fJunit.length, 128, outP, outCap);
+      if (n4 < 0) throw new Error(`bray_taint_diff junit failed: ${n4}`);
+      const tdJunit = dec.decode(new Uint8Array(w.memory.buffer, outP, n4));
+      if (!tdJunit.includes('<testsuites name="bloodray-taint-diff"')) throw new Error("invalid bray_taint_diff junit");
+    } finally {
+      w.blood_free(pFSa, fSarif.length); w.blood_free(pFJu, fJunit.length);
+    }
+    console.log("PASS [wasm-node 9]: bray_taint_diff JSON+SVG+SARIF+JUnit verified inside 0-import wasm32");
   } finally {
     w.blood_free(pA, 16); w.blood_free(pB, 16);
     w.blood_free(pNA, na.length); w.blood_free(pNB, nb.length);
