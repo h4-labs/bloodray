@@ -1781,7 +1781,7 @@ test "dossier diff HTML escapes untrusted names and reports finding and mitigati
     }
     let af: Vec<AuditFinding> = [AuditFinding { rule_id: "BRAY002", level: "warning", title: "RWX <seg>", message: "m", location: ".text" }]
     let ac: Vec<CapaMatch> = [CapaMatch { id: "CAPA001", technique_id: "T1059", tactic: "Execution", name: "cmd", confidence: "high", evidence: ["system"] }]
-    let html = build_dossier_diff_html(info_a, info_b, d, af.view_of(), [], ac.view_of(), [])
+    let html = build_dossier_diff_html(info_a, info_b, d, af, [], ac.view_of(), [])
     assert !html.contains("<script") && !html.contains("<a&b>") && !html.contains("RWX <seg>")
     assert html.contains("&lt;a&amp;b&gt;.elf") && html.contains("&lt;c&quot;d&gt;.elf")
     assert html.contains("650/1000") && html.contains("BRAY002") && html.contains("T1059") && html.contains("default-src 'none'")
@@ -1906,9 +1906,9 @@ test "dossier HTML and diff HTML render escaped taint findings and deltas" {
         func_name: "f", call_addr: 0x100u64, sink: "system", arg_index: 0u64,
         provenance: "taint", source: "ret:<getenv>", witness: []
     }]
-    let single = build_dossier_html_with_taint(info_a, [], [], [], [], tf.view_of())
+    let single = build_dossier_html_with_taint(info_a, [], [], [], [], tf)
     assert single.contains("Dataflow Taint Audit (1 findings, 0 summaries)") && single.contains("ret:&lt;getenv&gt;") && !single.contains("<getenv>")
-    let diff_h = build_dossier_diff_html_with_taint(info_a, info_b, d, [], [], [], [], tf.view_of(), [])
+    let diff_h = build_dossier_diff_html_with_taint(info_a, info_b, d, [], [], [], [], tf, [])
     assert diff_h.contains("Dataflow Taint Deltas (+1 / -0)") && diff_h.contains("+NEW") && diff_h.contains("TAINT001")
 }
 
@@ -3841,7 +3841,7 @@ test "v8.0.0 dossier HTML renders escaped SVG taint witness call-chain diagram" 
         func_name: "<src_fn>", call_addr: 0x300u64, sink: "run->system", arg_index: 0u64,
         provenance: "taint", source: "ret:<getenv>", witness: ws
     }]
-    let html = build_dossier_html_with_taint(info, [], [], [], [], tf.view_of())
+    let html = build_dossier_html_with_taint(info, [], [], [], [], tf)
     assert html.contains("aria-label=\"taint call-chain diagram\"") && html.contains("Dataflow Witness Call-Chains (1 flows)")
     assert html.contains("&lt;src_fn&gt;") && !html.contains("<src_fn>") && !html.contains("<script")
     assert html.contains("<td>3</td>")
@@ -3860,4 +3860,31 @@ test "v8.0.0 decompiler suppresses self-copy and emits ABI alias header comment"
     assert code.contains("// abi: x86_64_win64 (arg0=rcx, arg1=rdx)")
     assert code.contains("fn wfn(rcx, rdx) {")
     assert !code.contains("rax = rax;")
+}
+
+test "v8.1.0 audit and taint junit xml emitters escape special chars and default 4-hop" {
+    let dm = default_taint_meta()
+    assert dm.max_hops == 4u64
+    let info = empty_binary_info("app<1&2>.elf", 0u64, "", "elf", "")
+    info.format = "elf"
+    info.arch = "x86_64"
+    info.mitigations.grade = "B"
+    info.mitigations.score = 80u64
+    let aj_clean = emit_audit_junit(info, [])
+    assert aj_clean.contains("<testsuites name=\"bloodray-audit\">")
+    assert aj_clean.contains("app&lt;1&amp;2&gt;.elf")
+    assert aj_clean.contains("AUDIT-CLEAN")
+
+    let af = [AuditFinding { rule_id: "BRAY001", level: "warning", title: "NX <off>", message: "stack & exec", location: "hdr" }]
+    let aj_hit = emit_audit_junit(info, af)
+    assert aj_hit.contains("tests=\"1\" failures=\"1\"")
+    assert aj_hit.contains("NX &lt;off&gt;") && aj_hit.contains("stack &amp; exec")
+
+    let tj_clean = emit_taint_junit("a<b.elf", "x86_64", "all-funcs(2)", [], dm)
+    assert tj_clean.contains("TAINT-CLEAN") && tj_clean.contains("max_hops\" value=\"4\"")
+
+    let w: Vec<TaintStep> = [TaintStep { func_name: "main", addr: 0x1000u64, role: "source", detail: "ret:<env>", arg_index: -1i64 }]
+    let tf = [TaintFinding { rule_id: "TAINT001", cwe: "CWE-78", severity: "critical", title: "cmd & exec", func_name: "main", call_addr: 0x1010u64, sink: "system", arg_index: 0u64, provenance: "direct", source: "ret:getenv", witness: w }]
+    let tj_hit = emit_taint_junit("a<b.elf", "x86_64", "all-funcs(2)", tf, dm)
+    assert tj_hit.contains("cmd &amp; exec") && tj_hit.contains("ret:&lt;env&gt;")
 }

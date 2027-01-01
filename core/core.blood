@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "8.0.0"
+pub const VERSION: str = "8.1.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -748,9 +748,7 @@ pub fn bray_disasm_section_arch(
     }
 }
 
-pub fn bray_audit_placeholder(b: [u8], path: str) -> str {
-    bray_audit_sarif(b, path)
-}
+
 
 priv fn find_rodata_window(b: [u8], info: BinaryInfo) -> (u64, u64, u64) {
     let want = if info.format.starts_with("pe") {
@@ -936,6 +934,7 @@ pub fn bray_taint_out_fmt(b: [u8], path: str, target_section: str, max_insns: u6
     let stmts = lift_to_ir(b, res.0, res.1.view_of())
     let t_res = analyze_taint_interproc_meta(b, res.0, res.2, stmts.view_of())
     if fmt == "sarif" { emit_taint_sarif_json_meta(path, res.0.arch, res.2, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
+    else if fmt == "junit" { emit_taint_junit(path, res.0.arch, res.2, t_res.0.view_of(), t_res.2) }
     else if fmt == "json" { emit_taint_json_meta(path, res.0.arch, res.2, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
     else { emit_taint_text_meta(path, res.0.arch, res.2, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
 }
@@ -958,6 +957,7 @@ pub fn bray_func_taint_fmt(b: [u8], path: str, func_q: str, max_insns: u64, fmt:
             let stmts = lift_to_ir(b, info, insns.view_of())
             let t_res = analyze_taint_interproc_meta(b, info, r.3, stmts.view_of())
             if fmt == "sarif" { emit_taint_sarif_json_meta(path, info.arch, r.3, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
+            else if fmt == "junit" { emit_taint_junit(path, info.arch, r.3, t_res.0.view_of(), t_res.2) }
             else if fmt == "json" { emit_taint_json_meta(path, info.arch, r.3, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
             else { emit_taint_text_meta(path, info.arch, r.3, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
         }
@@ -969,6 +969,66 @@ pub fn bray_func_taint_fmt(b: [u8], path: str, func_q: str, max_insns: u64, fmt:
 
 pub fn bray_func_taint(b: [u8], path: str, func_q: str, max_insns: u64, as_json: bool) -> str {
     bray_func_taint_fmt(b, path, func_q, max_insns, if as_json { "json" } else { "text" })
+}
+
+pub fn bray_all_funcs_taint_fmt(b: [u8], path: str, max_insns: u64, fmt: str) -> str {
+    let info = inspect_bytes(b, path)
+    if info.parse_error.len() > 0u64 {
+        let dm = default_taint_meta()
+        return if fmt == "sarif" { emit_taint_sarif_json(path, info.arch, "all-funcs", [], []) }
+            else if fmt == "junit" { emit_taint_junit(path, info.arch, "all-funcs", [], dm) }
+            else if fmt == "json" { emit_taint_json(path, info.arch, "all-funcs", []) }
+            else { "// bloodray taint error: ${info.parse_error}\n" }
+    }
+    let lim = if max_insns == 0u64 { 512u64 } else if max_insns > 4096u64 { 4096u64 } else { max_insns }
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sweep", b))
+    let all_findings: Vec<TaintFinding> = []
+    let all_sums: Vec<TaintFuncSummary> = []
+    let merged = default_taint_meta()
+    let swept: u64 = 0u64
+    let sum_seen: std.SecureMap<str, bool> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sweep.sum", b))
+    for sym in info.symbols {
+        if swept >= 64u64 { break }
+        if sym.sym_type != "FUNC" || sym.is_import || sym.size == 0u64 || sym.name.len() == 0u64 { continue }
+        match resolve_symbol_range_bytes(b, info, sym.name) {
+            .Some(r) => {
+                swept += 1u64
+                let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
+                let stmts = lift_to_ir(b, info, insns.view_of())
+                let t_res = analyze_taint_interproc_meta(b, info, r.3, stmts.view_of())
+                if t_res.2.fp_iterations > merged.fp_iterations { merged.fp_iterations = t_res.2.fp_iterations }
+                if !t_res.2.fp_converged { merged.fp_converged = false }
+                merged.scc_count += t_res.2.scc_count
+                merged.cycle_funcs += t_res.2.cycle_funcs
+                for f in t_res.0 {
+                    let fk = "${f.rule_id}|${f.sink}|${f.source}"
+                    if !seen.contains_str(fk) {
+                        seen.insert(fk, true)
+                        all_findings.push(f.clone())
+                    }
+                }
+                for sm in t_res.1 {
+                    if !sum_seen.contains_str(sm.func_name) {
+                        sum_seen.insert(sm.func_name.clone(), true)
+                        all_sums.push(sm.clone())
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    let scope = "all-funcs(${swept})"
+    if fmt == "sarif" { emit_taint_sarif_json_meta(path, info.arch, scope, all_findings.view_of(), all_sums.view_of(), merged) }
+    else if fmt == "junit" { emit_taint_junit(path, info.arch, scope, all_findings.view_of(), merged) }
+    else if fmt == "json" { emit_taint_json_meta(path, info.arch, scope, all_findings.view_of(), all_sums.view_of(), merged) }
+    else { emit_taint_text_meta(path, info.arch, scope, all_findings.view_of(), all_sums.view_of(), merged) }
+}
+
+pub fn bray_audit_junit(b: [u8], path: str) -> str {
+    let info = inspect_bytes(b, path)
+    let sigs = scan_signatures(b)
+    let findings = audit_binary(info, sigs.view_of())
+    emit_audit_junit(info, findings.view_of())
 }
 
 pub fn bray_capa_json(b: [u8], path: str) -> str {

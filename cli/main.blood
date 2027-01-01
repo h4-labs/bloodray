@@ -29,8 +29,8 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|mermaid] [--demangle]\n")
     write_stdout("  bloodray ir <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text] [--structured]\n")
     write_stdout("  bloodray decompile <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
-    write_stdout("  bloodray taint <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
-    write_stdout("  bloodray audit <file> [--format sarif|text]\n")
+    write_stdout("  bloodray taint <file> [--section NAME | --func NAME|0xVA | --all-funcs] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text|sarif|junit]\n")
+    write_stdout("  bloodray audit <file> [--format sarif|text|junit]\n")
     write_stdout("  bloodray dossier <file> [--baseline <base>] [--format html|json]\n")
     write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw --arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
@@ -85,6 +85,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let raw_mode = false
     let do_demangle = false
     let do_structured = false
+    let all_funcs = false
 
     let i: u64 = 1u64
     while (i < args.len()) {
@@ -190,6 +191,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             i += 1u64
         } else if a == "--structured" {
             do_structured = true
+        } else if a == "--all-funcs" {
+            all_funcs = true
             i += 1u64
         } else if a.starts_with("-") {
             std.sys.Stdio.eprintln("bloodray: unknown option '$a'")
@@ -262,13 +265,15 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         return 0u8
     }
     if cmd == "taint" {
-        if fmt != "json" && fmt != "text" && fmt != "sarif" {
-            std.sys.Stdio.eprintln("bloodray: taint format must be json|text|sarif")
+        if fmt != "json" && fmt != "text" && fmt != "sarif" && fmt != "junit" {
+            std.sys.Stdio.eprintln("bloodray: taint format must be json|text|sarif|junit")
             return 2u8
         }
         let sec_arg = if raw_mode { "raw" } else { section }
         let lim = if max_insns == 256u64 { 512u64 } else { max_insns }
-        let out = if func_name.len() > 0u64 {
+        let out = if all_funcs {
+            bray_all_funcs_taint_fmt(data.view_of(), file_path, lim, fmt)
+        } else if func_name.len() > 0u64 {
             bray_func_taint_fmt(data.view_of(), file_path, func_name, lim, fmt)
         } else {
             bray_taint_out_fmt(data.view_of(), file_path, sec_arg, lim, fmt, arch_override)
@@ -291,7 +296,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             write_stdout(out)
             return 0u8
         }
-        let out = bray_audit_sarif(data.view_of(), file_path)
+        let out = if fmt == "junit" {
+            bray_audit_junit(data.view_of(), file_path)
+        } else {
+            bray_audit_sarif(data.view_of(), file_path)
+        }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8
