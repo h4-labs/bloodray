@@ -272,7 +272,7 @@ test "wasm parser and bytecode disassembler" {
     assert info.exports.len() == 1u64 && info.exports[0] == "add"
     assert info.mitigations.grade == "A"
 
-    let dis = bray_disasm_section(w, "add.wasm", "code", .None, 32u64, true)
+    let dis = bray_disasm_section_arch(w, "add.wasm", "code", .None, 32u64, true, "")
     assert dis.contains("local.get") && dis.contains("i32.add") && dis.contains("end")
 }
 
@@ -1367,7 +1367,7 @@ test "sandbox emulator recovers stack strings and XOR-decrypted payloads" {
         0xc7u8, 0x44u8, 0x24u8, 0x04u8, 0x65u8, 0x78u8, 0x65u8, 0x00u8,
         0xc3u8,
     ]
-    let r1 = bray_emulate_sec(stack_code.view_of(), "stack.bin", "raw", 64u64, true)
+    let r1 = bray_emulate_sec_arch(stack_code.view_of(), "stack.bin", "raw", 64u64, true, "")
     assert r1.contains("\"source\":\"stack\"") && r1.contains("\"value\":\"cmd.exe\"")
 
     // In-place XOR 0x5a loop decoding "https://bloodray.local/" (23 bytes)
@@ -1384,7 +1384,7 @@ test "sandbox emulator recovers stack strings and XOR-decrypted payloads" {
     for i in 0..plain.len() {
         sc.push(plain.byte(i) ^ 0x5au8)
     }
-    let r2 = bray_emulate_sec(sc.view_of(), "xor.bin", "raw", 512u64, true)
+    let r2 = bray_emulate_sec_arch(sc.view_of(), "xor.bin", "raw", 512u64, true, "")
     assert r2.contains("\"source\":\"decoded\"") && r2.contains("https://bloodray.local/")
 }
 
@@ -1608,7 +1608,7 @@ test "dossier HTML escapes untrusted filenames and symbols with zero scripts" {
         vaddr: 0x1000u64, offset: 0x100u64, size: 16u64, entsize: 0u64, entropy_milli: 4500u64
     })
     info.entropy_bins.push(4500u64)
-    let html = build_dossier_html(info, [], [], [], [])
+    let html = build_dossier_html_with_taint_and_summaries(info, [], [], [], [], [], [])
     assert !html.contains("<script") && !html.contains("<img src=x") && !html.contains(".text<b>")
     assert html.contains("&lt;img src=x onerror=alert(1)&gt;.elf")
     assert html.contains("default-src 'none'")
@@ -1781,7 +1781,7 @@ test "dossier diff HTML escapes untrusted names and reports finding and mitigati
     }
     let af: Vec<AuditFinding> = [AuditFinding { rule_id: "BRAY002", level: "warning", title: "RWX <seg>", message: "m", location: ".text" }]
     let ac: Vec<CapaMatch> = [CapaMatch { id: "CAPA001", technique_id: "T1059", tactic: "Execution", name: "cmd", confidence: "high", evidence: ["system"] }]
-    let html = build_dossier_diff_html(info_a, info_b, d, af, [], ac.view_of(), [])
+    let html = build_dossier_diff_html_with_taint(info_a, info_b, d, af, [], ac.view_of(), [], [], [])
     assert !html.contains("<script") && !html.contains("<a&b>") && !html.contains("RWX <seg>")
     assert html.contains("&lt;a&amp;b&gt;.elf") && html.contains("&lt;c&quot;d&gt;.elf")
     assert html.contains("650/1000") && html.contains("BRAY002") && html.contains("T1059") && html.contains("default-src 'none'")
@@ -1906,7 +1906,7 @@ test "dossier HTML and diff HTML render escaped taint findings and deltas" {
         func_name: "f", call_addr: 0x100u64, sink: "system", arg_index: 0u64,
         provenance: "taint", source: "ret:<getenv>", witness: []
     }]
-    let single = build_dossier_html_with_taint(info_a, [], [], [], [], tf)
+    let single = build_dossier_html_with_taint_and_summaries(info_a, [], [], [], [], tf, [])
     assert single.contains("Dataflow Taint Audit (1 findings, 0 summaries)") && single.contains("ret:&lt;getenv&gt;") && !single.contains("<getenv>")
     let diff_h = build_dossier_diff_html_with_taint(info_a, info_b, d, [], [], [], [], tf, [])
     assert diff_h.contains("Dataflow Taint Deltas (+1 / -0)") && diff_h.contains("+NEW") && diff_h.contains("TAINT001")
@@ -2049,7 +2049,7 @@ test "ELF mapping symbols do not shadow real functions in callgraph or dossier" 
     assert !is_elf_mapping_symbol("printf") && !is_elf_mapping_symbol("$$foo")
     let cg = build_callgraph(info, [], [])
     assert cg.nodes.len() == 1u64 && cg.nodes[0].name == "printf"
-    let html = build_dossier_html_with_taint(info, [], [], [], [], [])
+    let html = build_dossier_html_with_taint_and_summaries(info, [], [], [], [], [], [])
     assert html.contains("Symbols (showing 1 of 1)") && html.contains("printf") && !html.contains(">$$x<")
 }
 
@@ -3841,7 +3841,7 @@ test "v8.0.0 dossier HTML renders escaped SVG taint witness call-chain diagram" 
         func_name: "<src_fn>", call_addr: 0x300u64, sink: "run->system", arg_index: 0u64,
         provenance: "taint", source: "ret:<getenv>", witness: ws
     }]
-    let html = build_dossier_html_with_taint(info, [], [], [], [], tf)
+    let html = build_dossier_html_with_taint_and_summaries(info, [], [], [], [], tf, [])
     assert html.contains("aria-label=\"taint call-chain diagram\"") && html.contains("Dataflow Witness Call-Chains (1 flows)")
     assert html.contains("&lt;src_fn&gt;") && !html.contains("<src_fn>") && !html.contains("<script")
     assert html.contains("<td>3</td>")

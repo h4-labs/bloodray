@@ -192,7 +192,7 @@ priv fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.F
             }
         }
         "bray_xrefs" => mcp_tool_text(id_raw, bray_xrefs_json(data.view_of(), path, sec, cnt), false)
-        "bray_callgraph" => mcp_tool_text(id_raw, bray_callgraph_out(data.view_of(), path, sec, cnt, fmt), false)
+        "bray_callgraph" => mcp_tool_text(id_raw, bray_callgraph_out(data.view_of(), path, sec, cnt, fmt, false), false)
         "bray_ir" => {
             if func_q.len() > 0u64 {
                 mcp_tool_text(id_raw, bray_func_decompile(data.view_of(), path, func_q, cnt, true), false)

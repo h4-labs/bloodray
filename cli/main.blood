@@ -242,7 +242,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             return 2u8
         }
         let sec_arg = if raw_mode { "raw" } else { section }
-        let out = bray_callgraph_out_opt(data.view_of(), file_path, sec_arg, max_insns, fmt, do_demangle)
+        let out = bray_callgraph_out(data.view_of(), file_path, sec_arg, max_insns, fmt, do_demangle)
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
         return 0u8

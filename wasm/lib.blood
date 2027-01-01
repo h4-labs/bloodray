@@ -26,7 +26,7 @@ pub fn bray_disasm(input: [u8], filename: [u8], section: [u8], max_insns: u32, m
     let fname = std.text.from_utf8_lossy(filename)
     let sec = std.text.from_utf8_lossy(section)
     let lim = if max_insns == 0u32 { 256u64 } else { max_insns.to_u64() }
-    write_result(bray_disasm_section(input, fname, sec, .None, lim, true), mut out_buf)
+    write_result(bray_disasm_section_arch(input, fname, sec, .None, lim, true, ""), mut out_buf)
 }
 
 @export("bray_audit")
@@ -37,7 +37,7 @@ pub fn bray_audit(input: [u8], filename: [u8], mut out_buf: [u8]) -> i32 {
 
 @export("bray_diff")
 pub fn bray_diff(a: [u8], b: [u8], mut out_buf: [u8]) -> i32 {
-    write_result(bray_diff_placeholder(a, b), mut out_buf)
+    write_result(bray_diff_out(a, b, "a.bin", "b.bin", true), mut out_buf)
 }
 
 @export("bray_strings")
@@ -81,7 +81,7 @@ pub fn bray_callgraph(input: [u8], filename: [u8], section: [u8], max_insns: u32
     let fname = std.text.from_utf8_lossy(filename)
     let sec = std.text.from_utf8_lossy(section)
     let lim = if max_insns == 0u32 { 1024u64 } else { max_insns.to_u64() }
-    write_result(bray_callgraph_out(input, fname, sec, lim, "json"), mut out_buf)
+    write_result(bray_callgraph_out(input, fname, sec, lim, "json", false), mut out_buf)
 }
 
 @export("bray_ir")
@@ -140,7 +140,7 @@ pub fn bray_wasm_emulate(input: [u8], filename: [u8], section: [u8], max_steps: 
     let fname = std.text.from_utf8_lossy(filename)
     let sec = std.text.from_utf8_lossy(section)
     let lim = if max_steps == 0u32 { 2048u64 } else { max_steps.to_u64() }
-    write_result(bray_emulate_sec(input, fname, sec, lim, true), mut out_buf)
+    write_result(bray_emulate_sec_arch(input, fname, sec, lim, true, ""), mut out_buf)
 }
 
 @export("bray_emulate_arch")
