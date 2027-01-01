@@ -48,16 +48,22 @@ priv fn a64_reg_spec(raw: str) -> (bool, u64, bool, bool) {
     (false, 0u64, false, false)
 }
 
-priv fn ea64_rreg(st: A64State, idx: u64, is64: bool, is_zr: bool) -> u64 {
-    if is_zr || idx >= 32u64 { return 0u64 }
-    let v = st.regs[idx]
-    if is64 { v } else { v & 0xffffffffu64 }
+@derive(Copy)
+struct Ea64RegMode {
+    pub is64: bool
+    pub is_zr: bool
 }
 
-priv fn ea64_wreg(mut st: A64State, idx: u64, is64: bool, is_zr: bool, val: u64) {
-    if is_zr || idx >= 32u64 { return }
+priv fn ea64_rreg(st: A64State, idx: u64, m: Ea64RegMode) -> u64 {
+    if m.is_zr || idx >= 32u64 { return 0u64 }
+    let v = st.regs[idx]
+    if m.is64 { v } else { v & 0xffffffffu64 }
+}
+
+priv fn ea64_wreg(mut st: A64State, idx: u64, m: Ea64RegMode, val: u64) {
+    if m.is_zr || idx >= 32u64 { return }
     // AArch64 architectural rule: 32-bit W writes zero-extend to 64 bits.
-    st.regs[idx] = if is64 { val } else { val & 0xffffffffu64 }
+    st.regs[idx] = if m.is64 { val } else { val & 0xffffffffu64 }
 }
 
 priv fn a64_read_byte(st: A64State, addr: u64) -> Option<u8> {
@@ -231,14 +237,14 @@ priv fn a64_parse_mem(ops: str, st: A64State) -> A64MemRef {
     if !br.0 {
         return A64MemRef { ok: false, addr: 0u64, wb_reg: 0u64, wb_val: 0u64, has_wb: false }
     }
-    let base_val = ea64_rreg(st, br.1, true, br.3)
+    let base_val = ea64_rreg(st, br.1, Ea64RegMode { is64: true, is_zr: br.3 })
     let off_val: u64 = 0u64
     if p.1.len() > 0u64 {
         let p2 = emu_split_ops(p.1)
         let sh = if p2.1.len() > 0u64 { a64_parse_shift(p2.1) & 63u64 } else { 0u64 }
         let ir = a64_reg_spec(p2.0)
         if ir.0 {
-            off_val = ea64_rreg(st, ir.1, ir.2, ir.3) << sh
+            off_val = ea64_rreg(st, ir.1, Ea64RegMode { is64: ir.2, is_zr: ir.3 }) << sh
         } else {
             off_val = (a64_parse_imm(p2.0) ?? 0u64) << sh
         }
@@ -258,7 +264,7 @@ priv fn a64_parse_mem(ops: str, st: A64State) -> A64MemRef {
 
 priv fn a64_eval_val(tok: str, st: A64State, is64: bool) -> (bool, u64) {
     let rs = a64_reg_spec(tok)
-    if rs.0 { return (true, ea64_rreg(st, rs.1, is64 && rs.2, rs.3)) }
+    if rs.0 { return (true, ea64_rreg(st, rs.1, Ea64RegMode { is64: is64 && rs.2, is_zr: rs.3 })) }
     match a64_parse_imm(tok) {
         .Some(v) => (true, if is64 { v } else { v & 0xffffffffu64 })
         .None => (false, 0u64)
@@ -422,7 +428,7 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
         if mn == "cbz" || mn == "cbnz" {
             let p = emu_split_ops(ins.operands)
             let rr = a64_reg_spec(p.0)
-            let rv = if rr.0 { ea64_rreg(st, rr.1, rr.2, rr.3) } else { 0u64 }
+            let rv = if rr.0 { ea64_rreg(st, rr.1, Ea64RegMode { is64: rr.2, is_zr: rr.3 }) } else { 0u64 }
             let taken = if mn == "cbz" { rv == 0u64 } else { rv != 0u64 }
             if taken {
                 match ins.target {
@@ -439,7 +445,7 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             let q = a64_split4(ins.operands)
             let rr = a64_reg_spec(q.0)
             let bit = (a64_parse_imm(q.1) ?? 0u64) & 63u64
-            let rv = if rr.0 { ea64_rreg(st, rr.1, true, rr.3) } else { 0u64 }
+            let rv = if rr.0 { ea64_rreg(st, rr.1, Ea64RegMode { is64: true, is_zr: rr.3 }) } else { 0u64 }
             let is_set = ((rv >> bit) & 1u64) != 0u64
             let taken = if mn == "tbnz" { is_set } else { !is_set }
             if taken {
@@ -459,14 +465,14 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
 
         if (mn == "adr" || mn == "adrp") && d_rs.0 {
             match ins.rip_target {
-                .Some(tgt) => ea64_wreg(mut st, d_rs.1, true, d_rs.3, tgt)
+                .Some(tgt) => ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: true, is_zr: d_rs.3 }, tgt)
                 .None => {}
             }
             pc += 1u64; continue
         }
         if mn == "mov" && d_rs.0 {
             let sv = a64_eval_val(q.1, st, d_rs.2)
-            if sv.0 { ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, sv.1) }
+            if sv.0 { ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, sv.1) }
             pc += 1u64; continue
         }
         if (mn == "movz" || mn == "movn" || mn == "movk") && d_rs.0 {
@@ -478,13 +484,13 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
                 (imm << sh) ^ 0xffffffffffffffffu64
             } else {
                 let mask = (0xffffu64 << sh) ^ 0xffffffffffffffffu64
-                (ea64_rreg(st, d_rs.1, d_rs.2, d_rs.3) & mask) | (imm << sh)
+                (ea64_rreg(st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }) & mask) | (imm << sh)
             }
-            ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, nv)
+            ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, nv)
             pc += 1u64; continue
         }
         if mn == "cmp" && d_rs.0 {
-            let lhs = ea64_rreg(st, d_rs.1, d_rs.2, d_rs.3)
+            let lhs = ea64_rreg(st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 })
             let sv = a64_eval_val(q.1, st, d_rs.2)
             if sv.0 {
                 let rhs = a64_apply_shift(sv.1, q.2, d_rs.2)
@@ -496,13 +502,13 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             let n_rs = a64_reg_spec(q.1)
             let sv = a64_eval_val(q.2, st, d_rs.2)
             if n_rs.0 && sv.0 {
-                let a = ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3)
+                let a = ea64_rreg(st, n_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: n_rs.3 })
                 let b = a64_apply_shift(sv.1, q.3, d_rs.2)
                 let res = if mn == "add" { std.u64.wrapping_add(a, b) }
                     else if mn == "adds" { a64_set_add(mut st, a, b, d_rs.2) }
                     else if mn == "sub" { std.u64.wrapping_sub(a, b) }
                     else { a64_set_sub(mut st, a, b, d_rs.2) }
-                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
+                ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, res)
             }
             pc += 1u64; continue
         }
@@ -510,7 +516,7 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             let n_rs = a64_reg_spec(q.1)
             let sv = a64_eval_val(q.2, st, d_rs.2)
             if n_rs.0 && sv.0 {
-                let a = ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3)
+                let a = ea64_rreg(st, n_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: n_rs.3 })
                 let b = a64_apply_shift(sv.1, q.3, d_rs.2)
                 let nb = b ^ 0xffffffffffffffffu64
                 let res = match mn {
@@ -523,7 +529,7 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
                     "bic" => a & nb
                     _ => { let r = a & nb; a64_set_logic(mut st, r, d_rs.2); r }
                 }
-                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
+                ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, res)
             }
             pc += 1u64; continue
         }
@@ -533,8 +539,8 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             if n_rs.0 && m_rs.0 {
                 let mask: u64 = if d_rs.2 { 0xffffffffffffffffu64 } else { 0xffffffffu64 }
                 let bits: u64 = if d_rs.2 { 64u64 } else { 32u64 }
-                let a = ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3) & mask
-                let b = ea64_rreg(st, m_rs.1, d_rs.2, m_rs.3) & mask
+                let a = ea64_rreg(st, n_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: n_rs.3 }) & mask
+                let b = ea64_rreg(st, m_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: m_rs.3 }) & mask
                 let res: u64 = match mn {
                     "udiv" => if b == 0u64 { 0u64 } else { a / b }
                     "sdiv" => {
@@ -563,14 +569,14 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
                         if s == 0u64 { a } else { ((a >> s) | (a << (bits - s))) & mask }
                     }
                 }
-                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
+                ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, res)
             }
             pc += 1u64; continue
         }
         if (mn == "rev" || mn == "rev16" || mn == "rev32" || mn == "clz" || mn == "rbit") && d_rs.0 {
             let n_rs = a64_reg_spec(q.1)
             if n_rs.0 {
-                let src = ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3)
+                let src = ea64_rreg(st, n_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: n_rs.3 })
                 let res = match mn {
                     "rev" => a64_rev_bytes(src, if d_rs.2 { 8u64 } else { 4u64 }, d_rs.2)
                     "rev32" => a64_rev_bytes(src, 4u64, d_rs.2)
@@ -578,7 +584,7 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
                     "clz" => a64_clz(src, d_rs.2)
                     _ => a64_rbit(src, d_rs.2)
                 }
-                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
+                ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, res)
             }
             pc += 1u64; continue
         }
@@ -589,9 +595,9 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
                 let cc = q.3.trim()
                 let taken = cc == "al" || a64_cond_ok(cc, st)
                 let res = if taken {
-                    ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3)
+                    ea64_rreg(st, n_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: n_rs.3 })
                 } else {
-                    let mv = ea64_rreg(st, m_rs.1, d_rs.2, m_rs.3)
+                    let mv = ea64_rreg(st, m_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: m_rs.3 })
                     match mn {
                         "csel" => mv
                         "csinc" => std.u64.wrapping_add(mv, 1u64)
@@ -599,7 +605,7 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
                         _ => std.u64.wrapping_sub(0u64, mv)
                     }
                 }
-                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
+                ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, res)
             }
             pc += 1u64; continue
         }
@@ -608,10 +614,10 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             let m_rs = a64_reg_spec(q.2)
             let a_rs = a64_reg_spec(q.3)
             if n_rs.0 && m_rs.0 && a_rs.0 {
-                let prod = std.u64.wrapping_mul(ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3), ea64_rreg(st, m_rs.1, d_rs.2, m_rs.3))
-                let acc = ea64_rreg(st, a_rs.1, d_rs.2, a_rs.3)
+                let prod = std.u64.wrapping_mul(ea64_rreg(st, n_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: n_rs.3 }), ea64_rreg(st, m_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: m_rs.3 }))
+                let acc = ea64_rreg(st, a_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: a_rs.3 })
                 let res = if mn == "madd" { std.u64.wrapping_add(acc, prod) } else { std.u64.wrapping_sub(acc, prod) }
-                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
+                ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, res)
             }
             pc += 1u64; continue
         }
@@ -620,7 +626,7 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             let immr = (a64_parse_imm(q.2) ?? 0u64) & 63u64
             let imms = (a64_parse_imm(q.3) ?? 0u64) & 63u64
             if n_rs.0 {
-                let src = ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3)
+                let src = ea64_rreg(st, n_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: n_rs.3 })
                 let bits: u64 = if d_rs.2 { 64u64 } else { 32u64 }
                 let mask: u64 = if d_rs.2 { 0xffffffffffffffffu64 } else { 0xffffffffu64 }
                 let r_eff = immr & (bits - 1u64)
@@ -642,7 +648,7 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
                     let wmask = if width >= 64u64 { 0xffffffffffffffffu64 } else { (1u64 << width) - 1u64 }
                     ((src & wmask) << sh) & mask
                 }
-                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, res)
+                ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, res)
             }
             pc += 1u64; continue
         }
@@ -650,8 +656,8 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             let n_rs = a64_reg_spec(q.1)
             let m_rs = a64_reg_spec(q.2)
             if n_rs.0 && m_rs.0 {
-                let r = std.u64.wrapping_mul(ea64_rreg(st, n_rs.1, d_rs.2, n_rs.3), ea64_rreg(st, m_rs.1, d_rs.2, m_rs.3))
-                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, r)
+                let r = std.u64.wrapping_mul(ea64_rreg(st, n_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: n_rs.3 }), ea64_rreg(st, m_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: m_rs.3 }))
+                ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, r)
             }
             pc += 1u64; continue
         }
@@ -665,12 +671,12 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             if mr.ok {
                 let raw = a64_rmem(st, mr.addr, w)
                 let v = if is_signed { a64_sext_width(raw, w) } else { raw }
-                ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, v)
+                ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, v)
                 if mr.has_wb { st.regs[mr.wb_reg] = mr.wb_val }
             } else if mn == "ldr" {
                 match ins.rip_target {
                     .Some(tgt) => {
-                        ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, a64_rmem(st, tgt, w))
+                        ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, a64_rmem(st, tgt, w))
                     }
                     .None => {}
                 }
@@ -681,7 +687,7 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             let w: u64 = if mn == "strb" || mn == "sturb" { 1u64 } else if mn == "strh" || mn == "sturh" { 2u64 } else if d_rs.2 { 8u64 } else { 4u64 }
             let mr = a64_parse_mem(ins.operands, st)
             if mr.ok {
-                a64_wmem(mut st, mr.addr, w, ea64_rreg(st, d_rs.1, d_rs.2, d_rs.3))
+                a64_wmem(mut st, mr.addr, w, ea64_rreg(st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }))
                 if mr.has_wb { st.regs[mr.wb_reg] = mr.wb_val }
             }
             pc += 1u64; continue
@@ -693,13 +699,13 @@ pub fn emulate_aarch64_ex(config: EmuConfig, rw_init: [u8], ro_base: u64, ro_ini
             let mr = a64_parse_mem(ins.operands, st)
             if r2.0 && mr.ok {
                 if mn == "stp" {
-                    a64_wmem(mut st, mr.addr, w, ea64_rreg(st, d_rs.1, d_rs.2, d_rs.3))
-                    a64_wmem(mut st, std.u64.wrapping_add(mr.addr, w), w, ea64_rreg(st, r2.1, r2.2, r2.3))
+                    a64_wmem(mut st, mr.addr, w, ea64_rreg(st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }))
+                    a64_wmem(mut st, std.u64.wrapping_add(mr.addr, w), w, ea64_rreg(st, r2.1, Ea64RegMode { is64: r2.2, is_zr: r2.3 }))
                 } else {
                     let v1 = a64_rmem(st, mr.addr, w)
                     let v2 = a64_rmem(st, std.u64.wrapping_add(mr.addr, w), w)
-                    ea64_wreg(mut st, d_rs.1, d_rs.2, d_rs.3, if is_sw { a64_sext_width(v1, 4u64) } else { v1 })
-                    ea64_wreg(mut st, r2.1, r2.2, r2.3, if is_sw { a64_sext_width(v2, 4u64) } else { v2 })
+                    ea64_wreg(mut st, d_rs.1, Ea64RegMode { is64: d_rs.2, is_zr: d_rs.3 }, if is_sw { a64_sext_width(v1, 4u64) } else { v1 })
+                    ea64_wreg(mut st, r2.1, Ea64RegMode { is64: r2.2, is_zr: r2.3 }, if is_sw { a64_sext_width(v2, 4u64) } else { v2 })
                 }
                 if mr.has_wb { st.regs[mr.wb_reg] = mr.wb_val }
             }

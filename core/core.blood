@@ -262,11 +262,7 @@ pub fn bray_xrefs_json(b: [u8], path: str, target_section: str, max_insns: u64) 
     emit_xrefs_json(path, res.0.sha256, xrefs.view_of())
 }
 
-pub fn bray_callgraph_out(b: [u8], path: str, target_section: str, max_insns: u64, fmt: str) -> str {
-    bray_callgraph_out_opt(b, path, target_section, max_insns, fmt, false)
-}
-
-pub fn bray_callgraph_out_opt(b: [u8], path: str, target_section: str, max_insns: u64, fmt: str, do_demangle: bool) -> str {
+pub fn bray_callgraph_out(b: [u8], path: str, target_section: str, max_insns: u64, fmt: str, do_demangle: bool) -> str {
     let res = decode_code_insns(b, path, target_section, max_insns)
     let cg = build_callgraph(res.0, res.1.view_of(), b)
     if do_demangle {
@@ -526,17 +522,6 @@ pub fn bray_hash_json(b: [u8], path: str) -> str {
     let sha = sha256_hex(b)
     let ent = entropy_milli(b, 0u64, b.len())
     emit_hash_json(path, b.len(), sha, ent)
-}
-
-pub fn bray_disasm_section(
-    b: [u8],
-    path: str,
-    target_section: str,
-    explicit_addr: Option<u64>,
-    max_insns: u64,
-    as_json: bool
-) -> str {
-    bray_disasm_section_arch(b, path, target_section, explicit_addr, max_insns, as_json, "")
 }
 
 pub fn bray_disasm_section_arch(
@@ -830,10 +815,6 @@ pub fn bray_emulate_sec_arch(b: [u8], path: str, target_section: str, max_steps:
     if as_json { emit_emulate_json(rep) } else { emit_emulate_text(rep) }
 }
 
-pub fn bray_emulate_sec(b: [u8], path: str, target_section: str, max_steps: u64, as_json: bool) -> str {
-    bray_emulate_sec_arch(b, path, target_section, max_steps, as_json, "")
-}
-
 pub fn bray_emulate_func(b: [u8], path: str, func_q: str, max_steps: u64, as_json: bool) -> str {
     let lim_steps = if max_steps == 0u64 { 2048u64 } else if max_steps > EMU_MAX_STEPS { EMU_MAX_STEPS } else { max_steps }
     let info = inspect_bytes(b, path)
@@ -902,10 +883,6 @@ pub fn bray_ir_out(b: [u8], path: str, target_section: str, max_insns: u64, as_j
     } else {
         emit_pseudocode_text(path, res.0.arch, res.2, stmts.view_of())
     }
-}
-
-pub fn bray_diff_placeholder(a: [u8], b: [u8]) -> str {
-    bray_diff_out(a, b, "a.bin", "b.bin", true)
 }
 
 pub fn bray_diff_out(a: [u8], b: [u8], name_a: str, name_b: str, as_json: bool) -> str {

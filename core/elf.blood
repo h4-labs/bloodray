@@ -203,19 +203,25 @@ struct GnuPropInfo {
     pub cet_shstk: bool
 }
 
-priv fn parse_gnu_property_notes(b: [u8], off: u64, sz: u64, le: bool, is64: bool) -> GnuPropInfo {
+@derive(Copy)
+struct ElfNoteFmt {
+    pub le: bool
+    pub is64: bool
+}
+
+priv fn parse_gnu_property_notes(b: [u8], off: u64, sz: u64, nf: ElfNoteFmt) -> GnuPropInfo {
     let info = GnuPropInfo { isa_level: "", cet_ibt: false, cet_shstk: false }
     if sz < 16u64 || sz > 65536u64 || !range_ok(b.len(), off, sz) {
         return info
     }
-    let align_mask: u64 = if is64 { 0xfffffffffffffff8u64 } else { 0xfffffffffffffffcu64 }
-    let align_add: u64 = if is64 { 7u64 } else { 3u64 }
+    let align_mask: u64 = if nf.is64 { 0xfffffffffffffff8u64 } else { 0xfffffffffffffffcu64 }
+    let align_add: u64 = if nf.is64 { 7u64 } else { 3u64 }
     let end = off + sz
     let p: u64 = off
     while (range_ok(end, p, 12u64)) {
-        let namesz = (rd_u32(b, p, le) ?? 0u32).to_u64()
-        let descsz = (rd_u32(b, p + 4u64, le) ?? 0u32).to_u64()
-        let ntype = rd_u32(b, p + 8u64, le) ?? 0u32
+        let namesz = (rd_u32(b, p, nf.le) ?? 0u32).to_u64()
+        let descsz = (rd_u32(b, p + 4u64, nf.le) ?? 0u32).to_u64()
+        let ntype = rd_u32(b, p + 8u64, nf.le) ?? 0u32
         let name_off = p + 12u64
         if namesz > 65536u64 || descsz > 65536u64 { break }
         let name_pad = (namesz + 3u64) & 0xfffffffffffffffcu64
@@ -228,24 +234,24 @@ priv fn parse_gnu_property_notes(b: [u8], off: u64, sz: u64, le: bool, is64: boo
                 let dp: u64 = desc_off
                 let dend = desc_off + descsz
                 while (range_ok(dend, dp, 8u64)) {
-                    let pr_type = rd_u32(b, dp, le) ?? 0u32
-                    let pr_sz = (rd_u32(b, dp + 4u64, le) ?? 0u32).to_u64()
+                    let pr_type = rd_u32(b, dp, nf.le) ?? 0u32
+                    let pr_sz = (rd_u32(b, dp + 4u64, nf.le) ?? 0u32).to_u64()
                     let val_off = dp + 8u64
                     if pr_sz > 65536u64 { break }
                     let val_pad = (pr_sz + align_add) & align_mask
                     if val_off > dend || !range_ok(dend, val_off, val_pad) { break }
                     if pr_type == 0xc0000002u32 && pr_sz >= 4u64 {
                         // GNU_PROPERTY_X86_FEATURE_1_AND: bit 0 = IBT, bit 1 = SHSTK
-                        let bits = rd_u32(b, val_off, le) ?? 0u32
+                        let bits = rd_u32(b, val_off, nf.le) ?? 0u32
                         if (bits & 1u32) != 0u32 { info.cet_ibt = true }
                         if (bits & 2u32) != 0u32 { info.cet_shstk = true }
                     } else if pr_type == 0xc0000000u32 && pr_sz >= 4u64 {
                         // GNU_PROPERTY_AARCH64_FEATURE_1_AND: bit 0 = BTI, bit 1 = PAC
-                        let bits = rd_u32(b, val_off, le) ?? 0u32
+                        let bits = rd_u32(b, val_off, nf.le) ?? 0u32
                         if (bits & 1u32) != 0u32 { info.cet_ibt = true }
                         if (bits & 2u32) != 0u32 { info.cet_shstk = true }
                     } else if pr_type == 0xc0008002u32 && pr_sz >= 4u64 && info.isa_level.len() == 0u64 {
-                        let bits = rd_u32(b, val_off, le) ?? 0u32
+                        let bits = rd_u32(b, val_off, nf.le) ?? 0u32
                         if (bits & 8u32) != 0u32 { info.isa_level = "x86-64-v4" }
                         else if (bits & 4u32) != 0u32 { info.isa_level = "x86-64-v3" }
                         else if (bits & 2u32) != 0u32 { info.isa_level = "x86-64-v2" }
@@ -459,7 +465,7 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
                     if info.abi_tag.len() == 0u64 { info.abi_tag = abi.clone() }
                     push_unique_capped(mut info.mitigations.notes, "ELF GNU ABI tag: $abi", 64u64)
                 }
-                let gp = parse_gnu_property_notes(b, p_offset, p_filesz, le, is64)
+                let gp = parse_gnu_property_notes(b, p_offset, p_filesz, ElfNoteFmt { le: le, is64: is64 })
                 if gp.cet_ibt { info.mitigations.cet_ibt = true }
                 if gp.cet_shstk { info.mitigations.cet_shstk = true }
                 if gp.isa_level.len() > 0u64 && info.mitigations.isa_level.len() == 0u64 {
@@ -557,7 +563,7 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
                     if info.abi_tag.len() == 0u64 { info.abi_tag = abi.clone() }
                     push_unique_capped(mut info.mitigations.notes, "ELF GNU ABI tag: $abi", 64u64)
                 }
-                let gp = parse_gnu_property_notes(b, data_off, data_sz, le, is64)
+                let gp = parse_gnu_property_notes(b, data_off, data_sz, ElfNoteFmt { le: le, is64: is64 })
                 if gp.cet_ibt { info.mitigations.cet_ibt = true }
                 if gp.cet_shstk { info.mitigations.cet_shstk = true }
                 if gp.isa_level.len() > 0u64 && info.mitigations.isa_level.len() == 0u64 {

@@ -210,6 +210,13 @@ struct ModRmOut {
     pub rip_disp: i64
 }
 
+@derive(Copy)
+struct ModrmFlags {
+    pub has_rex: bool
+    pub addr64: bool
+    pub is_xmm_rm: bool
+}
+
 priv fn decode_modrm(
     b: [u8],
     pos: u64,
@@ -217,12 +224,13 @@ priv fn decode_modrm(
     rex_r: u8,
     rex_x: u8,
     rex_b: u8,
-    has_rex: bool,
-    addr64: bool,
     rm_width: u8,
     seg_pfx: str,
-    is_xmm_rm: bool
+    fl: ModrmFlags
 ) -> ModRmOut {
+    let has_rex = fl.has_rex
+    let addr64 = fl.addr64
+    let is_xmm_rm = fl.is_xmm_rm
     if pos >= end || pos >= b.len() {
         return ModRmOut { ok: false, next_pos: pos, is_mem: false, rm_text: "", reg_field: 0u8, is_rip_rel: false, rip_disp: 0i64 }
     }
@@ -365,15 +373,31 @@ fn mk_insn(
     }
 }
 
-priv fn op_width(rex_w: bool, has_66: bool) -> u8 {
-    if rex_w { 8u8 } else if has_66 { 2u8 } else { 4u8 }
+@derive(Copy)
+struct OpSizeFlags {
+    pub rex_w: bool
+    pub has_66: bool
+}
+
+priv fn op_width(fl: OpSizeFlags) -> u8 {
+    if fl.rex_w { 8u8 } else if fl.has_66 { 2u8 } else { 4u8 }
 }
 
 fn imm_width_for_op(w: u8) -> u64 {
     if w == 1u8 { 1u64 } else if w == 2u8 { 2u64 } else { 4u64 }
 }
 
-priv fn sse_pfx_suffix(has_66: bool, has_f2: bool, has_f3: bool, op: u8) -> str {
+@derive(Copy)
+struct SsePrefix {
+    pub has_66: bool
+    pub has_f2: bool
+    pub has_f3: bool
+}
+
+priv fn sse_pfx_suffix(pfx: SsePrefix, op: u8) -> str {
+    let has_66 = pfx.has_66
+    let has_f2 = pfx.has_f2
+    let has_f3 = pfx.has_f3
     match op {
         0x10u8 => if has_f3 { "movss" } else if has_f2 { "movsd" } else if has_66 { "movupd" } else { "movups" }
         0x11u8 => if has_f3 { "movss" } else if has_f2 { "movsd" } else if has_66 { "movupd" } else { "movups" }
@@ -542,7 +566,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     let op = b[cur]
     cur += 1u64
     let addr64 = !has_67
-    let w = op_width(rex_w, has_66)
+    let w = op_width(OpSizeFlags { rex_w: rex_w, has_66: has_66 })
     let lock_pfx = if has_lock { "lock " } else { "" }
 
     // -----------------------------------------------------------------
@@ -595,7 +619,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
             let is_gpr_vex = map_sel >= 2u8 && (vop == 0xf0u8 || vop == 0xf2u8 || vop == 0xf3u8 || vop == 0xf5u8 || vop == 0xf6u8 || vop == 0xf7u8)
             if is_gpr_vex {
                 let gw: u8 = if vw { 8u8 } else { 4u8 }
-                let mr = decode_modrm(b, cur, max_end, vr, vx, vb, true, addr64, gw, seg_pfx, false)
+                let mr = decode_modrm(b, cur, max_end, vr, vx, vb, gw, seg_pfx, ModrmFlags { has_rex: true, addr64: addr64, is_xmm_rm: false })
                 if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
                 cur = mr.next_pos
                 if map_sel == 3u8 && vop == 0xf0u8 {
@@ -616,7 +640,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
                 else if map_sel == 1u8 && vop == 0x11u8 && pp == 2u8 { 4u8 }
                 else if is_from_int || is_to_int { if vw { 8u8 } else { 4u8 } }
                 else { 16u8 }
-            let mr = decode_modrm(b, cur, max_end, vr, vx, vb, true, addr64, mw, seg_pfx, !is_from_int)
+            let mr = decode_modrm(b, cur, max_end, vr, vx, vb, mw, seg_pfx, ModrmFlags { has_rex: true, addr64: addr64, is_xmm_rm: !is_from_int })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             cur = mr.next_pos
             let dst = if is_to_int { reg_sized(mr.reg_field, if vw { 8u8 } else { 4u8 }, true) } else { vec_reg_name(mr.reg_field, vl) }
@@ -651,7 +675,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
             if cur >= max_end { return new_invalid(b, pos, addr, 1u64) }
             let op3 = b[cur]
             cur += 1u64
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, 16u8, seg_pfx, true)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, 16u8, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: true })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             cur = mr.next_pos
             if op2 == 0x3au8 {
@@ -687,7 +711,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         if op2 == 0xa2u8 { return mk_insn(b, pos, cur, addr, "cpuid", "", .Normal, .None, .None, "") }
         if op2 == 0xaeu8 {
             if cur >= max_end { return new_invalid(b, pos, addr, 1u64) }
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, 1u8, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, 1u8, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             cur = mr.next_pos
             if !mr.is_mem {
@@ -719,7 +743,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         }
         // Multi-byte NOPs (0F 18..1F)
         if op2 >= 0x18u8 && op2 <= 0x1fu8 {
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, w, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, w, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             cur = mr.next_pos
             if op2 == 0x1fu8 {
@@ -740,14 +764,14 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
 
         // 0F 40..4F: CMOVcc r, r/m
         if op2 >= 0x40u8 && op2 <= 0x4fu8 {
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, w, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, w, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             return mk_insn(b, pos, mr.next_pos, addr, "cmov${cc_name(op2 - 0x40u8)}", "${reg_sized(mr.reg_field, w, has_rex)}, ${mr.rm_text}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
         }
 
         // 0F 90..9F: SETcc r/m8
         if op2 >= 0x90u8 && op2 <= 0x9fu8 {
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, 1u8, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, 1u8, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             return mk_insn(b, pos, mr.next_pos, addr, "set${cc_name(op2 - 0x90u8)}", mr.rm_text, .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
         }
@@ -760,7 +784,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
 
         // 0F AF: IMUL r, r/m
         if op2 == 0xafu8 {
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, w, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, w, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             return mk_insn(b, pos, mr.next_pos, addr, "imul", "${reg_sized(mr.reg_field, w, has_rex)}, ${mr.rm_text}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
         }
@@ -769,14 +793,14 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         if op2 == 0xb6u8 || op2 == 0xb7u8 || op2 == 0xbeu8 || op2 == 0xbfu8 {
             let src_w: u8 = if op2 == 0xb6u8 || op2 == 0xbeu8 { 1u8 } else { 2u8 }
             let mn = if op2 == 0xb6u8 || op2 == 0xb7u8 { "movzx" } else { "movsx" }
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, src_w, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, src_w, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             return mk_insn(b, pos, mr.next_pos, addr, mn, "${reg_sized(mr.reg_field, w, has_rex)}, ${mr.rm_text}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
         }
 
         // 0F B8 (POPCNT), BC (BSF/TZCNT), BD (BSR/LZCNT)
         if op2 == 0xb8u8 || op2 == 0xbcu8 || op2 == 0xbdu8 {
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, w, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, w, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             let mn = if op2 == 0xb8u8 { "popcnt" }
                 else if op2 == 0xbcu8 { if has_f3 { "tzcnt" } else { "bsf" } }
@@ -788,7 +812,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         if op2 == 0xb0u8 || op2 == 0xb1u8 || op2 == 0xc0u8 || op2 == 0xc1u8 {
             let rw: u8 = if (op2 & 1u8) == 0u8 { 1u8 } else { w }
             let mn = if op2 < 0xc0u8 { "${lock_pfx}cmpxchg" } else { "${lock_pfx}xadd" }
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, rw, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, rw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             return mk_insn(b, pos, mr.next_pos, addr, mn, "${mr.rm_text}, ${reg_sized(mr.reg_field, rw, has_rex)}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
         }
@@ -796,13 +820,13 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         // 0F A3/AB/B3/BB BT/BTS/BTR/BTC
         if op2 == 0xa3u8 || op2 == 0xabu8 || op2 == 0xb3u8 || op2 == 0xbbu8 {
             let mn = if op2 == 0xa3u8 { "bt" } else if op2 == 0xabu8 { "${lock_pfx}bts" } else if op2 == 0xb3u8 { "${lock_pfx}btr" } else { "${lock_pfx}btc" }
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, w, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, w, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             return mk_insn(b, pos, mr.next_pos, addr, mn, "${mr.rm_text}, ${reg_sized(mr.reg_field, w, has_rex)}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
         }
         // 0F BA BT/BTS/BTR/BTC r/m, imm8
         if op2 == 0xbau8 {
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, w, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, w, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok || mr.next_pos >= max_end { return new_invalid(b, pos, addr, 1u64) }
             let imm = b[mr.next_pos]
             let mn = match mr.reg_field & 7u8 {
@@ -817,7 +841,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
 
         // 0F A4/A5 SHLD, 0F AC/AD SHRD
         if op2 == 0xa4u8 || op2 == 0xa5u8 || op2 == 0xacu8 || op2 == 0xadu8 {
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, w, seg_pfx, false)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, w, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             let mn = if op2 <= 0xa5u8 { "shld" } else { "shrd" }
             if (op2 & 1u8) == 0u8 {
@@ -833,20 +857,20 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
             let rw: u8 = if rex_w { 8u8 } else { 4u8 }
             let is_q = rex_w || (op2 == 0x7eu8 && has_f3)
             let mn = if is_q { "movq" } else { "movd" }
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, rw, seg_pfx, op2 == 0x7eu8 && has_f3)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, rw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: op2 == 0x7eu8 && has_f3 })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             let ops = if op2 == 0x6eu8 { "${xmm_name(mr.reg_field)}, ${mr.rm_text}" } else { "${mr.rm_text}, ${xmm_name(mr.reg_field)}" }
             return mk_insn(b, pos, mr.next_pos, addr, mn, ops, .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
         }
         // 0F D6 MOVQ xmm/m64, xmm
         if op2 == 0xd6u8 {
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, 8u8, seg_pfx, true)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, 8u8, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: true })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             return mk_insn(b, pos, mr.next_pos, addr, "movq", "${mr.rm_text}, ${xmm_name(mr.reg_field)}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
         }
         // 0F D7 PMOVMSKB r, xmm
         if op2 == 0xd7u8 {
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, 16u8, seg_pfx, true)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, 16u8, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: true })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             return mk_insn(b, pos, mr.next_pos, addr, "pmovmskb", "${reg_sized(mr.reg_field, w, has_rex)}, ${mr.rm_text}", .Normal, .None, .None, "")
         }
@@ -854,7 +878,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         if op2 == 0x2au8 || op2 == 0x2cu8 || op2 == 0x2du8 {
             let rw: u8 = if rex_w { 8u8 } else { 4u8 }
             let is_to_int = op2 != 0x2au8
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, if is_to_int { 8u8 } else { rw }, seg_pfx, is_to_int)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, if is_to_int { 8u8 } else { rw }, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: is_to_int })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             let mn = if op2 == 0x2au8 { if has_f2 { "cvtsi2sd" } else { "cvtsi2ss" } }
                 else if op2 == 0x2cu8 { if has_f2 { "cvttsd2si" } else { "cvttss2si" } }
@@ -864,7 +888,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         }
         // 0F 70 PSHUFD/PSHUFHW/PSHUFLW + 0F 71/72/73 shifts imm8
         if op2 == 0x70u8 || op2 == 0x71u8 || op2 == 0x72u8 || op2 == 0x73u8 || op2 == 0xc2u8 || op2 == 0xc6u8 {
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, 16u8, seg_pfx, true)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, 16u8, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: true })
             if !mr.ok || mr.next_pos >= max_end { return new_invalid(b, pos, addr, 1u64) }
             let imm = b[mr.next_pos]
             let mn = if op2 == 0x70u8 { if has_f3 { "pshufhw" } else if has_f2 { "pshuflw" } else { "pshufd" } }
@@ -886,13 +910,13 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         }
 
         // Common SSE/SSE2 xmm, xmm/m
-        let sse_m = sse_pfx_suffix(has_66, has_f2, has_f3, op2)
+        let sse_m = sse_pfx_suffix(SsePrefix { has_66: has_66, has_f2: has_f2, has_f3: has_f3 }, op2)
         if sse_m.len() > 0u64 {
             let is_store = op2 == 0x11u8 || op2 == 0x29u8 || op2 == 0x7fu8
             let mr_w: u8 = if has_f2 && (op2 == 0x10u8 || op2 == 0x11u8 || op2 == 0x58u8 || op2 == 0x59u8 || op2 == 0x5cu8 || op2 == 0x5eu8) { 8u8 }
                 else if has_f3 && (op2 == 0x10u8 || op2 == 0x11u8 || op2 == 0x58u8 || op2 == 0x59u8 || op2 == 0x5cu8 || op2 == 0x5eu8) { 4u8 }
                 else { 16u8 }
-            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, mr_w, seg_pfx, true)
+            let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, mr_w, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: true })
             if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
             let ops = if is_store { "${mr.rm_text}, ${xmm_name(mr.reg_field)}" } else { "${xmm_name(mr.reg_field)}, ${mr.rm_text}" }
             return mk_insn(b, pos, mr.next_pos, addr, sse_m, ops, .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
@@ -920,7 +944,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
             return mk_insn(b, pos, cur + iw, addr, alu, "${reg_sized(0u8, w, has_rex)}, ${fmt_signed_hex(imm)}", .Normal, .None, .None, "")
         }
         let rw: u8 = if (sub & 1u8) == 0u8 { 1u8 } else { w }
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, rw, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, rw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
         let mn = if sub < 2u8 { "$lock_pfx$alu" } else { alu }
         let ops = if sub < 2u8 { "${mr.rm_text}, ${reg_sized(mr.reg_field, rw, has_rex)}" } else { "${reg_sized(mr.reg_field, rw, has_rex)}, ${mr.rm_text}" }
@@ -940,7 +964,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     // MOVSXD r64, r/m32 (63)
     if op == 0x63u8 {
         let sw: u8 = if rex_w { 4u8 } else { w }
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, sw, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, sw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
         return mk_insn(b, pos, mr.next_pos, addr, "movsxd", "${reg_sized(mr.reg_field, w, has_rex)}, ${mr.rm_text}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
     }
@@ -960,7 +984,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
 
     // IMUL r, r/m, imm32 (69) / imm8 (6B)
     if op == 0x69u8 || op == 0x6bu8 {
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, w, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, w, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
         let iw: u64 = if op == 0x6bu8 { 1u64 } else { imm_width_for_op(w) }
         if !range_ok(max_end, mr.next_pos, iw) { return new_invalid(b, pos, addr, 1u64) }
@@ -983,7 +1007,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     // ALU imm group (80/81/82/83)
     if op >= 0x80u8 && op <= 0x83u8 {
         let rw: u8 = if op == 0x80u8 || op == 0x82u8 { 1u8 } else { w }
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, rw, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, rw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
         let iw: u64 = if op == 0x81u8 { imm_width_for_op(w) } else { 1u64 }
         if !range_ok(max_end, mr.next_pos, iw) { return new_invalid(b, pos, addr, 1u64) }
@@ -1002,7 +1026,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     // TEST (84/85) & XCHG (86/87)
     if op == 0x84u8 || op == 0x85u8 || op == 0x86u8 || op == 0x87u8 {
         let rw: u8 = if (op & 1u8) == 0u8 { 1u8 } else { w }
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, rw, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, rw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
         let mn = if op <= 0x85u8 { "test" } else { "xchg" }
         return mk_insn(b, pos, mr.next_pos, addr, mn, "${mr.rm_text}, ${reg_sized(mr.reg_field, rw, has_rex)}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
@@ -1011,24 +1035,24 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     // MOV r/m, r (88/89), r, r/m (8A/8B), r/m, sreg (8C), sreg, r/m (8E), LEA (8D), POP r/m (8F /0)
     if op >= 0x88u8 && op <= 0x8bu8 {
         let rw: u8 = if (op & 1u8) == 0u8 { 1u8 } else { w }
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, rw, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, rw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
         let ops = if op <= 0x89u8 { "${mr.rm_text}, ${reg_sized(mr.reg_field, rw, has_rex)}" } else { "${reg_sized(mr.reg_field, rw, has_rex)}, ${mr.rm_text}" }
         return mk_insn(b, pos, mr.next_pos, addr, "mov", ops, .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
     }
     if op == 0x8cu8 || op == 0x8eu8 {
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, 2u8, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, 2u8, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
         let ops = if op == 0x8cu8 { "${mr.rm_text}, ${seg_name(mr.reg_field)}" } else { "${seg_name(mr.reg_field)}, ${mr.rm_text}" }
         return mk_insn(b, pos, mr.next_pos, addr, "mov", ops, .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
     }
     if op == 0x8du8 {
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, 0u8, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, 0u8, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok || !mr.is_mem { return new_invalid(b, pos, addr, 1u64) }
         return mk_insn(b, pos, mr.next_pos, addr, "lea", "${reg_sized(mr.reg_field, w, has_rex)}, ${mr.rm_text}", .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
     }
     if op == 0x8fu8 {
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, if has_66 && !rex_w { 2u8 } else { 8u8 }, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, if has_66 && !rex_w { 2u8 } else { 8u8 }, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok || (mr.reg_field & 7u8) != 0u8 { return new_invalid(b, pos, addr, 1u64) }
         return mk_insn(b, pos, mr.next_pos, addr, "pop", mr.rm_text, .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "")
     }
@@ -1110,7 +1134,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     // Shift/rotate groups C0/C1 (imm8), D0/D1 (1), D2/D3 (cl)
     if op == 0xc0u8 || op == 0xc1u8 || op == 0xd0u8 || op == 0xd1u8 || op == 0xd2u8 || op == 0xd3u8 {
         let rw: u8 = if (op & 1u8) == 0u8 { 1u8 } else { w }
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, rw, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, rw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
         let mn = shift_name(mr.reg_field)
         if op == 0xc0u8 || op == 0xc1u8 {
@@ -1135,7 +1159,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     // MOV r/m, imm (C6/C7 /0)
     if op == 0xc6u8 || op == 0xc7u8 {
         let rw: u8 = if op == 0xc6u8 { 1u8 } else { w }
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, rw, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, rw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok || (mr.reg_field & 7u8) != 0u8 { return new_invalid(b, pos, addr, 1u64) }
         let iw = imm_width_for_op(rw)
         if !range_ok(max_end, mr.next_pos, iw) { return new_invalid(b, pos, addr, 1u64) }
@@ -1201,7 +1225,7 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     // Unary/Mul/Div group F6/F7
     if op == 0xf6u8 || op == 0xf7u8 {
         let rw: u8 = if op == 0xf6u8 { 1u8 } else { w }
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, rw, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, rw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
         let sub = mr.reg_field & 7u8
         if sub == 0u8 || sub == 1u8 {
@@ -1227,14 +1251,14 @@ pub fn decode_x86_64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
     if op == 0xfeu8 || op == 0xffu8 {
         let is_byte = op == 0xfeu8
         let def_rw: u8 = if is_byte { 1u8 } else { w }
-        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, def_rw, seg_pfx, false)
+        let mr = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, def_rw, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr.ok { return new_invalid(b, pos, addr, 1u64) }
         let sub = mr.reg_field & 7u8
         if sub == 0u8 { return mk_insn(b, pos, mr.next_pos, addr, "${lock_pfx}inc", mr.rm_text, .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "") }
         if sub == 1u8 { return mk_insn(b, pos, mr.next_pos, addr, "${lock_pfx}dec", mr.rm_text, .Normal, .None, if mr.is_rip_rel { .Some(mr.rip_disp) } else { .None }, "") }
         if is_byte { return new_invalid(b, pos, addr, 1u64) }
         // Re-decode with 64-bit operand size for call/jmp/push r/m64
-        let mr64 = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, has_rex, addr64, 8u8, seg_pfx, false)
+        let mr64 = decode_modrm(b, cur, max_end, rex_r, rex_x, rex_b, 8u8, seg_pfx, ModrmFlags { has_rex: has_rex, addr64: addr64, is_xmm_rm: false })
         if !mr64.ok { return new_invalid(b, pos, addr, 1u64) }
         if sub == 2u8 {
             return mk_insn(b, pos, mr64.next_pos, addr, "call", mr64.rm_text, .IndirectCall, .None, if mr64.is_rip_rel { .Some(mr64.rip_disp) } else { .None }, "")

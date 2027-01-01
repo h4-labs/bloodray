@@ -16,7 +16,14 @@ priv fn a64_wreg(r: u32, sp_is_31: bool) -> str {
     "w$idx"
 }
 
-priv fn a64_reg(r: u32, sf: bool, sp_is_31: bool) -> str {
+@derive(Copy)
+enum A64Reg31 {
+    Zero
+    Sp
+}
+
+priv fn a64_reg(r: u32, sf: bool, r31: A64Reg31) -> str {
+    let sp_is_31 = match r31 { .Sp => true, .Zero => false }
     if sf { a64_xreg(r, sp_is_31) } else { a64_wreg(r, sp_is_31) }
 }
 
@@ -176,7 +183,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let is_nz = (w & 0x01000000u32) != 0u32
         let disp = sext_u32((w >> 5u32) & 0x7ffffu32, 19u32) << 2i64
         let tgt = add_disp_u64(addr, disp)
-        return a64_mk(b, pos, addr, if is_nz { "cbnz" } else { "cbz" }, "${a64_reg(rd, sf, false)}, ${hex_u64(tgt)}", .CondJump, .Some(tgt), .None, true)
+        return a64_mk(b, pos, addr, if is_nz { "cbnz" } else { "cbz" }, "${a64_reg(rd, sf, .Zero)}, ${hex_u64(tgt)}", .CondJump, .Some(tgt), .None, true)
     }
 
     // TBZ / TBNZ
@@ -211,13 +218,13 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let imm12 = (w >> 10u32) & 0xfffu32
         let sh_s = if sh { ", lsl #12" } else { "" }
         if !is_sub && !set_f && imm12 == 0u32 && !sh && (rd == 31u32 || rn == 31u32) {
-            return a64_mk(b, pos, addr, "mov", "${a64_reg(rd, sf, true)}, ${a64_reg(rn, sf, true)}", .Normal, .None, .None, true)
+            return a64_mk(b, pos, addr, "mov", "${a64_reg(rd, sf, .Sp)}, ${a64_reg(rn, sf, .Sp)}", .Normal, .None, .None, true)
         }
         if is_sub && set_f && rd == 31u32 {
-            return a64_mk(b, pos, addr, "cmp", "${a64_reg(rn, sf, true)}, #${hex_u64(imm12.to_u64())}$sh_s", .Normal, .None, .None, true)
+            return a64_mk(b, pos, addr, "cmp", "${a64_reg(rn, sf, .Sp)}, #${hex_u64(imm12.to_u64())}$sh_s", .Normal, .None, .None, true)
         }
         let mn = if is_sub { if set_f { "subs" } else { "sub" } } else { if set_f { "adds" } else { "add" } }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, !set_f)}, ${a64_reg(rn, sf, true)}, #${hex_u64(imm12.to_u64())}$sh_s", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, (if !set_f { A64Reg31.Sp } else { A64Reg31.Zero }))}, ${a64_reg(rn, sf, .Sp)}, #${hex_u64(imm12.to_u64())}$sh_s", .Normal, .None, .None, true)
     }
 
     // MOVN / MOVZ / MOVK
@@ -228,10 +235,10 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let shift = hw * 16u32
         let sh_s = if shift > 0u32 { ", lsl #$shift" } else { "" }
         if opc == 2u32 && shift == 0u32 {
-            return a64_mk(b, pos, addr, "mov", "${a64_reg(rd, sf, false)}, #${hex_u64(imm16.to_u64())}", .Normal, .None, .None, true)
+            return a64_mk(b, pos, addr, "mov", "${a64_reg(rd, sf, .Zero)}, #${hex_u64(imm16.to_u64())}", .Normal, .None, .None, true)
         }
         let mn = if opc == 0u32 { "movn" } else if opc == 2u32 { "movz" } else { "movk" }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, #${hex_u64(imm16.to_u64())}$sh_s", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, .Zero)}, #${hex_u64(imm16.to_u64())}$sh_s", .Normal, .None, .None, true)
     }
 
     // Bitfield (SBFM/BFM/UBFM)
@@ -240,7 +247,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let immr = (w >> 16u32) & 0x3fu32
         let imms = (w >> 10u32) & 0x3fu32
         let mn = if opc == 0u32 { "sbfm" } else if opc == 1u32 { "bfm" } else { "ubfm" }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, #$immr, #$imms", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, .Zero)}, ${a64_reg(rn, sf, .Zero)}, #$immr, #$imms", .Normal, .None, .None, true)
     }
 
     // Logical (shifted register)
@@ -251,7 +258,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let imm6 = (w >> 10u32) & 0x3fu32
         let sh_s = if imm6 != 0u32 { ", ${a64_shift_name(sht)} #$imm6" } else { "" }
         if opc == 1u32 && nbit == 0u32 && rn == 31u32 && imm6 == 0u32 {
-            return a64_mk(b, pos, addr, "mov", "${a64_reg(rd, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+            return a64_mk(b, pos, addr, "mov", "${a64_reg(rd, sf, .Zero)}, ${a64_reg(rm, sf, .Zero)}", .Normal, .None, .None, true)
         }
         let mn = match opc {
             0u32 => if nbit != 0u32 { "bic" } else { "and" }
@@ -259,7 +266,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
             2u32 => if nbit != 0u32 { "eon" } else { "eor" }
             _ => if nbit != 0u32 { "bics" } else { "ands" }
         }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}$sh_s", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, .Zero)}, ${a64_reg(rn, sf, .Zero)}, ${a64_reg(rm, sf, .Zero)}$sh_s", .Normal, .None, .None, true)
     }
 
     // Logical (immediate): AND/ORR/EOR/ANDS with ARMv8 DecodeBitMasks
@@ -273,7 +280,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
             .Some(mask) => "#${hex_u64(mask)}"
             .None => "#b(${nbit}:$immr:$imms)"
         }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, opc != 3u32)}, ${a64_reg(rn, sf, false)}, $imm_s", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, (if opc != 3u32 { A64Reg31.Sp } else { A64Reg31.Zero }))}, ${a64_reg(rn, sf, .Zero)}, $imm_s", .Normal, .None, .None, true)
     }
 
     // ADD/ADDS/SUB/SUBS (shifted register)
@@ -284,10 +291,10 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let imm6 = (w >> 10u32) & 0x3fu32
         let sh_s = if imm6 != 0u32 && sht < 3u32 { ", ${a64_shift_name(sht)} #$imm6" } else { "" }
         if is_sub && set_f && rd == 31u32 {
-            return a64_mk(b, pos, addr, "cmp", "${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}$sh_s", .Normal, .None, .None, true)
+            return a64_mk(b, pos, addr, "cmp", "${a64_reg(rn, sf, .Zero)}, ${a64_reg(rm, sf, .Zero)}$sh_s", .Normal, .None, .None, true)
         }
         let mn = if is_sub { if set_f { "subs" } else { "sub" } } else { if set_f { "adds" } else { "add" } }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}$sh_s", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, .Zero)}, ${a64_reg(rn, sf, .Zero)}, ${a64_reg(rm, sf, .Zero)}$sh_s", .Normal, .None, .None, true)
     }
 
     // Data-processing (2 source): UDIV/SDIV/LSLV/LSRV/ASRV/RORV
@@ -303,7 +310,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
             _ => ""
         }
         if mn.len() > 0u64 {
-            return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+            return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, .Zero)}, ${a64_reg(rn, sf, .Zero)}, ${a64_reg(rm, sf, .Zero)}", .Normal, .None, .None, true)
         }
     }
 
@@ -320,7 +327,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
             _ => ""
         }
         if mn.len() > 0u64 {
-            return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}", .Normal, .None, .None, true)
+            return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, .Zero)}, ${a64_reg(rn, sf, .Zero)}", .Normal, .None, .None, true)
         }
     }
 
@@ -330,7 +337,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let o2 = (w >> 10u32) & 1u32
         let cond = (w >> 12u32) & 15u32
         let mn = if op == 0u32 { if o2 == 0u32 { "csel" } else { "csinc" } } else { if o2 == 0u32 { "csinv" } else { "csneg" } }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}, ${a64_cc(cond)}", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, sf, .Zero)}, ${a64_reg(rn, sf, .Zero)}, ${a64_reg(rm, sf, .Zero)}, ${a64_cc(cond)}", .Normal, .None, .None, true)
     }
 
     // Multiply/accumulate (MADD/MSUB/MUL)
@@ -338,9 +345,9 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let ra = (w >> 10u32) & 31u32
         let is_sub = (w & 0x00008000u32) != 0u32
         if !is_sub && ra == 31u32 {
-            return a64_mk(b, pos, addr, "mul", "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}", .Normal, .None, .None, true)
+            return a64_mk(b, pos, addr, "mul", "${a64_reg(rd, sf, .Zero)}, ${a64_reg(rn, sf, .Zero)}, ${a64_reg(rm, sf, .Zero)}", .Normal, .None, .None, true)
         }
-        return a64_mk(b, pos, addr, if is_sub { "msub" } else { "madd" }, "${a64_reg(rd, sf, false)}, ${a64_reg(rn, sf, false)}, ${a64_reg(rm, sf, false)}, ${a64_reg(ra, sf, false)}", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, if is_sub { "msub" } else { "madd" }, "${a64_reg(rd, sf, .Zero)}, ${a64_reg(rn, sf, .Zero)}, ${a64_reg(rm, sf, .Zero)}, ${a64_reg(ra, sf, .Zero)}", .Normal, .None, .None, true)
     }
 
     // Load/Store Pair (LDP/STP/LDPSW)
@@ -361,7 +368,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         } else {
             "[${a64_xreg(rn, true)}, #$imm]"
         }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, false)}, ${a64_reg(rt2, is64, false)}, $mem", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, .Zero)}, ${a64_reg(rt2, is64, .Zero)}, $mem", .Normal, .None, .None, true)
     }
 
     // Load/Store (unsigned immediate offset)
@@ -378,7 +385,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         } else {
             match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" }
         }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, false)}, [${a64_xreg(rn, true)}, #${hex_u64(imm12)}]", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, .Zero)}, [${a64_xreg(rn, true)}, #${hex_u64(imm12)}]", .Normal, .None, .None, true)
     }
 
     // Load/Store register (register offset): LDR/STR/LDRS* [Xn, Xm/Wm]
@@ -396,9 +403,9 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         } else {
             match size { 0u32 => "ldrb", 1u32 => "ldrh", _ => "ldr" }
         }
-        let idx_reg = a64_reg(rm, opt == 3u32 || opt == 7u32, false)
+        let idx_reg = a64_reg(rm, opt == 3u32 || opt == 7u32, .Zero)
         let ext = if sbit != 0u32 { ", lsl #$size" } else { "" }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, false)}, [${a64_xreg(rn, true)}, $idx_reg$ext]", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, .Zero)}, [${a64_xreg(rn, true)}, $idx_reg$ext]", .Normal, .None, .None, true)
     }
 
     // Load/Store register (unscaled / post-index / pre-index immediate)
@@ -425,7 +432,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         } else {
             "[${a64_xreg(rn, true)}, #$simm9]"
         }
-        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, false)}, $mem", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, mn, "${a64_reg(rd, is64, .Zero)}, $mem", .Normal, .None, .None, true)
     }
 
     // Load register (literal PC-relative)
@@ -433,7 +440,7 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let opc = (w >> 30u32) & 3u32
         let disp = sext_u32((w >> 5u32) & 0x7ffffu32, 19u32) << 2i64
         let tgt = add_disp_u64(addr, disp)
-        return a64_mk(b, pos, addr, "ldr", "${a64_reg(rd, opc == 1u32, false)}, ${hex_u64(tgt)}", .Normal, .None, .Some(tgt), true)
+        return a64_mk(b, pos, addr, "ldr", "${a64_reg(rd, opc == 1u32, .Zero)}, ${hex_u64(tgt)}", .Normal, .None, .Some(tgt), true)
     }
 
     // AdvSIMD modified immediate (MOVI / MVNI / BIC / ORR)
@@ -487,10 +494,10 @@ pub fn decode_aarch64(b: [u8], pos: u64, limit_end: u64, addr: u64) -> Insn {
         let ftype = (w >> 22u32) & 3u32
         let freg = if ftype == 1u32 { "d" } else { "s" }
         if rmode == 0u32 && (op == 6u32 || op == 7u32) {
-            let ops = if is_to_gpr { "${a64_reg(rd, sf, false)}, $freg$rn" } else { "$freg$rd, ${a64_reg(rn, sf, false)}" }
+            let ops = if is_to_gpr { "${a64_reg(rd, sf, .Zero)}, $freg$rn" } else { "$freg$rd, ${a64_reg(rn, sf, .Zero)}" }
             return a64_mk(b, pos, addr, "fmov", ops, .Normal, .None, .None, true)
         }
-        return a64_mk(b, pos, addr, "fp.cvt", "${a64_reg(rd, sf, false)}, $freg$rn", .Normal, .None, .None, true)
+        return a64_mk(b, pos, addr, "fp.cvt", "${a64_reg(rd, sf, .Zero)}, $freg$rn", .Normal, .None, .None, true)
     }
 
     a64_mk(b, pos, addr, "word", hex_u64(w.to_u64()), .Invalid, .None, .None, false)

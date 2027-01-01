@@ -102,17 +102,6 @@ priv fn dossier_badge(label: str, val: str, cls: str) -> str {
     "<span class=\"b $cls\">${html_escape(label)}: ${html_escape(val)}</span>"
 }
 
-pub fn build_dossier_html_with_taint(
-    info: BinaryInfo,
-    findings: [AuditFinding],
-    caps: [CapaMatch],
-    sigs: [SigMatch],
-    recovered: [RecoveredStr],
-    taint_findings: [TaintFinding]
-) -> str {
-    build_dossier_html_with_taint_and_summaries(info, findings, caps, sigs, recovered, taint_findings, [])
-}
-
 pub fn build_dossier_html_with_taint_and_summaries(
     info: BinaryInfo,
     findings: [AuditFinding],
@@ -292,16 +281,6 @@ pub fn build_dossier_html_with_taint_and_summaries(
 
     out.push_str("</body></html>\n")
     std.text.from_utf8_lossy(out.view_of())
-}
-
-pub fn build_dossier_html(
-    info: BinaryInfo,
-    findings: [AuditFinding],
-    caps: [CapaMatch],
-    sigs: [SigMatch],
-    recovered: [RecoveredStr]
-) -> str {
-    build_dossier_html_with_taint(info, findings, caps, sigs, recovered, [])
 }
 
 priv fn collect_taint_for_dossier(b: [u8], info: BinaryInfo, path: str) -> Vec<TaintFinding> {
@@ -569,18 +548,6 @@ pub fn build_dossier_diff_html_with_taint(
 
     out.push_str("</body></html>\n")
     std.text.from_utf8_lossy(out.view_of())
-}
-
-pub fn build_dossier_diff_html(
-    info_a: BinaryInfo,
-    info_b: BinaryInfo,
-    d: BinDiffReport,
-    added_findings: [AuditFinding],
-    removed_findings: [AuditFinding],
-    added_caps: [CapaMatch],
-    removed_caps: [CapaMatch]
-) -> str {
-    build_dossier_diff_html_with_taint(info_a, info_b, d, added_findings, removed_findings, added_caps, removed_caps, [], [])
 }
 
 pub fn bray_dossier_diff_out(base_b: [u8], base_path: str, tgt_b: [u8], tgt_path: str, as_json: bool) -> str {
