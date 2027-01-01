@@ -1,0 +1,58 @@
+// Pure-Blood tests for bloodray v9.3.0 taint-diff SARIF 2.1.0 and JUnit XML emitters.
+
+test "v9.3.0 taint-diff emits SARIF 2.1.0 and XML-escaped JUnit XML" {
+    let f_old = TaintFinding {
+        rule_id: "BRAY-TAINT-001"
+        cwe: "CWE-78"
+        severity: "critical"
+        title: "Old cmd injection"
+        func_name: "run_old"
+        call_addr: 0x1010u64
+        sink: "system"
+        arg_index: 0u64
+        provenance: "extern"
+        source: "argv"
+        witness: []
+    }
+    let f_keep = TaintFinding {
+        rule_id: "BRAY-TAINT-002"
+        cwe: "CWE-134"
+        severity: "high"
+        title: "Format string"
+        func_name: "log_msg"
+        call_addr: 0x1020u64
+        sink: "printf"
+        arg_index: 0u64
+        provenance: "extern"
+        source: "env"
+        witness: []
+    }
+    let f_new = TaintFinding {
+        rule_id: "BRAY-TAINT-003"
+        cwe: "CWE-120"
+        severity: "critical"
+        title: "Overflow"
+        func_name: "cp<script>&x"
+        call_addr: 0x1030u64
+        sink: "strcpy"
+        arg_index: 1u64
+        provenance: "extern"
+        source: "recv"
+        witness: []
+    }
+    let d = diff_taint_findings(
+        "old<1>.elf", "x86_64", 4u64, [f_old, f_keep.clone()],
+        "new<2>.elf", "x86_64", 5u64, [f_keep, f_new],
+        ""
+    )
+    let sarif = emit_taint_diff_sarif(d)
+    assert sarif.contains("\"version\":\"2.1.0\"") && sarif.contains("\"BRAY-TDIFF-INTRODUCED\"") && sarif.contains("\"BRAY-TDIFF-PERSISTED\"")
+    assert sarif.contains("\"baselineState\":\"new\"") && sarif.contains("\"baselineState\":\"unchanged\"")
+    assert sarif.contains("\"primaryLocationLineHash\":\"") && !sarif.contains("BRAY-TAINT-001")
+    let ju = emit_taint_diff_junit(d)
+    assert ju.contains("<testsuites name=\"bloodray-taint-diff\" tests=\"3\" failures=\"1\"")
+    assert ju.contains("value=\"old&lt;1&gt;.elf\"") && ju.contains("cp&lt;script&gt;&amp;x") && !ju.contains("<script>")
+    let clean = diff_taint_findings("a.elf", "x86_64", 1u64, [], "b.elf", "x86_64", 1u64, [], "")
+    let jc = emit_taint_diff_junit(clean)
+    assert jc.contains("tests=\"1\" failures=\"0\"") && jc.contains("name=\"TDIFF-CLEAN\"")
+}
