@@ -1,5 +1,5 @@
 // Binary security auditor and OASIS SARIF 2.1.0 emitter (caps: []).
-// Evaluates 24 deterministic hardening, memory-safety, import, entropy,
+// Evaluates 34 deterministic hardening, memory-safety, import, entropy,
 // signature, TLS/entitlement, and sandbox-authority rules across ELF, PE, Mach-O, and WASM.
 
 pub struct AuditFinding {
@@ -123,6 +123,12 @@ pub fn audit_binary(info: BinaryInfo, sigs: [SigMatch]) -> Vec<AuditFinding> {
             saw_unsafe_dbg = true
             add_finding(mut findings, AuditFinding { rule_id: "BRAY030", level: "warning", title: "External debuglink reference", message: w.clone(), location: loc.clone() })
         }
+        if w.contains("PE entry point lies in writable/non-executable section") {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY033", level: "warning", title: "Suspicious PE entry point", message: w.clone(), location: loc.clone() })
+        }
+        if w.contains("ELF PT_INTERP uses non-standard dynamic linker:") {
+            add_finding(mut findings, AuditFinding { rule_id: "BRAY034", level: "warning", title: "Non-standard ELF PT_INTERP", message: w.clone(), location: loc.clone() })
+        }
     }
     let saw_weak_or_reexp = false
     let saw_up_or_lazy = false
@@ -223,6 +229,8 @@ pub fn emit_sarif_json(info: BinaryInfo, findings: [AuditFinding]) -> str {
     push_sarif_rule(mut out, "BRAY030", "External debuglink reference", "ELF .gnu_debuglink references an external debug file (or unsafe relative/absolute path).", true)
     push_sarif_rule(mut out, "BRAY031", "Upward or lazy Mach-O dylib load", "LC_LOAD_UPWARD_DYLIB or LC_LAZY_LOAD_DYLIB alters Mach-O dynamic library load order or deferred binding.", true)
     push_sarif_rule(mut out, "BRAY032", "Legacy DT_RPATH or embedded linker option", "ELF legacy DT_RPATH without DT_RUNPATH overrides LD_LIBRARY_PATH, or Mach-O LC_LINKER_OPTION embeds automatic linker flags.", true)
+    push_sarif_rule(mut out, "BRAY033", "Suspicious PE entry point", "PE AddressOfEntryPoint lands inside a writable or non-executable section, common in packed or hollowed binaries.", true)
+    push_sarif_rule(mut out, "BRAY034", "Non-standard ELF PT_INTERP", "ELF PT_INTERP specifies a relative, traversal, or non-standard dynamic linker path.", true)
     out.push_byte(93u8)
     out.push_byte(125u8)
     out.push_byte(125u8)

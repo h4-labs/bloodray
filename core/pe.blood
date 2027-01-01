@@ -1244,6 +1244,17 @@ pub fn parse_pe(b: [u8], path: str, sha: str) -> BinaryInfo {
             info.warnings.push("PE overlay data detected ($ov trailing bytes)")
         }
     }
+    if entry_rva > 0u64 {
+        for sec in info.sections {
+            let span = if sec.entsize > sec.size { sec.entsize } else { sec.size }
+            if span > 0u64 && entry_rva >= sec.vaddr && (entry_rva - sec.vaddr) < span {
+                if sec.perms.contains("w") || !sec.perms.contains("x") {
+                    info.warnings.push("PE entry point lies in writable/non-executable section '${sec.name}' (${sec.perms})")
+                }
+                break
+            }
+        }
+    }
 
     // Export Directory (index 0)
     let exp_dd = pe_data_dir(b, dd_base, num_rvas, 0u64)
