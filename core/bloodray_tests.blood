@@ -3977,3 +3977,18 @@ test "v9.2.0 taint diff proves remediation, antisymmetry, conservation, and SVG 
     let svg = emit_taint_diff_svg(d_fix)
     assert svg.contains("<svg ") && svg.contains("data-taint-diff=\"fixed\"") && svg.contains("run_cmd&lt;script&gt;") && !svg.contains("<script")
 }
+
+test "v9.2.1 is_plt_section_addr excludes eh_frame stubs inside .plt/.plt.got/.plt.sec" {
+    let info = empty_binary_info("plt.elf", 0u64, "", "elf64", "")
+    info.sections.push(Section { name: ".plt", sec_type: "SHT_PROGBITS", flags: 6u64, perms: "r-x", vaddr: 0x1020u64, offset: 0x1020u64, size: 0x20u64, entsize: 0u64, entropy_milli: 0u64 })
+    info.sections.push(Section { name: ".plt.got", sec_type: "SHT_PROGBITS", flags: 6u64, perms: "r-x", vaddr: 0x1040u64, offset: 0x1040u64, size: 0x8u64, entsize: 0u64, entropy_milli: 0u64 })
+    info.sections.push(Section { name: ".plt.sec", sec_type: "SHT_PROGBITS", flags: 6u64, perms: "r-x", vaddr: 0x1050u64, offset: 0x1050u64, size: 0x10u64, entsize: 0u64, entropy_milli: 0u64 })
+    info.sections.push(Section { name: ".text", sec_type: "SHT_PROGBITS", flags: 6u64, perms: "r-x", vaddr: 0x1100u64, offset: 0x1100u64, size: 0x80u64, entsize: 0u64, entropy_milli: 0u64 })
+    assert is_plt_section_addr(info, 0x1020u64)
+    assert is_plt_section_addr(info, 0x103fu64)
+    assert is_plt_section_addr(info, 0x1040u64)
+    assert is_plt_section_addr(info, 0x1050u64)
+    assert !is_plt_section_addr(info, 0x1060u64)
+    assert !is_plt_section_addr(info, 0x1100u64)
+    assert !is_plt_section_addr(info, 0u64)
+}

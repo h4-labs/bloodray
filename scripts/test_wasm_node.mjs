@@ -471,7 +471,7 @@ if (cliPath && fs.existsSync(cliPath)) {
     const n1 = w.bray_taint_diff(pA, 4, pNA, na.length, pB, 4, pNB, nb.length, pFJ, fj.length, 128, outP, outCap);
     if (n1 < 0) throw new Error(`bray_taint_diff json failed: ${n1}`);
     const tdObj = JSON.parse(dec.decode(new Uint8Array(w.memory.buffer, outP, n1)));
-    if (tdObj.schema !== "bloodray-taint-diff/v1" || tdObj.version !== "9.2.0") {
+    if (tdObj.schema !== "bloodray-taint-diff/v1" || tdObj.version !== "9.2.1") {
       throw new Error(`unexpected taint_diff schema/version: ${JSON.stringify(tdObj)}`);
     }
     const n2 = w.bray_taint_diff(pA, 4, pNA, na.length, pB, 4, pNB, nb.length, pFS, fsFmt.length, 128, outP, outCap);
