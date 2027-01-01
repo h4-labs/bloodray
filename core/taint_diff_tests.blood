@@ -56,3 +56,20 @@ test "v9.3.0 taint-diff emits SARIF 2.1.0 and XML-escaped JUnit XML" {
     let jc = emit_taint_diff_junit(clean)
     assert jc.contains("tests=\"1\" failures=\"0\"") && jc.contains("name=\"TDIFF-CLEAN\"")
 }
+
+test "v9.4.0 taint-diff and taint emit in-toto Statement v1 with strict 64-hex binary digests" {
+    let sha_a = "1111111111111111111111111111111111111111111111111111111111111111"
+    let sha_b = "2222222222222222222222222222222222222222222222222222222222222222"
+    assert td_is_hex64(sha_a)
+    assert !td_is_hex64("111111111111111111111111111111111111111111111111111111111111111A")
+    assert !td_is_hex64("bad")
+    let d = diff_taint_findings("a.elf", "x86_64", 1u64, [], "b.elf", "x86_64", 1u64, [], "")
+    let it = emit_taint_diff_intoto_with_shas(d, sha_a, "not-a-hex")
+    assert it.contains("\"_type\":\"https://in-toto.io/Statement/v1\"")
+    assert it.contains("\"predicateType\":\"https://h4-labs.github.io/bloodray/predicates/taint-diff/v1\"")
+    assert it.contains(sha_a) && !it.contains("not-a-hex") && it.contains("\"coreCaps\":[]")
+    let it_t = emit_taint_intoto(TaintIntotoTarget { path: "a.elf", arch: "x86_64", scope: ".text", bin_sha: sha_b.clone() }, [], default_taint_meta())
+    assert it_t.contains("\"_type\":\"https://in-toto.io/Statement/v1\"")
+    assert it_t.contains("\"predicateType\":\"https://h4-labs.github.io/bloodray/predicates/taint/v1\"")
+    assert it_t.contains(sha_b) && it_t.contains("\"coreCaps\":[]")
+}

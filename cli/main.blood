@@ -29,8 +29,8 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|mermaid] [--demangle]\n")
     write_stdout("  bloodray ir <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text] [--structured]\n")
     write_stdout("  bloodray decompile <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
-    write_stdout("  bloodray taint <file> [--section NAME | --func NAME|0xVA | --all-funcs] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text|sarif|junit]\n")
-    write_stdout("  bloodray taint-diff <file_a> <file_b> [--count N] [--format json|text|md|svg|sarif|junit] [--fail-on-regression]\n")
+    write_stdout("  bloodray taint <file> [--section NAME | --func NAME|0xVA | --all-funcs] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text|sarif|junit|intoto]\n")
+    write_stdout("  bloodray taint-diff <file_a> <file_b> [--count N] [--format json|text|md|svg|sarif|junit|intoto] [--fail-on-regression]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text|junit]\n")
     write_stdout("  bloodray dossier <file> [--baseline <base>] [--format html|json]\n")
     write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw --arch x86_64|aarch64|riscv64] [--format json|text]\n")
@@ -270,8 +270,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         return 0u8
     }
     if cmd == "taint" {
-        if fmt != "json" && fmt != "text" && fmt != "sarif" && fmt != "junit" {
-            std.sys.Stdio.eprintln("bloodray: taint format must be json|text|sarif|junit")
+        if fmt != "json" && fmt != "text" && fmt != "sarif" && fmt != "junit" && fmt != "intoto" {
+            std.sys.Stdio.eprintln("bloodray: taint format must be json|text|sarif|junit|intoto")
             return 2u8
         }
         let sec_arg = if raw_mode { "raw" } else { section }
@@ -362,18 +362,19 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             std.sys.Stdio.eprintln("bloodray: taint-diff requires <file_a> <file_b>")
             return 2u8
         }
-        if fmt != "json" && fmt != "text" && fmt != "md" && fmt != "markdown" && fmt != "svg" && fmt != "sarif" && fmt != "junit" {
-            std.sys.Stdio.eprintln("bloodray: taint-diff format must be json|text|md|svg|sarif|junit")
+        if fmt != "json" && fmt != "text" && fmt != "md" && fmt != "markdown" && fmt != "svg" && fmt != "sarif" && fmt != "junit" && fmt != "intoto" {
+            std.sys.Stdio.eprintln("bloodray: taint-diff format must be json|text|md|svg|sarif|junit|intoto")
             return 2u8
         }
         let data_b = read_file_bytes(file_b) ?? { return 1u8 }
         let lim = if max_insns <= 256u64 { 512u64 } else { max_insns }
-        let rep = diff_binary_taint(data.view_of(), file_path, data_b.view_of(), file_b, lim)
+        let (rep, sha_a, sha_b) = diff_binary_taint_with_shas(data.view_of(), file_path, data_b.view_of(), file_b, lim)
         let out = match fmt {
             "json" => emit_taint_diff_json(rep)
             "svg" => emit_taint_diff_svg(rep)
             "sarif" => emit_taint_diff_sarif(rep)
             "junit" => emit_taint_diff_junit(rep)
+            "intoto" => emit_taint_diff_intoto_with_shas(rep, sha_a, sha_b)
             "md" => emit_taint_diff_md(rep)
             "markdown" => emit_taint_diff_md(rep)
             _ => emit_taint_diff_text(rep)

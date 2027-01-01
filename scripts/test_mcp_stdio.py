@@ -29,6 +29,7 @@ def main():
         {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "bray_taint", "arguments": {"path": bray, "count": 64}}},
         {"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "bray_taint_diff", "arguments": {"path_a": bray, "path_b": bray, "format": "json"}}},
         {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "bray_taint_diff", "arguments": {"path_a": bray, "path_b": bray, "format": "svg"}}},
+        {"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "bray_taint_diff", "arguments": {"path_a": bray, "path_b": bray, "format": "intoto"}}},
     ]
     payload = "\n".join(json.dumps(r) for r in requests) + "\n"
     res = subprocess.run([bray, "mcp"], input=payload, text=True, capture_output=True, check=True)
@@ -65,7 +66,10 @@ def main():
     assert td_j["schema"] == "bloodray-taint-diff/v1" and td_j["introduced_count"] == 0 and td_j["fixed_count"] == 0
     td_svg = by_id[16]["result"]["content"][0]["text"]
     assert "<svg " in td_svg and "<script" not in td_svg.lower()
-    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara+capa+emulate+dossier+dossier_diff+taint+taint_diff OK)")
+    td_it = json.loads(by_id[17]["result"]["content"][0]["text"])
+    assert td_it["_type"] == "https://in-toto.io/Statement/v1" and td_it["predicateType"].endswith("/taint-diff/v1")
+    assert len(td_it["subject"][0]["digest"]["sha256"]) == 64
+    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara+capa+emulate+dossier+dossier_diff+taint+taint_diff+intoto OK)")
 
 
 if __name__ == "__main__":
