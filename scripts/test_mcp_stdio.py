@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end stdio JSON-RPC test for bloodray's 10-tool MCP server."""
+"""End-to-end stdio JSON-RPC test for bloodray's 17-tool MCP server."""
 import json
 import os
 import subprocess
@@ -27,6 +27,8 @@ def main():
         {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "bray_dossier", "arguments": {"path": bray, "baseline": bray, "format": "json"}}},
         {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "bray_dossier", "arguments": {"path": bray, "baseline": bray, "format": "html"}}},
         {"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "bray_taint", "arguments": {"path": bray, "count": 64}}},
+        {"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "bray_taint_diff", "arguments": {"path_a": bray, "path_b": bray, "format": "json"}}},
+        {"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "bray_taint_diff", "arguments": {"path_a": bray, "path_b": bray, "format": "svg"}}},
     ]
     payload = "\n".join(json.dumps(r) for r in requests) + "\n"
     res = subprocess.run([bray, "mcp"], input=payload, text=True, capture_output=True, check=True)
@@ -34,7 +36,7 @@ def main():
     by_id = {r["id"]: r for r in lines}
     assert by_id[1]["result"]["protocolVersion"] == "2026-07-28"
     tools = by_id[2]["result"]["tools"]
-    assert len(tools) == 16, f"expected 16 tools, got {len(tools)}"
+    assert len(tools) == 17, f"expected 17 tools, got {len(tools)}"
     insp = json.loads(by_id[3]["result"]["content"][0]["text"])
     assert insp["format"] == "elf64"
     sarif = json.loads(by_id[4]["result"]["content"][0]["text"])
@@ -59,7 +61,11 @@ def main():
     assert "<script" not in ddos_h.lower() and "default-src 'none'" in ddos_h and "Patch Summary" in ddos_h
     taint = json.loads(by_id[14]["result"]["content"][0]["text"])
     assert taint["schema"] == "bloodray-taint/v1" and isinstance(taint["findings"], list)
-    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara+capa+emulate+dossier+dossier_diff+taint OK)")
+    td_j = json.loads(by_id[15]["result"]["content"][0]["text"])
+    assert td_j["schema"] == "bloodray-taint-diff/v1" and td_j["introduced_count"] == 0 and td_j["fixed_count"] == 0
+    td_svg = by_id[16]["result"]["content"][0]["text"]
+    assert "<svg " in td_svg and "<script" not in td_svg.lower()
+    print(f"PASS: MCP stdio server verified (protocol=2026-07-28, tools={len(tools)}, inspect+audit+diff+demangle+yara+capa+emulate+dossier+dossier_diff+taint+taint_diff OK)")
 
 
 if __name__ == "__main__":

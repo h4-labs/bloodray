@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "9.1.0"
+pub const VERSION: str = "9.2.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -968,14 +968,11 @@ pub fn bray_func_taint(b: [u8], path: str, func_q: str, max_insns: u64, as_json:
     bray_func_taint_fmt(b, path, func_q, max_insns, if as_json { "json" } else { "text" })
 }
 
-pub fn bray_all_funcs_taint_fmt(b: [u8], path: str, max_insns: u64, fmt: str) -> str {
+pub fn collect_all_funcs_taint(b: [u8], path: str, max_insns: u64) -> (BinaryInfo, Vec<TaintFinding>, Vec<TaintFuncSummary>, TaintMeta, u64) {
     let info = inspect_bytes(b, path)
+    let dm = default_taint_meta()
     if info.parse_error.len() > 0u64 {
-        let dm = default_taint_meta()
-        return if fmt == "sarif" { emit_taint_sarif_json(path, info.arch, "all-funcs", [], []) }
-            else if fmt == "junit" { emit_taint_junit(path, info.arch, "all-funcs", [], dm) }
-            else if fmt == "json" { emit_taint_json(path, info.arch, "all-funcs", []) }
-            else { "// bloodray taint error: ${info.parse_error}\n" }
+        return (info, [], [], dm, 0u64)
     }
     let lim = if max_insns == 0u64 { 512u64 } else if max_insns > 4096u64 { 4096u64 } else { max_insns }
     let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sweep", b))
@@ -1014,11 +1011,23 @@ pub fn bray_all_funcs_taint_fmt(b: [u8], path: str, max_insns: u64, fmt: str) ->
             .None => {}
         }
     }
-    let scope = "all-funcs(${swept})"
-    if fmt == "sarif" { emit_taint_sarif_json_meta(path, info.arch, scope, all_findings.view_of(), all_sums.view_of(), merged) }
-    else if fmt == "junit" { emit_taint_junit(path, info.arch, scope, all_findings.view_of(), merged) }
-    else if fmt == "json" { emit_taint_json_meta(path, info.arch, scope, all_findings.view_of(), all_sums.view_of(), merged) }
-    else { emit_taint_text_meta(path, info.arch, scope, all_findings.view_of(), all_sums.view_of(), merged) }
+    (info, all_findings, all_sums, merged, swept)
+}
+
+pub fn bray_all_funcs_taint_fmt(b: [u8], path: str, max_insns: u64, fmt: str) -> str {
+    let res = collect_all_funcs_taint(b, path, max_insns)
+    let info = res.0
+    if info.parse_error.len() > 0u64 {
+        return if fmt == "sarif" { emit_taint_sarif_json(path, info.arch, "all-funcs", [], []) }
+            else if fmt == "junit" { emit_taint_junit(path, info.arch, "all-funcs", [], res.3) }
+            else if fmt == "json" { emit_taint_json(path, info.arch, "all-funcs", []) }
+            else { "// bloodray taint error: ${info.parse_error}\n" }
+    }
+    let scope = "all-funcs(${res.4})"
+    if fmt == "sarif" { emit_taint_sarif_json_meta(path, info.arch, scope, res.1.view_of(), res.2.view_of(), res.3) }
+    else if fmt == "junit" { emit_taint_junit(path, info.arch, scope, res.1.view_of(), res.3) }
+    else if fmt == "json" { emit_taint_json_meta(path, info.arch, scope, res.1.view_of(), res.2.view_of(), res.3) }
+    else { emit_taint_text_meta(path, info.arch, scope, res.1.view_of(), res.2.view_of(), res.3) }
 }
 
 pub fn bray_audit_junit(b: [u8], path: str) -> str {

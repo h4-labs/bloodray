@@ -3942,3 +3942,38 @@ test "v9.0.0 layered CFG SVG renders loops, branch edges, taint overlay, and esc
     assert svg2.contains(" L")
     assert svg2.contains("data-edge=\"jump\"")
 }
+
+test "v9.2.0 taint diff proves remediation, antisymmetry, conservation, and SVG XSS safety" {
+    let f1 = TaintFinding {
+        rule_id: "TAINT001", cwe: "CWE-78", severity: "critical", title: "cmd inj",
+        func_name: "run_cmd<script>", call_addr: 0x1040u64, sink: "system",
+        arg_index: 0u64, provenance: "param0", source: "arg0",
+        witness: [TaintStep { func_name: "run_cmd<script>", addr: 0x1000u64, role: "source", detail: "arg0", arg_index: 0i64 }]
+    }
+    let f2 = TaintFinding {
+        rule_id: "TAINT002", cwe: "CWE-134", severity: "critical", title: "fmt str",
+        func_name: "log_msg", call_addr: 0x1080u64, sink: "printf",
+        arg_index: 0u64, provenance: "param0", source: "arg0",
+        witness: [TaintStep { func_name: "log_msg", addr: 0x1060u64, role: "source", detail: "arg0", arg_index: 0i64 }]
+    }
+    let d_fix = diff_taint_findings("old<v1>.elf", "x86_64", 4u64, [f1.clone(), f2.clone()], "new.elf", "x86_64", 4u64, [f2.clone()], "")
+    assert d_fix.fixed_count == 1u64 && d_fix.introduced_count == 0u64 && d_fix.persisted_count == 1u64
+    assert d_fix.verdict == "improved" && d_fix.regression_score == 0u64
+
+    let d_reg = diff_taint_findings("new.elf", "x86_64", 4u64, [f2.clone()], "old<v1>.elf", "x86_64", 4u64, [f1.clone(), f2.clone()], "")
+    assert d_reg.introduced_count == 1u64 && d_reg.fixed_count == 0u64 && d_reg.persisted_count == 1u64
+    assert d_reg.verdict == "regressed" && d_reg.regression_score == 250u64
+
+    let d_rem = diff_taint_findings("old.elf", "x86_64", 2u64, [f1.clone()], "fixed.elf", "x86_64", 2u64, [], "")
+    assert d_rem.verdict == "remediated" && d_rem.fixed_count == 1u64 && d_rem.regression_score == 0u64
+
+    let d_id = diff_taint_findings("same.elf", "x86_64", 2u64, [f1.clone()], "same.elf", "x86_64", 2u64, [f1], "")
+    assert d_id.verdict == "unchanged" && d_id.regression_score == 0u64
+
+    let j = emit_taint_diff_json(d_fix)
+    assert j.contains("\"schema\":\"bloodray-taint-diff/v1\"") && j.contains("\"verdict\":\"improved\"")
+    let md = emit_taint_diff_md(d_fix)
+    assert md.contains("## Binary Taint Diff") && md.contains("`fixed`")
+    let svg = emit_taint_diff_svg(d_fix)
+    assert svg.contains("<svg ") && svg.contains("data-taint-diff=\"fixed\"") && svg.contains("run_cmd&lt;script&gt;") && !svg.contains("<script")
+}

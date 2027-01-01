@@ -1,0 +1,337 @@
+// Pure-Blood Differential Binary Taint & Patch Verification Engine (caps: [], deps: []).
+// Compares inter-procedural CWE-78/134/120/427/190/94 taint-witness sweeps across two
+// binaries (ELF/PE32+/Mach-O; x86-64, AArch64, RISC-V RV64IM+C) by stable semantic flow
+// key (`rule_id|cwe|sink|source`), proving fixed flows and flagging regressions with
+// JSON, Markdown, text summary, and XSS-escaped zero-script inline SVG outputs.
+
+@derive(Copy, Eq, Show)
+pub enum TaintDiffState {
+    Fixed
+    Introduced
+    Persisted
+}
+
+pub fn taint_diff_state_str(s: TaintDiffState) -> str {
+    match s {
+        .Fixed => "fixed"
+        .Introduced => "introduced"
+        .Persisted => "persisted"
+    }
+}
+
+pub struct TaintDiffItem {
+    pub key: str
+    pub rule_id: str
+    pub cwe: str
+    pub severity: str
+    pub title: str
+    pub sink: str
+    pub source: str
+    pub func_before: str
+    pub func_after: str
+    pub witness_steps_before: u64
+    pub witness_steps_after: u64
+    pub state: TaintDiffState
+}
+
+pub struct TaintDiffReport {
+    pub path_a: str
+    pub path_b: str
+    pub arch_a: str
+    pub arch_b: str
+    pub funcs_swept_a: u64
+    pub funcs_swept_b: u64
+    pub parse_error: str
+    pub items: Vec<TaintDiffItem>
+    pub fixed_count: u64
+    pub introduced_count: u64
+    pub persisted_count: u64
+    pub verdict: str
+    pub regression_score: u64
+}
+
+fn td_flow_key(f: TaintFinding) -> str {
+    "${f.rule_id}|${f.cwe}|${f.sink}|${f.source}"
+}
+
+fn td_sev_weight(sev: str) -> u64 {
+    match sev {
+        "critical" => 250u64
+        "high" => 150u64
+        "warning" => 80u64
+        "medium" => 80u64
+        _ => 30u64
+    }
+}
+
+fn td_item_before(a: TaintDiffItem, b: TaintDiffItem) -> bool {
+    let ra = match a.state { .Introduced => 0u8, .Persisted => 1u8, .Fixed => 2u8 }
+    let rb = match b.state { .Introduced => 0u8, .Persisted => 1u8, .Fixed => 2u8 }
+    if ra != rb { return ra < rb }
+    let wa = td_sev_weight(a.severity)
+    let wb = td_sev_weight(b.severity)
+    if wa != wb { return wa > wb }
+    a.key < b.key
+}
+
+fn td_sort_items(mut xs: Vec<TaintDiffItem>) {
+    let i: u64 = 1u64
+    while (i < xs.len()) {
+        let j = i
+        while (j > 0u64 && td_item_before(xs[j], xs[j - 1u64])) {
+            let tmp = xs[j - 1u64].clone()
+            xs[j - 1u64] = xs[j].clone()
+            xs[j] = tmp
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+pub fn diff_taint_findings(
+    path_a: str,
+    arch_a: str,
+    swept_a: u64,
+    findings_a: [TaintFinding],
+    path_b: str,
+    arch_b: str,
+    swept_b: u64,
+    findings_b: [TaintFinding],
+    parse_error: str
+) -> TaintDiffReport {
+    let map_a: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.tdiff.a", std.bytes.of_str(path_a).view_of()))
+    let map_b: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.tdiff.b", std.bytes.of_str(path_b).view_of()))
+
+    let uniq_a: Vec<TaintFinding> = []
+    for f in findings_a {
+        let fk = td_flow_key(f)
+        if !map_a.contains_str(fk) {
+            let _ = map_a.insert(fk, uniq_a.len())
+            uniq_a.push(f.clone())
+        }
+    }
+    let uniq_b: Vec<TaintFinding> = []
+    for f in findings_b {
+        let fk = td_flow_key(f)
+        if !map_b.contains_str(fk) {
+            let _ = map_b.insert(fk, uniq_b.len())
+            uniq_b.push(f.clone())
+        }
+    }
+
+    let items: Vec<TaintDiffItem> = []
+    let n_fixed: u64 = 0u64
+    let n_intro: u64 = 0u64
+    let n_pers: u64 = 0u64
+    let raw_reg: u64 = 0u64
+
+    for fa in uniq_a {
+        let fk = td_flow_key(fa)
+        let bi_opt: Option<u64> = try { .Some(map_b.get(fk.clone())?) } catch { std.NotFound { .. } => .None }
+        match bi_opt {
+            .Some(bi) => {
+                let fb = uniq_b[bi]
+                n_pers += 1u64
+                items.push(TaintDiffItem {
+                    key: fk, rule_id: fa.rule_id.clone(), cwe: fa.cwe.clone(),
+                    severity: fa.severity.clone(), title: fa.title.clone(),
+                    sink: fa.sink.clone(), source: fa.source.clone(),
+                    func_before: fa.func_name.clone(), func_after: fb.func_name.clone(),
+                    witness_steps_before: fa.witness.len(), witness_steps_after: fb.witness.len(),
+                    state: .Persisted
+                })
+            }
+            .None => {
+                n_fixed += 1u64
+                items.push(TaintDiffItem {
+                    key: fk, rule_id: fa.rule_id.clone(), cwe: fa.cwe.clone(),
+                    severity: fa.severity.clone(), title: fa.title.clone(),
+                    sink: fa.sink.clone(), source: fa.source.clone(),
+                    func_before: fa.func_name.clone(), func_after: "",
+                    witness_steps_before: fa.witness.len(), witness_steps_after: 0u64,
+                    state: .Fixed
+                })
+            }
+        }
+    }
+
+    for fb in uniq_b {
+        let fk = td_flow_key(fb)
+        if map_a.contains_str(fk) { continue }
+        n_intro += 1u64
+        raw_reg += td_sev_weight(fb.severity)
+        items.push(TaintDiffItem {
+            key: fk, rule_id: fb.rule_id.clone(), cwe: fb.cwe.clone(),
+            severity: fb.severity.clone(), title: fb.title.clone(),
+            sink: fb.sink.clone(), source: fb.source.clone(),
+            func_before: "", func_after: fb.func_name.clone(),
+            witness_steps_before: 0u64, witness_steps_after: fb.witness.len(),
+            state: .Introduced
+        })
+    }
+
+    td_sort_items(mut items)
+    let reg_score = if raw_reg > 1000u64 { 1000u64 } else { raw_reg }
+    let verdict = if uniq_a.len() == 0u64 && uniq_b.len() == 0u64 { "clear" }
+        else if n_intro == 0u64 && n_fixed == 0u64 { "unchanged" }
+        else if n_intro == 0u64 && n_pers == 0u64 { "remediated" }
+        else if n_intro == 0u64 { "improved" }
+        else if n_fixed == 0u64 { "regressed" }
+        else { "mixed" }
+
+    TaintDiffReport {
+        path_a: path_a.clone(), path_b: path_b.clone(),
+        arch_a: arch_a.clone(), arch_b: arch_b.clone(),
+        funcs_swept_a: swept_a, funcs_swept_b: swept_b,
+        parse_error: parse_error.clone(),
+        items: items, fixed_count: n_fixed, introduced_count: n_intro, persisted_count: n_pers,
+        verdict: verdict, regression_score: reg_score
+    }
+}
+
+pub fn diff_binary_taint(a: [u8], name_a: str, b: [u8], name_b: str, max_insns: u64) -> TaintDiffReport {
+    let ra = collect_all_funcs_taint(a, name_a, max_insns)
+    let rb = collect_all_funcs_taint(b, name_b, max_insns)
+    let err = if ra.0.parse_error.len() > 0u64 { "baseline: ${ra.0.parse_error}" }
+        else if rb.0.parse_error.len() > 0u64 { "target: ${rb.0.parse_error}" }
+        else { "" }
+    diff_taint_findings(
+        name_a, ra.0.arch, ra.4, ra.1.view_of(),
+        name_b, rb.0.arch, rb.4, rb.1.view_of(),
+        err
+    )
+}
+
+pub fn emit_taint_diff_json(d: TaintDiffReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_byte(123u8)
+    push_kv_str(mut out, "schema", "bloodray-taint-diff/v1", false)
+    push_kv_str(mut out, "version", VERSION, true)
+    push_kv_str(mut out, "path_a", d.path_a, true)
+    push_kv_str(mut out, "path_b", d.path_b, true)
+    push_kv_str(mut out, "arch_a", d.arch_a, true)
+    push_kv_str(mut out, "arch_b", d.arch_b, true)
+    push_kv_u64(mut out, "funcs_swept_a", d.funcs_swept_a, true)
+    push_kv_u64(mut out, "funcs_swept_b", d.funcs_swept_b, true)
+    push_kv_str(mut out, "verdict", d.verdict, true)
+    push_kv_u64(mut out, "regression_score", d.regression_score, true)
+    push_kv_u64(mut out, "fixed_count", d.fixed_count, true)
+    push_kv_u64(mut out, "introduced_count", d.introduced_count, true)
+    push_kv_u64(mut out, "persisted_count", d.persisted_count, true)
+    if d.parse_error.len() > 0u64 {
+        push_kv_str(mut out, "error", d.parse_error, true)
+    }
+    out.push_str(",\"flows\":[")
+    for i in 0u64..d.items.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        let it = d.items[i]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "state", taint_diff_state_str(it.state), false)
+        push_kv_str(mut out, "rule_id", it.rule_id, true)
+        push_kv_str(mut out, "cwe", it.cwe, true)
+        push_kv_str(mut out, "severity", it.severity, true)
+        push_kv_str(mut out, "title", it.title, true)
+        push_kv_str(mut out, "sink", it.sink, true)
+        push_kv_str(mut out, "source", it.source, true)
+        push_kv_str(mut out, "func_before", it.func_before, true)
+        push_kv_str(mut out, "func_after", it.func_after, true)
+        push_kv_u64(mut out, "witness_steps_before", it.witness_steps_before, true)
+        push_kv_u64(mut out, "witness_steps_after", it.witness_steps_after, true)
+        out.push_byte(125u8)
+    }
+    out.push_str("]}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_taint_diff_text(d: TaintDiffReport) -> str {
+    let out = "bloodray $VERSION taint-diff | ${d.path_a} (${d.arch_a}) -> ${d.path_b} (${d.arch_b})\n"
+    if d.parse_error.len() > 0u64 {
+        out.push("error: ${d.parse_error}\n")
+        return out
+    }
+    out.push("Verdict: ${d.verdict} | regression_score=${d.regression_score}/1000 | swept=${d.funcs_swept_a}->${d.funcs_swept_b} funcs\n")
+    out.push("Flows: +${d.introduced_count} introduced, -${d.fixed_count} fixed, =${d.persisted_count} persisted\n")
+    for it in d.items {
+        let tag = match it.state { .Introduced => "+", .Fixed => "-", .Persisted => "=" }
+        let fn_s = if it.func_after.len() > 0u64 { it.func_after.clone() } else { it.func_before.clone() }
+        out.push("  [$tag] ${it.cwe} ${it.rule_id} [${it.severity}] ${fn_s}: ${it.source} -> ${it.sink}\n")
+    }
+    out
+}
+
+pub fn emit_taint_diff_md(d: TaintDiffReport) -> str {
+    let out = "## Binary Taint Diff (`verdict: ${d.verdict}`, regression score: `${d.regression_score}/1000`)\n\n"
+    if d.parse_error.len() > 0u64 {
+        out.push("Error: `${d.parse_error}`\n")
+        return out
+    }
+    out.push("| State | CWE | Rule | Severity | Function | Flow |\n|---|---|---|---|---|---|\n")
+    for it in d.items {
+        let st = taint_diff_state_str(it.state)
+        let fn_s = if it.func_after.len() > 0u64 { it.func_after.clone() } else { it.func_before.clone() }
+        out.push("| `$st` | `${it.cwe}` | `${it.rule_id}` | `${it.severity}` | `${fn_s}` | `${it.source}` -> `${it.sink}` |\n")
+    }
+    out
+}
+
+fn td_trunc(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s.clone() }
+    let end = if max_len > 2u64 { max_len - 2u64 } else { max_len }
+    loop {
+        if end > 0u64 && !s.is_char_boundary(end) { end -= 1u64; continue }
+        break
+    }
+    "${std.text.from_utf8_lossy(std.bytes.of_str(s)[0u64..end])}.."
+}
+
+pub fn emit_taint_diff_svg(d: TaintDiffReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    let row_h: u64 = 42u64
+    let pad_top: u64 = 68u64
+    let n_rows = if d.items.len() == 0u64 { 1u64 } else if d.items.len() > 40u64 { 40u64 } else { d.items.len() }
+    let svg_w: u64 = 960u64
+    let svg_h: u64 = pad_top + n_rows * row_h + 36u64
+    let v_col = match d.verdict {
+        "remediated" => "#3fb950"
+        "improved" => "#3fb950"
+        "regressed" => "#f85149"
+        "mixed" => "#d29922"
+        _ => "#8b949e"
+    }
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${svg_w} ${svg_h}\" width=\"${svg_w}\" height=\"${svg_h}\" role=\"img\" aria-label=\"binary taint diff\" style=\"background:#0d1117;border:1px solid #30363d;border-radius:8px;margin:10px 0\">")
+    out.push_str("<text x=\"24\" y=\"24\" fill=\"#e6edf3\" font-family=\"monospace\" font-size=\"12\" font-weight=\"700\">bloodray Taint Diff | +${d.introduced_count} introduced | -${d.fixed_count} fixed | =${d.persisted_count} persisted</text>")
+    out.push_str("<text x=\"24\" y=\"42\" fill=\"${v_col}\" font-family=\"monospace\" font-size=\"10\">verdict=${html_escape(d.verdict)} | regression_score=${d.regression_score}/1000 | ${html_escape(td_trunc(d.path_a, 28u64))} -&gt; ${html_escape(td_trunc(d.path_b, 28u64))}</text>")
+    if d.items.len() == 0u64 {
+        out.push_str("<rect x=\"24\" y=\"${pad_top}\" width=\"912\" height=\"32\" rx=\"6\" fill=\"#161b22\" stroke=\"#30363d\" stroke-width=\"1.2\"/>")
+        out.push_str("<text x=\"40\" y=\"${pad_top + 20u64}\" fill=\"#8b949e\" font-family=\"monospace\" font-size=\"11\">No taint flows in baseline or target binary.</text>")
+    } else {
+        for i in 0u64..n_rows {
+            let it = d.items[i]
+            let y = pad_top + i * row_h
+            let st_s = taint_diff_state_str(it.state)
+            let stroke = match it.state { .Introduced => "#f85149", .Fixed => "#3fb950", .Persisted => "#d29922" }
+            let fill = match it.state { .Introduced => "#2d1215", .Fixed => "#0f2417", .Persisted => "#261f0d" }
+            let badge = match it.state { .Introduced => "+ NEW", .Fixed => "- FIX", .Persisted => "= KEEP" }
+            let fn_s = if it.func_after.len() > 0u64 { it.func_after.clone() } else { it.func_before.clone() }
+            out.push_str("<g data-taint-diff=\"$st_s\"><rect x=\"24\" y=\"$y\" width=\"912\" height=\"34\" rx=\"6\" fill=\"$fill\" stroke=\"$stroke\" stroke-width=\"1.4\"/>")
+            out.push_str("<text x=\"36\" y=\"${y + 21u64}\" fill=\"$stroke\" font-family=\"monospace\" font-size=\"10.5\" font-weight=\"700\">$badge</text>")
+            out.push_str("<text x=\"98\" y=\"${y + 21u64}\" fill=\"#e6edf3\" font-family=\"monospace\" font-size=\"10.5\">${html_escape(it.cwe)} ${html_escape(it.rule_id)} [${html_escape(it.severity)}]</text>")
+            out.push_str("<text x=\"320\" y=\"${y + 21u64}\" fill=\"#c9d1d9\" font-family=\"monospace\" font-size=\"10.5\">${html_escape(td_trunc(fn_s, 22u64))}: ${html_escape(td_trunc(it.source, 20u64))} -&gt; ${html_escape(td_trunc(it.sink, 20u64))}</text>")
+            out.push_str("<text x=\"920\" y=\"${y + 21u64}\" fill=\"#8b949e\" font-family=\"monospace\" font-size=\"9.5\" text-anchor=\"end\">steps ${it.witness_steps_before}-&gt;${it.witness_steps_after}</text></g>")
+        }
+    }
+    let leg_y = svg_h - 14u64
+    out.push_str("<text x=\"24\" y=\"$leg_y\" fill=\"#8b949e\" font-family=\"monospace\" font-size=\"10\">Legend: <tspan fill=\"#f85149\">+ introduced regression</tspan> · <tspan fill=\"#3fb950\">- fixed flow</tspan> · <tspan fill=\"#d29922\">= persisted flow</tspan></text></svg>")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn bray_taint_diff_out(a: [u8], name_a: str, b: [u8], name_b: str, fmt: str, max_insns: u64) -> str {
+    let d = diff_binary_taint(a, name_a, b, name_b, max_insns)
+    match fmt {
+        "json" => emit_taint_diff_json(d)
+        "svg" => emit_taint_diff_svg(d)
+        "md" => emit_taint_diff_md(d)
+        "markdown" => emit_taint_diff_md(d)
+        _ => emit_taint_diff_text(d)
+    }
+}

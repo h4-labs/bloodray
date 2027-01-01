@@ -30,6 +30,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray ir <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text] [--structured]\n")
     write_stdout("  bloodray decompile <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray taint <file> [--section NAME | --func NAME|0xVA | --all-funcs] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text|sarif|junit]\n")
+    write_stdout("  bloodray taint-diff <file_a> <file_b> [--count N] [--format json|text|md|svg] [--fail-on-regression]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text|junit]\n")
     write_stdout("  bloodray dossier <file> [--baseline <base>] [--format html|json]\n")
     write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw --arch x86_64|aarch64|riscv64] [--format json|text]\n")
@@ -86,6 +87,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let do_demangle = false
     let do_structured = false
     let all_funcs = false
+    let fail_on_reg = false
 
     let i: u64 = 1u64
     while (i < args.len()) {
@@ -194,13 +196,16 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         } else if a == "--all-funcs" {
             all_funcs = true
             i += 1u64
+        } else if a == "--fail-on-regression" {
+            fail_on_reg = true
+            i += 1u64
         } else if a.starts_with("-") {
             std.sys.Stdio.eprintln("bloodray: unknown option '$a'")
             return 2u8
         } else if file_path.len() == 0u64 {
             file_path = a
             i += 1u64
-        } else if file_b.len() == 0u64 && cmd == "diff" {
+        } else if file_b.len() == 0u64 && (cmd == "diff" || cmd == "taint-diff") {
             file_b = a
             i += 1u64
         } else {
@@ -350,6 +355,30 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         }
         write_stdout(out)
         if !out.ends_with("\n") { write_stdout("\n") }
+        return 0u8
+    }
+    if cmd == "taint-diff" {
+        if file_b.len() == 0u64 {
+            std.sys.Stdio.eprintln("bloodray: taint-diff requires <file_a> <file_b>")
+            return 2u8
+        }
+        if fmt != "json" && fmt != "text" && fmt != "md" && fmt != "markdown" && fmt != "svg" {
+            std.sys.Stdio.eprintln("bloodray: taint-diff format must be json|text|md|svg")
+            return 2u8
+        }
+        let data_b = read_file_bytes(file_b) ?? { return 1u8 }
+        let lim = if max_insns <= 256u64 { 512u64 } else { max_insns }
+        let rep = diff_binary_taint(data.view_of(), file_path, data_b.view_of(), file_b, lim)
+        let out = match fmt {
+            "json" => emit_taint_diff_json(rep)
+            "svg" => emit_taint_diff_svg(rep)
+            "md" => emit_taint_diff_md(rep)
+            "markdown" => emit_taint_diff_md(rep)
+            _ => emit_taint_diff_text(rep)
+        }
+        write_stdout(out)
+        if !out.ends_with("\n") { write_stdout("\n") }
+        if fail_on_reg && rep.introduced_count > 0u64 { return 3u8 }
         return 0u8
     }
     if cmd == "diff" {

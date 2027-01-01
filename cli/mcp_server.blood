@@ -1,10 +1,10 @@
 // Pure-Blood stdio MCP server (JSON-RPC 2.0, newline-delimited).
 // Strict read-only capability ceiling: caps [.Fs, .Stdio, .Env] (zero .Net, zero .Process).
-// Exposes 16 tools:
+// Exposes 17 tools:
 //   bray_inspect, bray_disasm, bray_cfg, bray_xrefs, bray_callgraph,
 //   bray_ir, bray_strings, bray_sigs, bray_audit, bray_diff,
 //   bray_demangle, bray_scan_yara, bray_capa, bray_emulate,
-//   bray_dossier, bray_taint
+//   bray_dossier, bray_taint, bray_taint_diff
 
 pub const MAX_MCP_LINE_BYTES: u64 = 16777216u64
 
@@ -130,7 +130,8 @@ priv fn tools_list_json() -> str {
     out.push_str("{\"name\":\"bray_capa\",\"description\":\"Infer behavioral capabilities mapped to MITRE ATT&CK techniques from parsed imports, metadata, entropy, and signatures.\",\"inputSchema\":$p_file},")
     out.push_str("{\"name\":\"bray_emulate\",\"description\":\"Run zero-authority sandboxed triple-ISA (x86-64 SSE2 + AArch64 + RISC-V RV64IM+C) micro-emulation to decrypt stack strings and XOR/ADD/ROL-obfuscated payloads.\",\"inputSchema\":$p_code},")
     out.push_str("{\"name\":\"bray_dossier\",\"description\":\"Generate a self-contained zero-script XSS-escaped HTML or JSON binary intelligence dossier.\",\"inputSchema\":$p_dos},")
-    out.push_str("{\"name\":\"bray_taint\",\"description\":\"Run CFG-aware 3-hop Tarjan-SCC fixed-point inter-procedural taint auditing (CWE-78/134/120/427/190/94) with chronological witness chains, callee summaries, and OASIS SARIF 2.1.0 codeFlows across x86-64, AArch64, and RISC-V RV64IM+C Micro-IR.\",\"inputSchema\":$p_code}")
+    out.push_str("{\"name\":\"bray_taint\",\"description\":\"Run CFG-aware 3-hop Tarjan-SCC fixed-point inter-procedural taint auditing (CWE-78/134/120/427/190/94) with chronological witness chains, callee summaries, and OASIS SARIF 2.1.0 codeFlows across x86-64, AArch64, and RISC-V RV64IM+C Micro-IR.\",\"inputSchema\":$p_code},")
+    out.push_str("{\"name\":\"bray_taint_diff\",\"description\":\"Differential binary taint-flow proof comparing two binaries (ELF/PE32+/Mach-O) by semantic CWE/sink/source key with JSON, text, Markdown, or XSS-escaped SVG outputs.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path_a\":{\"type\":\"string\"},\"path_b\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"json\",\"text\",\"md\",\"svg\"]}},\"required\":[\"path_a\",\"path_b\"]}}")
     out.push_str("]}")
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -142,6 +143,19 @@ priv fn mcp_read_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
 priv fn handle_tool_call(id_raw: str, params: std.json.Cursor) needs { std.sys.Fs, std.sys.Stdio } {
     let tname = json_str_or(params, "name", "")
     let args = json_opt_field(params, "arguments") ?? params
+    if tname == "bray_taint_diff" {
+        let pa = json_str_or(args, "path_a", "")
+        let pb = json_str_or(args, "path_b", "")
+        if pa.len() == 0u64 || pb.len() == 0u64 {
+            mcp_tool_text(id_raw, "missing required arguments: path_a, path_b", true)
+            return
+        }
+        let fmt = json_str_or(args, "format", "json")
+        let ba = mcp_read_bytes(pa) ?? { mcp_tool_text(id_raw, "failed to read $pa", true); return }
+        let bb = mcp_read_bytes(pb) ?? { mcp_tool_text(id_raw, "failed to read $pb", true); return }
+        mcp_tool_text(id_raw, bray_taint_diff_out(ba.view_of(), pa, bb.view_of(), pb, fmt, 512u64), false)
+        return
+    }
     if tname == "bray_diff" {
         let pa = json_str_or(args, "path_a", "")
         let pb = json_str_or(args, "path_b", "")

@@ -180,3 +180,12 @@ pub fn bray_wasm_taint_sarif(input: [u8], filename: [u8], section: [u8], max_ins
     let lim = if max_insns == 0u32 { 512u64 } else { max_insns.to_u64() }
     write_result(bray_taint_out_fmt(input, fname, sec, lim, "sarif", ""), mut out_buf)
 }
+
+@export("bray_taint_diff")
+pub fn bray_wasm_taint_diff(a: [u8], name_a: [u8], b: [u8], name_b: [u8], fmt: [u8], max_insns: u32, mut out_buf: [u8]) -> i32 {
+    let na = std.text.from_utf8_lossy(name_a)
+    let nb = std.text.from_utf8_lossy(name_b)
+    let fs = if fmt.len() == 0u64 { "json" } else { std.text.from_utf8_lossy(fmt) }
+    let lim = if max_insns == 0u32 { 512u64 } else { max_insns.to_u64() }
+    write_result(bray_taint_diff_out(a, na, b, nb, fs, lim), mut out_buf)
+}
