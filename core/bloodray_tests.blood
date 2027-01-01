@@ -1904,7 +1904,7 @@ test "dossier HTML and diff HTML render escaped taint findings and deltas" {
     let tf: Vec<TaintFinding> = [TaintFinding {
         rule_id: "TAINT001", cwe: "CWE-78", severity: "critical", title: "cmd <x>",
         func_name: "f", call_addr: 0x100u64, sink: "system", arg_index: 0u64,
-        provenance: "taint", source: "ret:<getenv>"
+        provenance: "taint", source: "ret:<getenv>", witness: []
     }]
     let single = build_dossier_html_with_taint(info_a, [], [], [], [], tf.view_of())
     assert single.contains("Dataflow Taint Audit (1 findings, 0 summaries)") && single.contains("ret:&lt;getenv&gt;") && !single.contains("<getenv>")
@@ -2257,7 +2257,7 @@ test "PE32+ Win64 MS x64 ABI tracks rcx/rdx/r8 and fixes ShellExecuteA arg2" {
     assert fs[2].sink == "WinExec" && fs[2].source == "out:GetEnvironmentVariableA"
     // Dossier renders callee summaries table cleanly with HTML escaping
     let info = empty_binary_info("<pe>.exe", 64u64, "0", "pe32+", "")
-    let sums: Vec<TaintFuncSummary> = [TaintFuncSummary { func_name: "<wrap>", ret_source: "ret:getenv", sink_params: [], out_params: [], pass_through_params: [0u64] }]
+    let sums: Vec<TaintFuncSummary> = [TaintFuncSummary { func_name: "<wrap>", ret_source: "ret:getenv", ret_steps: [], sink_params: [], out_params: [], pass_through_params: [0u64] }]
     let html = build_dossier_html_with_taint_and_summaries(info, [], [], [], [], fs.view_of(), sums.view_of())
     assert html.contains("Callee Summaries (1)") && html.contains("&lt;wrap&gt;") && !html.contains("<wrap>")
 }
@@ -3762,4 +3762,102 @@ test "v7.9.0 PE entry point in writable section emits BRAY033" {
     let f2 = audit_binary(parse_pe(b2.view_of(), "ok.exe", "0"), [])
     let saw2 = for x in f2 { if x.rule_id == "BRAY033" { break true } } else { false }
     assert !saw2
+}
+
+
+test "v8.0.0 3-hop witness chains, Tarjan SCC mutual recursion, and SARIF 2.1.0 codeFlows" {
+    let get_s: Vec<IrStmt> = [
+        IrStmt { addr: 0x100u64, op: "call", dst: "getenv", src: "\"CMD\"", pseudo: "getenv(\"CMD\")", note: "" },
+        IrStmt { addr: 0x105u64, op: "ret", dst: "", src: "", pseudo: "return rax", note: "" },
+    ]
+    let load_s: Vec<IrStmt> = [
+        IrStmt { addr: 0x200u64, op: "call", dst: "get_cmd", src: "", pseudo: "get_cmd()", note: "" },
+        IrStmt { addr: 0x205u64, op: "ret", dst: "", src: "", pseudo: "return rax", note: "" },
+    ]
+    let f3_s: Vec<IrStmt> = [
+        IrStmt { addr: 0x300u64, op: "call", dst: "load_env", src: "", pseudo: "load_env()", note: "" },
+        IrStmt { addr: 0x305u64, op: "ret", dst: "", src: "", pseudo: "return rax", note: "" },
+    ]
+    let gsum = summarize_func_taint("x86_64", "get_cmd", get_s.view_of(), [])
+    assert gsum.ret_steps.len() == 1u64 && gsum.ret_steps[0].addr == 0x100u64 && gsum.ret_steps[0].role == "source"
+    let s1: Vec<TaintFuncSummary> = [gsum]
+    let idx1: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", []))
+    idx1.insert("get_cmd", 0u64)
+    let lsum = summarize_func_taint_with_summaries("x86_64", "load_env", load_s.view_of(), [], s1.view_of(), idx1)
+    assert lsum.ret_steps.len() == 2u64 && lsum.ret_steps[1].addr == 0x200u64
+    let s2: Vec<TaintFuncSummary> = [lsum]
+    let idx2: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", []))
+    idx2.insert("load_env", 0u64)
+    let f3sum = summarize_func_taint_with_summaries("x86_64", "fetch_env3", f3_s.view_of(), [], s2.view_of(), idx2)
+    assert f3sum.ret_source == "ret:load_env->ret:get_cmd->ret:getenv" && f3sum.ret_steps.len() == 3u64
+
+    let main_s: Vec<IrStmt> = [
+        IrStmt { addr: 0x400u64, op: "call", dst: "fetch_env3", src: "", pseudo: "fetch_env3()", note: "" },
+        IrStmt { addr: 0x405u64, op: "assign", dst: "rdi", src: "rax", pseudo: "rdi = rax", note: "" },
+        IrStmt { addr: 0x408u64, op: "call", dst: "system", src: "rdi", pseudo: "system(rdi)", note: "" },
+        IrStmt { addr: 0x40du64, op: "ret", dst: "", src: "", pseudo: "return rax", note: "" },
+    ]
+    let s3: Vec<TaintFuncSummary> = [f3sum]
+    let idx3: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", []))
+    idx3.insert("fetch_env3", 0u64)
+    let cres = taint_analyze_core_with_steps("x86_64", "entry3", main_s.view_of(), [], s3.view_of(), idx3, false)
+    assert cres.0.len() == 1u64
+    let wf = cres.0[0]
+    assert wf.source == "ret:fetch_env3->ret:load_env->ret:get_cmd->ret:getenv"
+    assert wf.witness.len() == 5u64
+    assert wf.witness[0].func_name == "get_cmd" && wf.witness[0].role == "source" && wf.witness[0].addr == 0x100u64
+    assert wf.witness[4].func_name == "entry3" && wf.witness[4].role == "sink" && wf.witness[4].addr == 0x408u64
+
+    let meta = TaintMeta { max_hops: 3u64, fp_iterations: 2u64, fp_converged: true, scc_count: 3u64, cycle_funcs: 0u64 }
+    let sarif = emit_taint_sarif_json_meta("app.elf", "x86_64", "entry3", cres.0.view_of(), s3.view_of(), meta)
+    assert sarif.contains("\"codeFlows\"") && sarif.contains("\"threadFlows\"") && sarif.contains("\"threadFlowLocations\"") == false
+    assert sarif.contains("\"nestingLevel\"") && sarif.contains("\"absoluteAddress\":256") && sarif.contains("\"bloodray:role\":\"source\"") && sarif.contains("\"bloodray:role\":\"sink\"")
+    assert sarif.contains("\"bloodray:fp_converged\":true") && sarif.contains("\"bloodray:max_hops\":3")
+
+    // Verify Tarjan SCC cycle detection on mutual recursion a <-> b
+    let names: Vec<str> = ["cyc_a", "cyc_b"]
+    let a_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x500u64, op: "call", dst: "cyc_b", src: "rdi", pseudo: "", note: "" },
+        IrStmt { addr: 0x505u64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+    ]
+    let b_stmts: Vec<IrStmt> = [
+        IrStmt { addr: 0x600u64, op: "call", dst: "cyc_a", src: "rdi", pseudo: "", note: "" },
+        IrStmt { addr: 0x605u64, op: "ret", dst: "", src: "", pseudo: "", note: "" },
+    ]
+    let both: Vec<Vec<IrStmt>> = [a_stmts, b_stmts]
+    let scc = taint_tarjan_order(names.view_of(), both.view_of(), [])
+    assert scc.1 == 1u64 && scc.2 == 2u64 && scc.0.len() == 2u64
+}
+
+test "v8.0.0 dossier HTML renders escaped SVG taint witness call-chain diagram" {
+    let info = empty_binary_info("t.elf", 64u64, "0", "elf64", "")
+    let ws: Vec<TaintStep> = [
+        TaintStep { func_name: "<src_fn>", addr: 0x100u64, role: "source", detail: "ret:<getenv>", arg_index: -1i64 },
+        TaintStep { func_name: "mid_fn", addr: 0x200u64, role: "call", detail: "arg0 -> run", arg_index: 0i64 },
+        TaintStep { func_name: "run", addr: 0x300u64, role: "sink", detail: "system(arg0)", arg_index: 0i64 },
+    ]
+    let tf: Vec<TaintFinding> = [TaintFinding {
+        rule_id: "TAINT001", cwe: "CWE-78", severity: "critical", title: "cmd",
+        func_name: "<src_fn>", call_addr: 0x300u64, sink: "run->system", arg_index: 0u64,
+        provenance: "taint", source: "ret:<getenv>", witness: ws
+    }]
+    let html = build_dossier_html_with_taint(info, [], [], [], [], tf.view_of())
+    assert html.contains("aria-label=\"taint call-chain diagram\"") && html.contains("Dataflow Witness Call-Chains (1 flows)")
+    assert html.contains("&lt;src_fn&gt;") && !html.contains("<src_fn>") && !html.contains("<script")
+    assert html.contains("<td>3</td>")
+}
+
+test "v8.0.0 decompiler suppresses self-copy and emits ABI alias header comment" {
+    let info = empty_binary_info("w.exe", 64u64, "0", "pe32+", "")
+    info.arch = "x86_64"
+    let insns: Vec<Insn> = [
+        Insn { addr: 0x140001000u64, bytes_len: 3u64, raw_hex: "", mnemonic: "mov", operands: "rax, rcx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x140001003u64, bytes_len: 3u64, raw_hex: "", mnemonic: "mov", operands: "rax, rax", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x140001006u64, bytes_len: 3u64, raw_hex: "", mnemonic: "add", operands: "rax, rdx", kind: .Normal, target: .None, rip_target: .None, comment: "", valid: true },
+        Insn { addr: 0x140001009u64, bytes_len: 1u64, raw_hex: "", mnemonic: "ret", operands: "", kind: .Ret, target: .None, rip_target: .None, comment: "", valid: true },
+    ]
+    let code = decompile_structured_text([], info, "wfn", insns.view_of())
+    assert code.contains("// abi: x86_64_win64 (arg0=rcx, arg1=rdx)")
+    assert code.contains("fn wfn(rcx, rdx) {")
+    assert !code.contains("rax = rax;")
 }

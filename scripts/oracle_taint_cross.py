@@ -53,18 +53,23 @@ int interproc_pass_safe(void) { return system(pick_cmd("echo ok")); }
 int interproc_full(int fd) { char buf[64]; read_input(fd, buf, 64); return run_cmd(pick_cmd(buf)); }
 __attribute__((noinline)) char *load_env(void) { return get_cmd(); }
 __attribute__((noinline)) int dispatch_cmd(const char *s) { return run_cmd(s); }
+__attribute__((noinline)) char *fetch_env3(void) { return load_env(); }
+__attribute__((noinline)) int route_cmd3(const char *s) { return dispatch_cmd(s); }
 __attribute__((noinline)) int read_wrap(int fd, char *buf, int n) { return read_input(fd, buf, n); }
 __attribute__((noinline)) const char *pick_wrap(const char *s) { return pick_cmd(s); }
 int interproc_2hop_ret(void) { char *p = load_env(); return system(p); }
 int interproc_2hop_sink(void) { char *p = getenv("BRAY_TEST"); return dispatch_cmd(p); }
 int interproc_2hop_out(int fd) { char buf[64]; read_wrap(fd, buf, 64); return system(buf); }
 int interproc_2hop_pass(void) { char *p = getenv("BRAY_TEST"); return system(pick_wrap(p)); }
+int interproc_3hop_ret(void) { char *p = fetch_env3(); return system(p); }
+int interproc_3hop_sink(void) { char *p = getenv("BRAY_TEST"); return route_cmd3(p); }
 int entry_fn(void) {
     return safe_cmd() + unsafe_env() + unsafe_fmt("x") + safe_fmt("y")
         + unsafe_fgets(0) + unsafe_read(0) + branch_taint(1) + branch_safe(1)
         + interproc_ret() + interproc_sink() + interproc_sink_safe() + interproc_chain()
         + interproc_out(0) + interproc_pass() + interproc_pass_safe() + interproc_full(0)
-        + interproc_2hop_ret() + interproc_2hop_sink() + interproc_2hop_out(0) + interproc_2hop_pass();
+        + interproc_2hop_ret() + interproc_2hop_sink() + interproc_2hop_out(0) + interproc_2hop_pass()
+        + interproc_3hop_ret() + interproc_3hop_sink();
 }
 """
 
@@ -153,18 +158,27 @@ def main():
                 check_case(bray, elf, "x86_64", opt, "interproc_2hop_sink", "TAINT001", "ret:getenv")
                 check_case(bray, elf, "x86_64", opt, "interproc_2hop_out", "TAINT001", "out:read_wrap->out:read_input->out:read")
                 check_case(bray, elf, "x86_64", opt, "interproc_2hop_pass", "TAINT001", "ret:getenv")
+                check_case(bray, elf, "x86_64", opt, "interproc_3hop_ret", "TAINT001", "ret:fetch_env3->ret:load_env->ret:get_cmd->ret:getenv")
+                check_case(bray, elf, "x86_64", opt, "interproc_3hop_sink", "TAINT001", "ret:getenv")
                 if opt == "-O1":
                     sr = subprocess.run(
-                        [bray, "taint", elf, "--func", "interproc_2hop_sink", "--format", "sarif"],
+                        [bray, "taint", elf, "--func", "interproc_3hop_sink", "--format", "sarif"],
                         capture_output=True, text=True, check=True,
                     )
                     sd = json.loads(sr.stdout)
                     assert sd.get("version") == "2.1.0", f"bad SARIF version: {sd}"
                     run = sd["runs"][0]
                     assert len(run["tool"]["driver"]["rules"]) == 6, "expected 6 TAINT rules"
-                    assert len(run["results"]) == 1 and run["results"][0]["ruleId"] == "TAINT001"
-                    assert run["results"][0]["properties"]["bloodray:sink"] == "dispatch_cmd->run_cmd->system"
-                    print("PASS [taint-sarif x86_64 -O1 interproc_2hop_sink]: SARIF 2.1.0 TAINT001 dispatch_cmd->run_cmd->system")
+                    assert run["properties"]["bloodray:max_hops"] == 3, run["properties"]
+                    assert run["properties"]["bloodray:fp_converged"] is True, run["properties"]
+                    res0 = run["results"][0]
+                    assert len(run["results"]) == 1 and res0["ruleId"] == "TAINT001"
+                    assert res0["properties"]["bloodray:sink"] == "route_cmd3->dispatch_cmd->run_cmd->system", res0
+                    tlocs = res0["codeFlows"][0]["threadFlows"][0]["locations"]
+                    assert len(tlocs) >= 4, f"expected >=4 SARIF codeFlow locations, got {tlocs}"
+                    assert tlocs[0]["importance"] == "essential" and tlocs[0]["location"]["properties"]["bloodray:role"] == "source", tlocs[0]
+                    assert tlocs[-1]["importance"] == "essential" and tlocs[-1]["location"]["properties"]["bloodray:role"] == "sink", tlocs[-1]
+                    print(f"PASS [taint-sarif x86_64 -O1 interproc_3hop_sink]: SARIF 2.1.0 codeFlows ({len(tlocs)} steps) route_cmd3->dispatch_cmd->run_cmd->system")
 
         if clang and lld:
             for opt in ["-O0", "-O1"]:
@@ -207,6 +221,8 @@ def main():
                     check_case(bray, ex, arch, opt, "interproc_2hop_sink", "TAINT001", "ret:getenv")
                     check_case(bray, ex, arch, opt, "interproc_2hop_out", "TAINT001", "out:read_wrap->out:read_input->out:read")
                     check_case(bray, ex, arch, opt, "interproc_2hop_pass", "TAINT001", "ret:getenv")
+                    check_case(bray, ex, arch, opt, "interproc_3hop_ret", "TAINT001", "ret:fetch_env3->ret:load_env->ret:get_cmd->ret:getenv")
+                    check_case(bray, ex, arch, opt, "interproc_3hop_sink", "TAINT001", "ret:getenv")
 
 
 if __name__ == "__main__":

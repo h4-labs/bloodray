@@ -82,6 +82,9 @@ priv fn decomp_emit_body_stmts(
     for i in 0..n {
         let st = stmts[bb_stmts[i]]
         if st.op == "cmp" { continue }
+        if st.op == "assign" && st.dst.trim().len() > 0u64 && st.dst.trim() == st.src.trim() {
+            continue
+        }
         if skip_trailing_branch && i + 1u64 == n && (st.op == "br" || st.op == "jmp") {
             continue
         }
@@ -420,12 +423,35 @@ pub fn infer_abi_params(arch: str, stmts: [IrStmt]) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+pub fn format_abi_param_comment(abi: str, abi_params: str) -> str {
+    if abi_params.len() == 0u64 { return "" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("// abi: $abi (")
+    let parts = taint_split_call_args(abi_params)
+    let first = true
+    for p in parts {
+        let reg = p.trim()
+        match taint_param_reg_idx(abi, reg) {
+            .Some(idx) => {
+                if !first { out.push_str(", ") }
+                out.push_str("arg$idx=$reg")
+                first = false
+            }
+            .None => {}
+        }
+    }
+    if first { return "" }
+    out.push_str(")\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 pub fn decompile_structured_text(b: [u8], info: BinaryInfo, section_name: str, insns: [Insn]) -> str {
     let cfg = build_flow_graph(section_name, insns, b)
     let stmts = lift_to_ir(b, info, insns)
     let sv = stmts.view_of()
     let abi = taint_abi_for(info.format, info.arch)
     let abi_params = infer_abi_params(abi, sv)
+    let abi_cmt = format_abi_param_comment(abi, abi_params)
     let nbb = cfg.blocks.len()
     let bb_map: Vec<Vec<u64>> = []
     for _ in 0..nbb { bb_map.push([]) }
@@ -440,6 +466,7 @@ pub fn decompile_structured_text(b: [u8], info: BinaryInfo, section_name: str, i
 
     let out = std.bytes.Bytes.new()
     out.push_str("// bloodray $VERSION structured decompiler — ${info.path} (${info.arch}, $section_name)\n")
+    if abi_cmt.len() > 0u64 { out.push_str(abi_cmt) }
     out.push_str("fn $section_name($abi_params) {\n")
     if nbb > 0u64 {
         decomp_emit_seq(mut out, cfg, sv, bb_map.view_of(), mut emitted, 0u64, .None, 1u64, 512u64)
