@@ -96,7 +96,7 @@ gh attestation verify bloodray --owner h4-labs
 ### GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v8.0.0
+- uses: h4-labs/bloodray@v8.1.0
   with:
     target: dist/app
     baseline: prev/app

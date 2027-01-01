@@ -62,7 +62,7 @@ pub struct TaintFinding {
 }
 
 pub fn default_taint_meta() -> TaintMeta {
-    TaintMeta { max_hops: 3u64, fp_iterations: 0u64, fp_converged: true, scc_count: 0u64, cycle_funcs: 0u64 }
+    TaintMeta { max_hops: 4u64, fp_iterations: 0u64, fp_converged: true, scc_count: 0u64, cycle_funcs: 0u64 }
 }
 
 priv fn clone_taint_step(s: TaintStep) -> TaintStep {
@@ -665,7 +665,7 @@ priv fn taint_check_sink(
 
 priv const MAX_TAINT_BLOCKS: u64 = 256u64
 priv const MAX_TAINT_SUMMARIES: u64 = 96u64
-priv const MAX_TAINT_HOPS: u64 = 3u64
+priv const MAX_TAINT_HOPS: u64 = 4u64
 priv const MAX_TAINT_STEPS: u64 = 16u64
 priv const MAX_TAINT_FP_ITERS: u64 = 6u64
 
@@ -2101,5 +2101,34 @@ pub fn emit_taint_sarif_json_meta(path: str, arch: str, name: str, findings: [Ta
     out.push_byte(125u8)
     out.push_byte(93u8)
     out.push_byte(125u8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn emit_taint_junit(path: str, arch: str, name: str, findings: [TaintFinding], meta: TaintMeta) -> str {
+    let total = findings.len()
+    let tests = if total == 0u64 { 1u64 } else { total }
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    out.push_str("<testsuites name=\"bloodray-taint\">\n")
+    out.push_str("  <testsuite name=\"${html_escape(path)}\" tests=\"${tests}\" failures=\"${total}\" errors=\"0\" skipped=\"0\">\n")
+    out.push_str("    <properties><property name=\"arch\" value=\"${html_escape(arch)}\"/><property name=\"target\" value=\"${html_escape(name)}\"/><property name=\"max_hops\" value=\"${meta.max_hops}\"/><property name=\"fp_converged\" value=\"${meta.fp_converged}\"/></properties>\n")
+    if total == 0u64 {
+        out.push_str("    <testcase classname=\"bloodray.taint\" name=\"TAINT-CLEAN\"/>\n")
+    } else {
+        for f in findings {
+            let cname = "bloodray.taint.${html_escape(f.rule_id)}"
+            let tname = "${html_escape(f.rule_id)} ${html_escape(f.sink)} [${html_escape(f.cwe)}]"
+            let msg = "[${f.severity}] ${f.title}: ${f.source} -> ${f.sink}"
+            let chain = std.bytes.Bytes.new()
+            for wi in 0u64..f.witness.len() {
+                if wi > 0u64 { chain.push_str(" -> ") }
+                let st = f.witness[wi]
+                chain.push_str("[${st.role}] ${st.func_name}@${hex_u64(st.addr)}: ${st.detail}")
+            }
+            let detail = if chain.len() > 0u64 { std.text.from_utf8_lossy(chain.view_of()) } else { "${f.source} -> ${f.sink}" }
+            out.push_str("    <testcase classname=\"${cname}\" name=\"${tname}\"><failure message=\"${html_escape(msg)}\" type=\"${html_escape(f.severity)}\">${html_escape(detail)}</failure></testcase>\n")
+        }
+    }
+    out.push_str("  </testsuite>\n</testsuites>\n")
     std.text.from_utf8_lossy(out.view_of())
 }

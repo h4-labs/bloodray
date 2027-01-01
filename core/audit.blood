@@ -277,3 +277,25 @@ pub fn emit_sarif_json(info: BinaryInfo, findings: [AuditFinding]) -> str {
     out.push_byte(125u8)
     std.text.from_utf8_lossy(out.view_of())
 }
+
+pub fn emit_audit_junit(info: BinaryInfo, findings: [AuditFinding]) -> str {
+    let total = findings.len()
+    let tests = if total == 0u64 { 1u64 } else { total }
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    out.push_str("<testsuites name=\"bloodray-audit\">\n")
+    out.push_str("  <testsuite name=\"${html_escape(info.path)}\" tests=\"${tests}\" failures=\"${total}\" errors=\"0\" skipped=\"0\">\n")
+    out.push_str("    <properties><property name=\"format\" value=\"${html_escape(info.format)}\"/><property name=\"arch\" value=\"${html_escape(info.arch)}\"/><property name=\"grade\" value=\"${html_escape(info.mitigations.grade)}\"/><property name=\"score\" value=\"${info.mitigations.score}\"/></properties>\n")
+    if total == 0u64 {
+        out.push_str("    <testcase classname=\"bloodray.audit\" name=\"AUDIT-CLEAN\"/>\n")
+    } else {
+        for f in findings {
+            let cname = "bloodray.audit.${html_escape(f.rule_id)}"
+            let tname = "${html_escape(f.rule_id)} ${html_escape(f.title)}"
+            let msg = "[${f.level}] ${f.title}"
+            out.push_str("    <testcase classname=\"${cname}\" name=\"${tname}\"><failure message=\"${html_escape(msg)}\" type=\"${html_escape(f.level)}\">${html_escape(f.message)}</failure></testcase>\n")
+        }
+    }
+    out.push_str("  </testsuite>\n</testsuites>\n")
+    std.text.from_utf8_lossy(out.view_of())
+}

@@ -32,7 +32,7 @@ pub fn bray_disasm(input: [u8], filename: [u8], section: [u8], max_insns: u32, m
 @export("bray_audit")
 pub fn bray_audit(input: [u8], filename: [u8], mut out_buf: [u8]) -> i32 {
     let fname = std.text.from_utf8_lossy(filename)
-    write_result(bray_audit_placeholder(input, fname), mut out_buf)
+    write_result(bray_audit_sarif(input, fname), mut out_buf)
 }
 
 @export("bray_diff")

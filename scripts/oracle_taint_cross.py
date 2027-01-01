@@ -169,7 +169,7 @@ def main():
                     assert sd.get("version") == "2.1.0", f"bad SARIF version: {sd}"
                     run = sd["runs"][0]
                     assert len(run["tool"]["driver"]["rules"]) == 6, "expected 6 TAINT rules"
-                    assert run["properties"]["bloodray:max_hops"] == 3, run["properties"]
+                    assert run["properties"]["bloodray:max_hops"] == 4, run["properties"]
                     assert run["properties"]["bloodray:fp_converged"] is True, run["properties"]
                     res0 = run["results"][0]
                     assert len(run["results"]) == 1 and res0["ruleId"] == "TAINT001"
