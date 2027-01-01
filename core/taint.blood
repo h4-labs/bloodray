@@ -1,7 +1,25 @@
-// Pure-Blood intra-procedural source-to-sink taint & dangerous-call auditor (caps: [], deps: []).
-// Walks 6-arg Micro-IR per function with keyed std.SecureMap provenance tracking across
-// x86-64, AArch64, and RISC-V RV64IM+C. Zero panics, zero host capabilities, zero FPs on
-// constant .rodata string literals.
+// Pure-Blood CFG-aware 3-hop Tarjan-SCC fixed-point taint auditor (caps: [], deps: []).
+// Walks 6-arg Micro-IR per function with keyed std.SecureMap provenance tracking and
+// chronological TaintStep witness chains across x86-64, AArch64, and RISC-V RV64IM+C.
+// Emits OASIS SARIF 2.1.0 codeFlows/threadFlows/threadFlowLocations. Zero panics,
+// zero host capabilities, zero FPs on constant .rodata string literals.
+
+pub struct TaintStep {
+    pub func_name: str
+    pub addr: u64
+    pub role: str
+    pub detail: str
+    pub arg_index: i64
+}
+
+@derive(Copy)
+pub struct TaintMeta {
+    pub max_hops: u64
+    pub fp_iterations: u64
+    pub fp_converged: bool
+    pub scc_count: u64
+    pub cycle_funcs: u64
+}
 
 pub struct TaintSinkSummary {
     pub param_idx: u64
@@ -11,16 +29,19 @@ pub struct TaintSinkSummary {
     pub title: str
     pub sink: str
     pub arg_index: u64
+    pub steps: Vec<TaintStep>
 }
 
 pub struct TaintOutParamSummary {
     pub param_idx: u64
     pub source: str
+    pub steps: Vec<TaintStep>
 }
 
 pub struct TaintFuncSummary {
     pub func_name: str
     pub ret_source: str
+    pub ret_steps: Vec<TaintStep>
     pub sink_params: Vec<TaintSinkSummary>
     pub out_params: Vec<TaintOutParamSummary>
     pub pass_through_params: Vec<u64>
@@ -37,6 +58,90 @@ pub struct TaintFinding {
     pub arg_index: u64
     pub provenance: str
     pub source: str
+    pub witness: Vec<TaintStep>
+}
+
+pub fn default_taint_meta() -> TaintMeta {
+    TaintMeta { max_hops: 3u64, fp_iterations: 0u64, fp_converged: true, scc_count: 0u64, cycle_funcs: 0u64 }
+}
+
+priv fn clone_taint_step(s: TaintStep) -> TaintStep {
+    TaintStep {
+        func_name: s.func_name.clone(),
+        addr: s.addr,
+        role: s.role.clone(),
+        detail: s.detail.clone(),
+        arg_index: s.arg_index
+    }
+}
+
+priv fn clone_taint_steps(xs: [TaintStep]) -> Vec<TaintStep> {
+    let out: Vec<TaintStep> = []
+    let lim = if xs.len() < MAX_TAINT_STEPS { xs.len() } else { MAX_TAINT_STEPS }
+    for i in 0..lim { out.push(clone_taint_step(xs[i])) }
+    out
+}
+
+priv fn push_taint_step(mut xs: Vec<TaintStep>, s: TaintStep) {
+    if xs.len() < MAX_TAINT_STEPS {
+        xs.push(clone_taint_step(s))
+    }
+}
+
+priv fn strip_leading_param_step(xs: [TaintStep]) -> Vec<TaintStep> {
+    let out: Vec<TaintStep> = []
+    let start: u64 = if xs.len() > 0u64 && xs[0].role == "source" && xs[0].detail.starts_with("param:") { 1u64 } else { 0u64 }
+    let i = start
+    while (i < xs.len() && out.len() < MAX_TAINT_STEPS) {
+        out.push(clone_taint_step(xs[i]))
+        i += 1u64
+    }
+    out
+}
+
+priv fn taint_alloc_steps(mut pool: Vec<Vec<TaintStep>>, xs: Vec<TaintStep>) -> u64 {
+    if xs.len() == 0u64 || pool.len() >= 1024u64 { return 0u64 }
+    let id = pool.len()
+    pool.push(clone_taint_steps(xs.view_of()))
+    id
+}
+
+priv fn taint_steps_from_pool(pool: [Vec<TaintStep>], sid: u64) -> Vec<TaintStep> {
+    if sid > 0u64 && sid < pool.len() { clone_taint_steps(pool[sid].view_of()) } else { [] }
+}
+
+priv fn taint_chain_depth(chain: str) -> u64 {
+    let cnt: u64 = 0u64
+    let i: u64 = 0u64
+    let n = chain.len()
+    while (i + 1u64 < n) {
+        if chain.byte(i) == 45u8 && chain.byte(i + 1u64) == 62u8 {
+            cnt += 1u64
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    cnt
+}
+
+priv fn taint_chain_contains(chain: str, fn_name: str) -> bool {
+    if fn_name.len() == 0u64 || chain.len() == 0u64 { return false }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    let n = chain.len()
+    while (i <= n) {
+        let at_end = i == n
+        let at_arrow = !at_end && i + 1u64 < n && chain.byte(i) == 45u8 && chain.byte(i + 1u64) == 62u8
+        if at_end || at_arrow {
+            let seg = chain[start..i].trim()
+            let clean = if seg.starts_with("ret:") || seg.starts_with("out:") { seg[4..seg.len()].clone() } else { seg.clone() }
+            if clean == fn_name { return true }
+            if at_arrow { i += 2u64; start = i; continue }
+        }
+        i += 1u64
+    }
+    false
 }
 
 priv fn taint_canon_reg(arch: str, raw: str) -> str {
@@ -226,8 +331,11 @@ priv fn taint_propagate_out_param(
     arch: str,
     sym: str,
     oidx: u64,
+    step_id: u64,
     mut regs: std.SecureMap<str, str>,
-    mut mems: std.SecureMap<str, str>
+    mut mems: std.SecureMap<str, str>,
+    mut reg_steps: std.SecureMap<str, u64>,
+    mut mem_steps: std.SecureMap<str, u64>
 ) {
     let areg = taint_arg_reg(arch, oidx)
     if areg.len() == 0u64 { return }
@@ -238,7 +346,8 @@ priv fn taint_propagate_out_param(
     if !val.starts_with("addr:") { return }
     let tag = if sym.starts_with("out:") { "taint:$sym" } else { "taint:out:$sym" }
     let slot = val[5..val.len()].clone()
-    mems.insert(slot, tag.clone())
+    mems.insert(slot.clone(), tag.clone())
+    mem_steps.insert(slot, step_id)
     let mkeys: Vec<str> = []
     for k in mems.keys() {
         match mems.get_cloned_str(k) {
@@ -246,7 +355,10 @@ priv fn taint_propagate_out_param(
             _ => {}
         }
     }
-    for k in mkeys { mems.insert(k.clone(), tag.clone()) }
+    for k in mkeys {
+        mems.insert(k.clone(), tag.clone())
+        mem_steps.insert(k.clone(), step_id)
+    }
     let rkeys: Vec<str> = []
     for k in regs.keys() {
         match regs.get_cloned_str(k) {
@@ -254,7 +366,10 @@ priv fn taint_propagate_out_param(
             _ => {}
         }
     }
-    for k in rkeys { regs.insert(k.clone(), tag.clone()) }
+    for k in rkeys {
+        regs.insert(k.clone(), tag.clone())
+        reg_steps.insert(k.clone(), step_id)
+    }
 }
 
 priv fn taint_record_out_param(
@@ -262,6 +377,7 @@ priv fn taint_record_out_param(
     sym: str,
     oidx: u64,
     regs: std.SecureMap<str, str>,
+    steps: [TaintStep],
     mut out_params: Vec<TaintOutParamSummary>
 ) {
     if out_params.len() >= 16u64 { return }
@@ -275,11 +391,12 @@ priv fn taint_record_out_param(
         .Some(pname) => match taint_param_reg_idx(arch, pname) {
             .Some(pidx) => {
                 let src = if sym.starts_with("out:") { sym.clone() } else { "out:$sym" }
+                if taint_chain_depth(src) > MAX_TAINT_HOPS { return }
                 let dup = for ex in out_params {
                     if ex.param_idx == pidx && ex.source == src { break true }
                 } else { false }
                 if !dup {
-                    out_params.push(TaintOutParamSummary { param_idx: pidx, source: src })
+                    out_params.push(TaintOutParamSummary { param_idx: pidx, source: src, steps: clone_taint_steps(steps) })
                 }
             }
             .None => {}
@@ -396,22 +513,63 @@ priv fn taint_find_reg_source(arch: str, regs: std.SecureMap<str, str>, expr: st
     ""
 }
 
+priv fn taint_build_src_witness(
+    arch: str,
+    func_name: str,
+    entry_addr: u64,
+    areg: str,
+    cls_kind: str,
+    cls_src: str,
+    reg_steps: std.SecureMap<str, u64>,
+    step_pool: [Vec<TaintStep>]
+) -> Vec<TaintStep> {
+    let sid = if areg.len() > 0u64 { reg_steps.get_cloned_str(areg) ?? 0u64 } else { 0u64 }
+    let ws = taint_steps_from_pool(step_pool, sid)
+    if ws.len() == 0u64 && cls_kind == "taint" && cls_src.starts_with("param:") {
+        let pname = cls_src[6..cls_src.len()].clone()
+        let pidx = match taint_param_reg_idx(arch, pname) { .Some(i) => i.to_i64(), .None => -1i64 }
+        ws.push(TaintStep {
+            func_name: func_name.clone(),
+            addr: entry_addr,
+            role: "source",
+            detail: cls_src.clone(),
+            arg_index: pidx
+        })
+    } else if ws.len() == 0u64 && (cls_kind == "mem" || cls_kind == "dynamic") {
+        ws.push(TaintStep {
+            func_name: func_name.clone(),
+            addr: entry_addr,
+            role: "source",
+            detail: "$cls_kind:$cls_src",
+            arg_index: -1i64
+        })
+    }
+    ws
+}
+
 priv fn taint_check_sink(
     arch: str,
     func_name: str,
+    entry_addr: u64,
     addr: u64,
     sym: str,
     regs: std.SecureMap<str, str>,
+    reg_steps: std.SecureMap<str, u64>,
+    step_pool: [Vec<TaintStep>],
     args: [str],
     mut out: Vec<TaintFinding>
 ) {
     if out.len() >= 128u64 { return }
     if sym == "gets" {
+        let ws: Vec<TaintStep> = [TaintStep {
+            func_name: func_name.clone(), addr: addr, role: "sink",
+            detail: "gets(stdin)", arg_index: 0i64
+        }]
         out.push(TaintFinding {
             rule_id: "TAINT003", cwe: "CWE-120", severity: "critical",
             title: "Unbounded input via gets()", func_name: func_name.clone(),
             call_addr: addr, sink: sym.clone(), arg_index: 0u64,
-            provenance: "unbounded_sink", source: "stdin"
+            provenance: "unbounded_sink", source: "stdin", witness: ws
         })
         return
     }
@@ -421,11 +579,13 @@ priv fn taint_check_sink(
             else { 0u64 }
         let cls = taint_classify_arg(arch, regs, args, idx)
         if cls.0 == "taint" || cls.0 == "mem" || cls.0 == "dynamic" {
+            let ws = taint_build_src_witness(arch, func_name, entry_addr, taint_arg_reg(arch, idx), cls.0, cls.1, reg_steps, step_pool)
+            push_taint_step(mut ws, TaintStep { func_name: func_name.clone(), addr: addr, role: "sink", detail: "$sym(arg$idx)", arg_index: idx.to_i64() })
             out.push(TaintFinding {
                 rule_id: "TAINT001", cwe: "CWE-78", severity: "critical",
                 title: "Command execution with non-constant argument", func_name: func_name.clone(),
                 call_addr: addr, sink: sym.clone(), arg_index: idx,
-                provenance: cls.0, source: cls.1
+                provenance: cls.0, source: cls.1, witness: ws
             })
         }
         return
@@ -434,11 +594,13 @@ priv fn taint_check_sink(
         let idx: u64 = if sym == "printf" || sym == "vprintf" { 0u64 } else if sym == "snprintf" { 2u64 } else { 1u64 }
         let cls = taint_classify_arg(arch, regs, args, idx)
         if cls.0 == "taint" || cls.0 == "mem" || cls.0 == "dynamic" {
+            let ws = taint_build_src_witness(arch, func_name, entry_addr, taint_arg_reg(arch, idx), cls.0, cls.1, reg_steps, step_pool)
+            push_taint_step(mut ws, TaintStep { func_name: func_name.clone(), addr: addr, role: "sink", detail: "$sym(arg$idx)", arg_index: idx.to_i64() })
             out.push(TaintFinding {
                 rule_id: "TAINT002", cwe: "CWE-134", severity: "critical",
                 title: "Non-constant format string passed to formatter", func_name: func_name.clone(),
                 call_addr: addr, sink: sym.clone(), arg_index: idx,
-                provenance: cls.0, source: cls.1
+                provenance: cls.0, source: cls.1, witness: ws
             })
         }
         return
@@ -446,11 +608,13 @@ priv fn taint_check_sink(
     if sym == "strcpy" || sym == "strcat" || sym == "stpcpy" || sym == "wcscpy" || sym == "lstrcpyA" || sym == "lstrcpyW" {
         let cls = taint_classify_arg(arch, regs, args, 1u64)
         if cls.0 == "taint" || cls.0 == "mem" || cls.0 == "dynamic" {
+            let ws = taint_build_src_witness(arch, func_name, entry_addr, taint_arg_reg(arch, 1u64), cls.0, cls.1, reg_steps, step_pool)
+            push_taint_step(mut ws, TaintStep { func_name: func_name.clone(), addr: addr, role: "sink", detail: "$sym(arg1)", arg_index: 1i64 })
             out.push(TaintFinding {
                 rule_id: "TAINT003", cwe: "CWE-120", severity: "high",
                 title: "Unbounded copy from non-constant source", func_name: func_name.clone(),
                 call_addr: addr, sink: sym.clone(), arg_index: 1u64,
-                provenance: cls.0, source: cls.1
+                provenance: cls.0, source: cls.1, witness: ws
             })
         }
         return
@@ -458,11 +622,13 @@ priv fn taint_check_sink(
     if sym == "dlopen" || sym == "LoadLibraryA" || sym == "LoadLibraryW" || sym == "LoadLibraryExA" || sym == "LoadLibraryExW" {
         let cls = taint_classify_arg(arch, regs, args, 0u64)
         if cls.0 == "taint" || cls.0 == "mem" || cls.0 == "dynamic" {
+            let ws = taint_build_src_witness(arch, func_name, entry_addr, taint_arg_reg(arch, 0u64), cls.0, cls.1, reg_steps, step_pool)
+            push_taint_step(mut ws, TaintStep { func_name: func_name.clone(), addr: addr, role: "sink", detail: "$sym(arg0)", arg_index: 0i64 })
             out.push(TaintFinding {
                 rule_id: "TAINT004", cwe: "CWE-427", severity: "high",
                 title: "Dynamic library load with non-constant path", func_name: func_name.clone(),
                 call_addr: addr, sink: sym.clone(), arg_index: 0u64,
-                provenance: cls.0, source: cls.1
+                provenance: cls.0, source: cls.1, witness: ws
             })
         }
         return
@@ -470,11 +636,13 @@ priv fn taint_check_sink(
     if sym == "memcpy" || sym == "memmove" || sym == "read" || sym == "recv" {
         let cls = taint_classify_arg(arch, regs, args, 2u64)
         if cls.0 == "taint" {
+            let ws = taint_build_src_witness(arch, func_name, entry_addr, taint_arg_reg(arch, 2u64), cls.0, cls.1, reg_steps, step_pool)
+            push_taint_step(mut ws, TaintStep { func_name: func_name.clone(), addr: addr, role: "sink", detail: "$sym(arg2)", arg_index: 2i64 })
             out.push(TaintFinding {
                 rule_id: "TAINT005", cwe: "CWE-190", severity: "warning",
                 title: "Tainted size/length passed to memory or I/O operation", func_name: func_name.clone(),
                 call_addr: addr, sink: sym.clone(), arg_index: 2u64,
-                provenance: cls.0, source: cls.1
+                provenance: cls.0, source: cls.1, witness: ws
             })
         }
         return
@@ -483,18 +651,37 @@ priv fn taint_check_sink(
         let idx: u64 = if sym == "VirtualAlloc" { 1u64 } else { 2u64 }
         let cls = taint_classify_arg(arch, regs, args, idx)
         if cls.0 == "taint" {
+            let ws = taint_build_src_witness(arch, func_name, entry_addr, taint_arg_reg(arch, idx), cls.0, cls.1, reg_steps, step_pool)
+            push_taint_step(mut ws, TaintStep { func_name: func_name.clone(), addr: addr, role: "sink", detail: "$sym(arg$idx)", arg_index: idx.to_i64() })
             out.push(TaintFinding {
                 rule_id: "TAINT006", cwe: "CWE-94", severity: "high",
                 title: "Tainted parameter passed to memory protection API", func_name: func_name.clone(),
                 call_addr: addr, sink: sym.clone(), arg_index: idx,
-                provenance: cls.0, source: cls.1
+                provenance: cls.0, source: cls.1, witness: ws
             })
         }
     }
 }
 
 priv const MAX_TAINT_BLOCKS: u64 = 256u64
-priv const MAX_TAINT_SUMMARIES: u64 = 64u64
+priv const MAX_TAINT_SUMMARIES: u64 = 96u64
+priv const MAX_TAINT_HOPS: u64 = 3u64
+priv const MAX_TAINT_STEPS: u64 = 16u64
+priv const MAX_TAINT_FP_ITERS: u64 = 6u64
+
+priv fn taint_clone_u64_map(
+    src: std.SecureMap<str, u64>,
+    seed_key: std.crypto.SipKey
+) -> std.SecureMap<str, u64> {
+    let dst: std.SecureMap<str, u64> = std.SecureMap.with_key(seed_key)
+    for k in src.keys() {
+        match src.get_cloned_str(k) {
+            .Some(v) => { dst.insert(k.clone(), v) }
+            .None => {}
+        }
+    }
+    dst
+}
 
 priv fn taint_rank(st: str) -> u64 {
     if st.starts_with("taint:") { 4u64 }
@@ -521,7 +708,9 @@ priv fn taint_clone_map(
 priv fn taint_join_regs(
     arch: str,
     mut dst: std.SecureMap<str, str>,
-    src: std.SecureMap<str, str>
+    src: std.SecureMap<str, str>,
+    mut dst_steps: std.SecureMap<str, u64>,
+    src_steps: std.SecureMap<str, u64>
 ) -> bool {
     let changed = false
     let skeys: Vec<str> = []
@@ -529,18 +718,22 @@ priv fn taint_join_regs(
     for k in skeys {
         match src.get_cloned_str(k) {
             .Some(sv) => {
+                let ssid = src_steps.get_cloned_str(k) ?? 0u64
                 match dst.get_cloned_str(k) {
                     .Some(dv) => {
                         if taint_rank(sv) > taint_rank(dv) {
                             dst.insert(k.clone(), sv)
+                            dst_steps.insert(k.clone(), ssid)
                             changed = true
                         }
                     }
                     .None => {
                         if taint_is_abi_param(arch, k) && taint_rank(sv) < 4u64 {
                             dst.insert(k.clone(), "taint:param:$k")
+                            let _ = dst_steps.remove(k)
                         } else {
                             dst.insert(k.clone(), sv)
+                            dst_steps.insert(k.clone(), ssid)
                         }
                         changed = true
                     }
@@ -559,6 +752,7 @@ priv fn taint_join_regs(
         match dst.get_cloned_str(k) {
             .Some(dv) if taint_rank(dv) < 4u64 => {
                 dst.insert(k.clone(), "taint:param:$k")
+                let _ = dst_steps.remove(k)
                 changed = true
             }
             _ => {}
@@ -569,7 +763,9 @@ priv fn taint_join_regs(
 
 priv fn taint_join_mems(
     mut dst: std.SecureMap<str, str>,
-    src: std.SecureMap<str, str>
+    src: std.SecureMap<str, str>,
+    mut dst_steps: std.SecureMap<str, u64>,
+    src_steps: std.SecureMap<str, u64>
 ) -> bool {
     let changed = false
     let skeys: Vec<str> = []
@@ -577,15 +773,18 @@ priv fn taint_join_mems(
     for k in skeys {
         match src.get_cloned_str(k) {
             .Some(sv) => {
+                let ssid = src_steps.get_cloned_str(k) ?? 0u64
                 match dst.get_cloned_str(k) {
                     .Some(dv) => {
                         if taint_rank(sv) > taint_rank(dv) {
                             dst.insert(k.clone(), sv)
+                            dst_steps.insert(k.clone(), ssid)
                             changed = true
                         }
                     }
                     .None => {
                         dst.insert(k.clone(), sv)
+                        dst_steps.insert(k.clone(), ssid)
                         changed = true
                     }
                 }
@@ -596,23 +795,67 @@ priv fn taint_join_mems(
     changed
 }
 
+priv fn taint_find_reg_step(arch: str, regs: std.SecureMap<str, str>, reg_steps: std.SecureMap<str, u64>, expr: str) -> u64 {
+    let i: u64 = 0u64
+    let n = expr.len()
+    while (i < n) {
+        let c = expr.byte(i)
+        let is_w = (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8)
+        if !is_w { i += 1u64; continue }
+        let start = i
+        while (i < n) {
+            let ch = expr.byte(i)
+            let ok = (ch >= 97u8 && ch <= 122u8) || (ch >= 65u8 && ch <= 90u8) || (ch >= 48u8 && ch <= 57u8)
+            if !ok { break }
+            i += 1u64
+        }
+        if i - start >= 2u64 && i - start <= 4u64 {
+            let tok = expr[start..i].clone()
+            let cr = taint_canon_reg(arch, tok)
+            match regs.get_cloned_str(cr) {
+                .Some(st) if st.starts_with("taint:") => return reg_steps.get_cloned_str(cr) ?? 0u64
+                _ => {
+                    if taint_is_abi_param(arch, cr) { return 0u64 }
+                }
+            }
+        }
+    }
+    0u64
+}
+
+priv struct TaintTransferContext {
+    arch: str
+    cur_fn: str
+    entry_addr: u64
+    ret_r: str
+    emit: bool
+    capture_sum: bool
+}
+
 priv fn taint_transfer_stmt(
-    arch: str,
-    cur_fn: str,
-    ret_r: str,
+    ctx: TaintTransferContext,
     st: IrStmt,
     mut regs: std.SecureMap<str, str>,
     mut mems: std.SecureMap<str, str>,
+    mut reg_steps: std.SecureMap<str, u64>,
+    mut mem_steps: std.SecureMap<str, u64>,
+    mut step_pool: Vec<Vec<TaintStep>>,
     summaries: [TaintFuncSummary],
     sum_idx: std.SecureMap<str, u64>,
-    emit: bool,
-    capture_sum: bool,
     mut out: Vec<TaintFinding>,
     mut out_params: Vec<TaintOutParamSummary>
 ) {
+    let arch = ctx.arch
+    let cur_fn = ctx.cur_fn
+    let entry_addr = ctx.entry_addr
+    let ret_r = ctx.ret_r
+    let emit = ctx.emit
+    let capture_sum = ctx.capture_sum
     if st.op == "ret" || st.op == "trap" {
         regs.clear()
         mems.clear()
+        reg_steps.clear()
+        mem_steps.clear()
         return
     }
     if st.op == "assign" {
@@ -621,52 +864,85 @@ priv fn taint_transfer_stmt(
         if taint_is_mem_tok(d) {
             let nd = taint_norm_mem(d)
             if st.note.starts_with("\"") {
-                mems.insert(nd, "const:${st.note}")
+                mems.insert(nd.clone(), "const:${st.note}")
+                let _ = mem_steps.remove(nd)
             } else if taint_is_reg_tok(s) {
                 let cs = taint_canon_reg(arch, s)
                 match regs.get_cloned_str(cs) {
-                    .Some(sv) => { mems.insert(nd, sv) }
+                    .Some(sv) => {
+                        mems.insert(nd.clone(), sv)
+                        mem_steps.insert(nd, reg_steps.get_cloned_str(cs) ?? 0u64)
+                    }
                     .None => {
-                        if taint_is_abi_param(arch, cs) { mems.insert(nd, "taint:param:$cs") }
-                        else { let _ = mems.remove(nd) }
+                        if taint_is_abi_param(arch, cs) {
+                            mems.insert(nd.clone(), "taint:param:$cs")
+                            let _ = mem_steps.remove(nd)
+                        } else {
+                            let _ = mems.remove(nd.clone())
+                            let _ = mem_steps.remove(nd)
+                        }
                     }
                 }
             } else if taint_is_imm_tok(s) {
-                mems.insert(nd, "imm:$s")
+                mems.insert(nd.clone(), "imm:$s")
+                let _ = mem_steps.remove(nd)
             }
             return
         }
         if !taint_is_reg_tok(d) { return }
         let cd = taint_canon_reg(arch, d)
         if st.note.starts_with("\"") {
-            regs.insert(cd, "const:${st.note}")
+            regs.insert(cd.clone(), "const:${st.note}")
+            let _ = reg_steps.remove(cd)
         } else if taint_is_imm_tok(s) {
-            regs.insert(cd, "imm:$s")
+            regs.insert(cd.clone(), "imm:$s")
+            let _ = reg_steps.remove(cd)
         } else if taint_is_reg_tok(s) {
             let cs = taint_canon_reg(arch, s)
             if (cs == "rsp" || cs == "sp") && cd != "rsp" && cd != "sp" {
                 let slot = "[$cs+0]"
                 match mems.get_cloned_str(slot) {
-                    .Some(mv) if mv.starts_with("taint:") => { regs.insert(cd, mv) }
-                    _ => { regs.insert(cd, "addr:$slot") }
+                    .Some(mv) if mv.starts_with("taint:") => {
+                        regs.insert(cd.clone(), mv)
+                        reg_steps.insert(cd, mem_steps.get_cloned_str(slot) ?? 0u64)
+                    }
+                    _ => {
+                        regs.insert(cd.clone(), "addr:$slot")
+                        let _ = reg_steps.remove(cd)
+                    }
                 }
             } else {
                 match regs.get_cloned_str(cs) {
-                    .Some(sv) => { regs.insert(cd, sv) }
+                    .Some(sv) => {
+                        regs.insert(cd.clone(), sv)
+                        reg_steps.insert(cd, reg_steps.get_cloned_str(cs) ?? 0u64)
+                    }
                     .None => {
-                        if taint_is_abi_param(arch, cs) { regs.insert(cd, "taint:param:$cs") }
-                        else { regs.insert(cd, "dynamic:$cs") }
+                        if taint_is_abi_param(arch, cs) {
+                            regs.insert(cd.clone(), "taint:param:$cs")
+                            let _ = reg_steps.remove(cd)
+                        } else {
+                            regs.insert(cd.clone(), "dynamic:$cs")
+                            let _ = reg_steps.remove(cd)
+                        }
                     }
                 }
             }
         } else if taint_is_mem_tok(s) {
             let ns = taint_norm_mem(s)
             match mems.get_cloned_str(ns) {
-                .Some(mv) => { regs.insert(cd, mv) }
-                .None => { regs.insert(cd, "mem:$ns") }
+                .Some(mv) => {
+                    regs.insert(cd.clone(), mv)
+                    reg_steps.insert(cd, mem_steps.get_cloned_str(ns) ?? 0u64)
+                }
+                .None => {
+                    regs.insert(cd.clone(), "mem:$ns")
+                    let _ = reg_steps.remove(cd)
+                }
             }
         } else {
-            regs.insert(cd, "dynamic:$s")
+            regs.insert(cd.clone(), "dynamic:$s")
+            let _ = reg_steps.remove(cd)
         }
         return
     }
@@ -675,26 +951,34 @@ priv fn taint_transfer_stmt(
         if !taint_is_reg_tok(d) { return }
         let cd = taint_canon_reg(arch, d)
         if st.note.starts_with("\"") {
-            regs.insert(cd, "const:${st.note}")
+            regs.insert(cd.clone(), "const:${st.note}")
+            let _ = reg_steps.remove(cd)
         } else if taint_is_mem_tok(st.src) {
             let nslot = taint_norm_mem(st.src)
             match mems.get_cloned_str(nslot) {
-                .Some(mv) if mv.starts_with("taint:") => { regs.insert(cd, mv) }
+                .Some(mv) if mv.starts_with("taint:") => {
+                    regs.insert(cd.clone(), mv)
+                    reg_steps.insert(cd, mem_steps.get_cloned_str(nslot) ?? 0u64)
+                }
                 _ => {
                     let ts = taint_find_reg_source(arch, regs, st.src)
                     if ts.len() > 0u64 {
-                        regs.insert(cd, ts)
+                        regs.insert(cd.clone(), ts)
+                        reg_steps.insert(cd, taint_find_reg_step(arch, regs, reg_steps, st.src))
                     } else {
-                        regs.insert(cd, "addr:$nslot")
+                        regs.insert(cd.clone(), "addr:$nslot")
+                        let _ = reg_steps.remove(cd)
                     }
                 }
             }
         } else {
             let ts = taint_find_reg_source(arch, regs, st.src)
             if ts.len() > 0u64 {
-                regs.insert(cd, ts)
+                regs.insert(cd.clone(), ts)
+                reg_steps.insert(cd, taint_find_reg_step(arch, regs, reg_steps, st.src))
             } else {
-                regs.insert(cd, "addr:${st.src}")
+                regs.insert(cd.clone(), "addr:${st.src}")
+                let _ = reg_steps.remove(cd)
             }
         }
         return
@@ -705,11 +989,15 @@ priv fn taint_transfer_stmt(
         let cd = taint_canon_reg(arch, d)
         let src_t = taint_find_reg_source(arch, regs, st.src)
         if src_t.len() > 0u64 {
-            regs.insert(cd, src_t)
+            regs.insert(cd.clone(), src_t)
+            reg_steps.insert(cd, taint_find_reg_step(arch, regs, reg_steps, st.src))
         } else {
             match regs.get_cloned_str(cd) {
                 .Some(cur_v) if cur_v.starts_with("taint:") => {}
-                _ => { regs.insert(cd, "dynamic:alu") }
+                _ => {
+                    regs.insert(cd.clone(), "dynamic:alu")
+                    let _ = reg_steps.remove(cd)
+                }
             }
         }
         return
@@ -718,10 +1006,13 @@ priv fn taint_transfer_stmt(
         let sym = taint_norm_sym(st.dst)
         let call_args = taint_split_call_args(st.src)
         if emit {
-            taint_check_sink(arch, cur_fn, st.addr, sym, regs, call_args.view_of(), mut out)
+            taint_check_sink(arch, cur_fn, entry_addr, st.addr, sym, regs, reg_steps, step_pool.view_of(), call_args.view_of(), mut out)
         }
         let sum_ret = ""
+        let sum_ret_steps: Vec<TaintStep> = []
         let pt_val = ""
+        let pt_sid: u64 = 0u64
+        let pt_pidx: i64 = -1i64
         let has_pt = false
         match sum_idx.get_cloned_str(sym) {
             .Some(si) if si < summaries.len() => {
@@ -729,6 +1020,8 @@ priv fn taint_transfer_stmt(
                 if emit {
                     for sp in sm.sink_params {
                         if out.len() >= 128u64 { break }
+                        let full_sink = "$sym->${sp.sink}"
+                        if taint_chain_contains(sp.sink, cur_fn) || taint_chain_depth(full_sink) > MAX_TAINT_HOPS { continue }
                         let cls = taint_classify_arg(arch, regs, call_args.view_of(), sp.param_idx)
                         let hit = if sp.rule_id == "TAINT005" || sp.rule_id == "TAINT006" {
                             cls.0 == "taint"
@@ -736,18 +1029,27 @@ priv fn taint_transfer_stmt(
                             cls.0 == "taint" || cls.0 == "mem" || cls.0 == "dynamic"
                         }
                         if hit {
+                            let ws = taint_build_src_witness(arch, cur_fn, entry_addr, taint_arg_reg(arch, sp.param_idx), cls.0, cls.1, reg_steps, step_pool.view_of())
+                            push_taint_step(mut ws, TaintStep {
+                                func_name: cur_fn.clone(), addr: st.addr, role: "call",
+                                detail: "arg${sp.param_idx} -> $sym", arg_index: sp.param_idx.to_i64()
+                            })
+                            for cs in sp.steps {
+                                push_taint_step(mut ws, clone_taint_step(cs))
+                            }
                             out.push(TaintFinding {
                                 rule_id: sp.rule_id.clone(), cwe: sp.cwe.clone(),
                                 severity: sp.severity.clone(), title: sp.title.clone(),
                                 func_name: cur_fn.clone(), call_addr: st.addr,
-                                sink: "$sym->${sp.sink}", arg_index: sp.param_idx,
-                                provenance: cls.0, source: cls.1
+                                sink: full_sink, arg_index: sp.param_idx,
+                                provenance: cls.0, source: cls.1, witness: ws
                             })
                         }
                     }
                 }
-                if sm.ret_source.len() > 0u64 {
+                if sm.ret_source.len() > 0u64 && !taint_chain_contains(sm.ret_source, cur_fn) && taint_chain_depth("ret:$sym->${sm.ret_source}") <= MAX_TAINT_HOPS {
                     sum_ret = sm.ret_source.clone()
+                    sum_ret_steps = clone_taint_steps(sm.ret_steps.view_of())
                 }
                 if sm.pass_through_params.len() > 0u64 {
                     let best_rank: u64 = 0u64
@@ -761,37 +1063,76 @@ priv fn taint_transfer_stmt(
                         let r = taint_rank(cand)
                         if !has_pt || r > best_rank {
                             pt_val = cand
+                            pt_pidx = pidx.to_i64()
+                            let areg = taint_arg_reg(arch, pidx)
+                            let pws = taint_build_src_witness(arch, cur_fn, entry_addr, areg, cls.0, cls.1, reg_steps, step_pool.view_of())
+                            if r >= 2u64 {
+                                push_taint_step(mut pws, TaintStep {
+                                    func_name: cur_fn.clone(), addr: st.addr, role: "propagate",
+                                    detail: "pass-through $sym(arg$pidx)", arg_index: pt_pidx
+                                })
+                                pt_sid = taint_alloc_steps(mut step_pool, pws)
+                            } else {
+                                pt_sid = 0u64
+                            }
                             best_rank = r
                             has_pt = true
                         }
                     }
                 }
                 for op in sm.out_params {
+                    let osrc = "out:$sym->${op.source}"
+                    if taint_chain_contains(op.source, cur_fn) || taint_chain_depth(osrc) > MAX_TAINT_HOPS { continue }
+                    let osteps = clone_taint_steps(op.steps.view_of())
+                    push_taint_step(mut osteps, TaintStep {
+                        func_name: cur_fn.clone(), addr: st.addr, role: "out_param",
+                        detail: "out arg${op.param_idx} from $sym", arg_index: op.param_idx.to_i64()
+                    })
+                    let osid = taint_alloc_steps(mut step_pool, osteps)
                     if capture_sum && emit {
-                        taint_record_out_param(arch, "out:$sym->${op.source}", op.param_idx, regs, mut out_params)
+                        taint_record_out_param(arch, osrc, op.param_idx, regs, taint_steps_from_pool(step_pool.view_of(), osid).view_of(), mut out_params)
                     }
-                    taint_propagate_out_param(arch, "out:$sym->${op.source}", op.param_idx, mut regs, mut mems)
+                    taint_propagate_out_param(arch, osrc, op.param_idx, osid, mut regs, mut mems, mut reg_steps, mut mem_steps)
                 }
             }
             _ => {}
         }
         match taint_out_param_index(sym) {
             .Some(oidx) => {
+                let osteps: Vec<TaintStep> = [TaintStep {
+                    func_name: cur_fn.clone(), addr: st.addr, role: "source",
+                    detail: "out:$sym(arg$oidx)", arg_index: oidx.to_i64()
+                }]
+                let osid = taint_alloc_steps(mut step_pool, osteps)
                 if capture_sum && emit {
-                    taint_record_out_param(arch, sym, oidx, regs, mut out_params)
+                    taint_record_out_param(arch, sym, oidx, regs, taint_steps_from_pool(step_pool.view_of(), osid).view_of(), mut out_params)
                 }
-                taint_propagate_out_param(arch, sym, oidx, mut regs, mut mems)
+                taint_propagate_out_param(arch, sym, oidx, osid, mut regs, mut mems, mut reg_steps, mut mem_steps)
             }
             .None => {}
         }
         if taint_is_ret_source_api(sym) {
+            let rws: Vec<TaintStep> = [TaintStep {
+                func_name: cur_fn.clone(), addr: st.addr, role: "source",
+                detail: "ret:$sym", arg_index: -1i64
+            }]
             regs.insert(ret_r.clone(), "taint:ret:$sym")
+            reg_steps.insert(ret_r.clone(), taint_alloc_steps(mut step_pool, rws))
         } else if sum_ret.len() > 0u64 {
+            let rws = clone_taint_steps(sum_ret_steps.view_of())
+            push_taint_step(mut rws, TaintStep {
+                func_name: cur_fn.clone(), addr: st.addr, role: "propagate",
+                detail: "ret from $sym", arg_index: -1i64
+            })
             regs.insert(ret_r.clone(), "taint:ret:$sym->$sum_ret")
+            reg_steps.insert(ret_r.clone(), taint_alloc_steps(mut step_pool, rws))
         } else if has_pt {
             regs.insert(ret_r.clone(), pt_val)
+            if pt_sid > 0u64 { reg_steps.insert(ret_r.clone(), pt_sid) }
+            else { let _ = reg_steps.remove(ret_r.clone()) }
         } else {
             regs.insert(ret_r.clone(), "ret:$sym")
+            let _ = reg_steps.remove(ret_r.clone())
         }
         return
     }
@@ -801,22 +1142,26 @@ priv fn taint_transfer_stmt(
         let cd = taint_canon_reg(arch, d)
         let parts = taint_split_call_args(st.src)
         let best = ""
+        let best_sid: u64 = 0u64
         let best_rank: u64 = 0u64
         let first = true
         for p in parts {
             let tok = p.trim()
+            let cur_sid: u64 = 0u64
             let cur = if tok.starts_with("\"") {
                 "const:$tok"
             } else if taint_is_imm_tok(tok) {
                 "imm:$tok"
             } else if taint_is_reg_tok(tok) {
                 let cp = taint_canon_reg(arch, tok)
+                cur_sid = reg_steps.get_cloned_str(cp) ?? 0u64
                 match regs.get_cloned_str(cp) {
                     .Some(sv) => sv,
                     .None => if taint_is_abi_param(arch, cp) { "taint:param:$cp" } else { "dynamic:$cp" }
                 }
             } else if taint_is_mem_tok(tok) {
                 let np = taint_norm_mem(tok)
+                cur_sid = mem_steps.get_cloned_str(np) ?? 0u64
                 match mems.get_cloned_str(np) {
                     .Some(mv) => mv,
                     .None => "mem:$np"
@@ -827,18 +1172,24 @@ priv fn taint_transfer_stmt(
             let r = taint_rank(cur)
             if first || r > best_rank {
                 best = cur
+                best_sid = cur_sid
                 best_rank = r
                 first = false
             }
         }
-        if !first { regs.insert(cd, best) }
+        if !first {
+            regs.insert(cd.clone(), best)
+            if best_sid > 0u64 { reg_steps.insert(cd, best_sid) }
+            else { let _ = reg_steps.remove(cd) }
+        }
         return
     }
     if st.op == "pop" {
         let d = st.dst.trim()
         if taint_is_reg_tok(d) {
             let cd = taint_canon_reg(arch, d)
-            let _ = regs.remove(cd)
+            let _ = regs.remove(cd.clone())
+            let _ = reg_steps.remove(cd)
         }
     }
 }
@@ -857,7 +1208,7 @@ priv fn taint_push_pass_param(arch: str, pname: str, mut pass_params: Vec<u64>) 
     }
 }
 
-priv fn taint_analyze_core(
+priv fn taint_analyze_core_with_steps(
     arch: str,
     func_name: str,
     stmts: [IrStmt],
@@ -865,17 +1216,21 @@ priv fn taint_analyze_core(
     summaries: [TaintFuncSummary],
     sum_idx: std.SecureMap<str, u64>,
     capture_ret: bool
-) -> (Vec<TaintFinding>, str, Vec<TaintOutParamSummary>, Vec<u64>) {
+) -> (Vec<TaintFinding>, str, Vec<TaintStep>, Vec<TaintOutParamSummary>, Vec<u64>) {
     let out: Vec<TaintFinding> = []
     let out_params: Vec<TaintOutParamSummary> = []
     let pass_params: Vec<u64> = []
-    if stmts.len() == 0u64 { return (out, "", out_params, pass_params) }
+    let ret_steps: Vec<TaintStep> = []
+    if stmts.len() == 0u64 { return (out, "", ret_steps, out_params, pass_params) }
     let key = derive_sip_key_bytes("bloodray.taint.regs", seed_bytes)
     let mkey = derive_sip_key_bytes("bloodray.taint.mem", seed_bytes)
+    let skey = derive_sip_key_bytes("bloodray.taint.steps", seed_bytes)
     let akey = derive_sip_key_bytes("bloodray.taint.addrs", seed_bytes)
     let ret_r = taint_ret_reg(arch)
     let cur_fn = func_name.clone()
+    let entry_addr = stmts[0].addr
     let ret_src = ""
+    let step_pool: Vec<Vec<TaintStep>> = [[]]
 
     // Build IR basic blocks and successor edges for conservative forward join.
     let addr_to_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(akey)
@@ -919,8 +1274,7 @@ priv fn taint_analyze_core(
         idx = j
     }
     let nbb = b_start.len()
-    if nbb == 0u64 { return (out, "", out_params, pass_params) }
-    // If truncated at MAX_TAINT_BLOCKS, clamp trailing statements to last block.
+    if nbb == 0u64 { return (out, "", ret_steps, out_params, pass_params) }
     if idx < stmts.len() {
         b_end[nbb - 1u64] = stmts.len()
         for k in idx..stmts.len() { stmt_to_bb[k] = nbb - 1u64 }
@@ -958,17 +1312,17 @@ priv fn taint_analyze_core(
     let in_init: Vec<bool> = []
     let in_regs: Vec<std.SecureMap<str, str>> = []
     let in_mems: Vec<std.SecureMap<str, str>> = []
+    let in_rsteps: Vec<std.SecureMap<str, u64>> = []
+    let in_msteps: Vec<std.SecureMap<str, u64>> = []
     let in_q: Vec<bool> = []
     for _ in 0..nbb {
         in_init.push(false)
         in_regs.push(std.SecureMap.with_key(key))
         in_mems.push(std.SecureMap.with_key(mkey))
+        in_rsteps.push(std.SecureMap.with_key(skey))
+        in_msteps.push(std.SecureMap.with_key(skey))
         in_q.push(false)
     }
-    // Process entry block 0 to fixed point, then seed any unreached block
-    // immediately following a `ret`/`trap` as a fresh function entry so
-    // multi-function slices (e.g. `taint --count 512`) are analyzed cleanly
-    // without leaking state across functions.
     in_init[0] = true
     let work: Vec<u64> = [0u64]
     in_q[0] = true
@@ -1001,18 +1355,23 @@ priv fn taint_analyze_core(
         steps += 1u64
         let regs = taint_clone_map(in_regs[bi], key)
         let mems = taint_clone_map(in_mems[bi], mkey)
+        let rsteps = taint_clone_u64_map(in_rsteps[bi], skey)
+        let msteps = taint_clone_u64_map(in_msteps[bi], skey)
+        let xctx_scan = TaintTransferContext { arch: arch.clone(), cur_fn: cur_fn.clone(), entry_addr: entry_addr, ret_r: ret_r.clone(), emit: false, capture_sum: false }
         for si in b_start[bi]..b_end[bi] {
-            taint_transfer_stmt(arch, cur_fn, ret_r, stmts[si], mut regs, mut mems, summaries, sum_idx, false, false, mut out, mut out_params)
+            taint_transfer_stmt(xctx_scan, stmts[si], mut regs, mut mems, mut rsteps, mut msteps, mut step_pool, summaries, sum_idx, mut out, mut out_params)
         }
         for sbi in succs[bi] {
             if !in_init[sbi] {
                 in_init[sbi] = true
                 in_regs[sbi] = taint_clone_map(regs, key)
                 in_mems[sbi] = taint_clone_map(mems, mkey)
+                in_rsteps[sbi] = taint_clone_u64_map(rsteps, skey)
+                in_msteps[sbi] = taint_clone_u64_map(msteps, skey)
                 if !in_q[sbi] { in_q[sbi] = true; work.push(sbi) }
             } else {
-                let cr = taint_join_regs(arch, mut in_regs[sbi], regs)
-                let cm = taint_join_mems(mut in_mems[sbi], mems)
+                let cr = taint_join_regs(arch, mut in_regs[sbi], regs, mut in_rsteps[sbi], rsteps)
+                let cm = taint_join_mems(mut in_mems[sbi], mems, mut in_msteps[sbi], msteps)
                 if (cr || cm) && !in_q[sbi] {
                     in_q[sbi] = true
                     work.push(sbi)
@@ -1021,11 +1380,12 @@ priv fn taint_analyze_core(
         }
     }
 
-    // Final emission pass across all reachable blocks with converged lattice states.
     for bi in 0..nbb {
         if !in_init[bi] { continue }
         let regs = taint_clone_map(in_regs[bi], key)
         let mems = taint_clone_map(in_mems[bi], mkey)
+        let rsteps = taint_clone_u64_map(in_rsteps[bi], skey)
+        let msteps = taint_clone_u64_map(in_msteps[bi], skey)
         for si in b_start[bi]..b_end[bi] {
             let st = stmts[si]
             if capture_ret && st.op == "ret" {
@@ -1033,6 +1393,7 @@ priv fn taint_analyze_core(
                     .Some(rv) => {
                         if ret_src.len() == 0u64 && (rv.starts_with("taint:ret:") || rv.starts_with("taint:out:")) {
                             ret_src = rv[6..rv.len()].clone()
+                            ret_steps = taint_steps_from_pool(step_pool.view_of(), rsteps.get_cloned_str(ret_r) ?? 0u64)
                         } else if rv.starts_with("taint:param:") {
                             taint_push_pass_param(arch, rv[12..rv.len()].clone(), mut pass_params)
                         }
@@ -1044,12 +1405,14 @@ priv fn taint_analyze_core(
                     }
                 }
             }
-            taint_transfer_stmt(arch, cur_fn, ret_r, st, mut regs, mut mems, summaries, sum_idx, true, capture_ret, mut out, mut out_params)
+            let xctx_emit = TaintTransferContext { arch: arch.clone(), cur_fn: cur_fn.clone(), entry_addr: entry_addr, ret_r: ret_r.clone(), emit: true, capture_sum: capture_ret }
+            taint_transfer_stmt(xctx_emit, st, mut regs, mut mems, mut rsteps, mut msteps, mut step_pool, summaries, sum_idx, mut out, mut out_params)
             if capture_ret && st.note == "tail_call" {
                 match regs.get_cloned_str(ret_r) {
                     .Some(rv) => {
                         if ret_src.len() == 0u64 && (rv.starts_with("taint:ret:") || rv.starts_with("taint:out:")) {
                             ret_src = rv[6..rv.len()].clone()
+                            ret_steps = taint_steps_from_pool(step_pool.view_of(), rsteps.get_cloned_str(ret_r) ?? 0u64)
                         } else if rv.starts_with("taint:param:") {
                             taint_push_pass_param(arch, rv[12..rv.len()].clone(), mut pass_params)
                         }
@@ -1059,16 +1422,47 @@ priv fn taint_analyze_core(
             }
         }
     }
-    (out, ret_src, out_params, pass_params)
+    (out, ret_src, ret_steps, out_params, pass_params)
+}
+
+priv fn taint_analyze_core(
+    arch: str,
+    func_name: str,
+    stmts: [IrStmt],
+    seed_bytes: [u8],
+    summaries: [TaintFuncSummary],
+    sum_idx: std.SecureMap<str, u64>,
+    capture_ret: bool
+) -> (Vec<TaintFinding>, str, Vec<TaintOutParamSummary>, Vec<u64>) {
+    let r = taint_analyze_core_with_steps(arch, func_name, stmts, seed_bytes, summaries, sum_idx, capture_ret)
+    (r.0, r.1, r.3, r.4)
 }
 
 pub fn analyze_taint_ir(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: [u8]) -> Vec<TaintFinding> {
     let empty_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", seed_bytes))
-    taint_analyze_core(arch, func_name, stmts, seed_bytes, [], empty_idx, false).0
+    taint_analyze_core_with_steps(arch, func_name, stmts, seed_bytes, [], empty_idx, false).0
 }
 
 priv fn taint_summary_nonempty(sm: TaintFuncSummary) -> bool {
     sm.ret_source.len() > 0u64 || sm.sink_params.len() > 0u64 || sm.out_params.len() > 0u64 || sm.pass_through_params.len() > 0u64
+}
+
+priv fn taint_summary_sig(sm: TaintFuncSummary) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(sm.ret_source)
+    out.push_str("|S:")
+    for sp in sm.sink_params {
+        out.push_str("${sp.param_idx}:${sp.rule_id}:${sp.sink};")
+    }
+    out.push_str("|O:")
+    for op in sm.out_params {
+        out.push_str("${op.param_idx}:${op.source};")
+    }
+    out.push_str("|P:")
+    for p in sm.pass_through_params {
+        out.push_str("$p,")
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 pub fn summarize_func_taint_with_summaries(
@@ -1079,10 +1473,11 @@ pub fn summarize_func_taint_with_summaries(
     summaries: [TaintFuncSummary],
     sum_idx: std.SecureMap<str, u64>
 ) -> TaintFuncSummary {
-    let res = taint_analyze_core(arch, func_name, stmts, seed_bytes, summaries, sum_idx, true)
+    let res = taint_analyze_core_with_steps(arch, func_name, stmts, seed_bytes, summaries, sum_idx, true)
     let sink_params: Vec<TaintSinkSummary> = []
     for f in res.0 {
         if f.provenance == "taint" && f.source.starts_with("param:") {
+            if taint_chain_depth(f.sink) > MAX_TAINT_HOPS { continue }
             let pname = f.source[6..f.source.len()].clone()
             match taint_param_reg_idx(arch, pname) {
                 .Some(pidx) => {
@@ -1095,7 +1490,8 @@ pub fn summarize_func_taint_with_summaries(
                         sink_params.push(TaintSinkSummary {
                             param_idx: pidx, rule_id: f.rule_id.clone(), cwe: f.cwe.clone(),
                             severity: f.severity.clone(), title: f.title.clone(),
-                            sink: f.sink.clone(), arg_index: f.arg_index
+                            sink: f.sink.clone(), arg_index: f.arg_index,
+                            steps: strip_leading_param_step(f.witness.view_of())
                         })
                     }
                 }
@@ -1104,14 +1500,119 @@ pub fn summarize_func_taint_with_summaries(
         }
     }
     TaintFuncSummary {
-        func_name: func_name.clone(), ret_source: res.1,
-        sink_params: sink_params, out_params: res.2, pass_through_params: res.3
+        func_name: func_name.clone(), ret_source: res.1, ret_steps: res.2,
+        sink_params: sink_params, out_params: res.3, pass_through_params: res.4
     }
 }
 
 pub fn summarize_func_taint(arch: str, func_name: str, stmts: [IrStmt], seed_bytes: [u8]) -> TaintFuncSummary {
     let empty_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", seed_bytes))
     summarize_func_taint_with_summaries(arch, func_name, stmts, seed_bytes, [], empty_idx)
+}
+
+priv fn taint_tarjan_order(
+    all_names: [str],
+    all_stmts: [Vec<IrStmt>],
+    seed_bytes: [u8]
+) -> (Vec<u64>, u64, u64) {
+    let n = all_names.len()
+    if n == 0u64 { return ([], 0u64, 0u64) }
+    let nidx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sccn", seed_bytes))
+    for i in 0..n { nidx.insert(all_names[i].clone(), i) }
+    let adj: Vec<Vec<u64>> = []
+    let self_loop: Vec<bool> = []
+    for i in 0..n {
+        let edges: Vec<u64> = []
+        let sl = false
+        for st in all_stmts[i] {
+            if st.op != "call" && st.op != "icall" { continue }
+            let ns = taint_norm_sym(st.dst)
+            match nidx.get_cloned_str(ns) {
+                .Some(j) => {
+                    if j == i { sl = true }
+                    let dup = for ex in edges { if ex == j { break true } } else { false }
+                    if !dup { edges.push(j) }
+                }
+                .None => {}
+            }
+        }
+        adj.push(edges)
+        self_loop.push(sl)
+    }
+
+    let index_arr: Vec<i64> = []
+    let low_arr: Vec<i64> = []
+    let on_stack: Vec<bool> = []
+    for _ in 0..n {
+        index_arr.push(-1i64)
+        low_arr.push(0i64)
+        on_stack.push(false)
+    }
+    let tarjan_st: Vec<u64> = []
+    let order: Vec<u64> = []
+    let next_idx: i64 = 0i64
+    let scc_count: u64 = 0u64
+    let cycle_funcs: u64 = 0u64
+
+    for start in 0..n {
+        if index_arr[start] != -1i64 { continue }
+        let dfs_node: Vec<u64> = [start]
+        let dfs_edge: Vec<u64> = [0u64]
+        index_arr[start] = next_idx
+        low_arr[start] = next_idx
+        next_idx += 1i64
+        tarjan_st.push(start)
+        on_stack[start] = true
+
+        while (dfs_node.len() > 0u64) {
+            let top = dfs_node.len() - 1u64
+            let v = dfs_node[top]
+            let ei = dfs_edge[top]
+            if ei < adj[v].len() {
+                dfs_edge[top] = ei + 1u64
+                let w = adj[v][ei]
+                if index_arr[w] == -1i64 {
+                    index_arr[w] = next_idx
+                    low_arr[w] = next_idx
+                    next_idx += 1i64
+                    tarjan_st.push(w)
+                    on_stack[w] = true
+                    dfs_node.push(w)
+                    dfs_edge.push(0u64)
+                } else if on_stack[w] {
+                    if index_arr[w] < low_arr[v] {
+                        low_arr[v] = index_arr[w]
+                    }
+                }
+            } else {
+                let _ = dfs_node.pop() ?? 0u64
+                let _ = dfs_edge.pop() ?? 0u64
+                if low_arr[v] == index_arr[v] {
+                    let members: Vec<u64> = []
+                    while (tarjan_st.len() > 0u64) {
+                        let w = tarjan_st.pop() ?? v
+                        on_stack[w] = false
+                        members.push(w)
+                        order.push(w)
+                        if w == v { break }
+                    }
+                    scc_count += 1u64
+                    if members.len() >= 2u64 {
+                        cycle_funcs += members.len()
+                    } else if members.len() == 1u64 && self_loop[members[0]] {
+                        cycle_funcs += 1u64
+                    }
+                }
+                if dfs_node.len() > 0u64 {
+                    let p = dfs_node[dfs_node.len() - 1u64]
+                    if low_arr[v] < low_arr[p] {
+                        low_arr[p] = low_arr[v]
+                    }
+                }
+            }
+        }
+    }
+    (order, scc_count, cycle_funcs)
 }
 
 priv fn taint_collect_callees(
@@ -1181,11 +1682,16 @@ priv fn taint_collect_callees(
     }
 }
 
-pub fn analyze_taint_interproc(b: [u8], info: BinaryInfo, func_name: str, stmts: [IrStmt]) -> (Vec<TaintFinding>, Vec<TaintFuncSummary>) {
+pub fn analyze_taint_interproc_meta(b: [u8], info: BinaryInfo, func_name: str, stmts: [IrStmt]) -> (Vec<TaintFinding>, Vec<TaintFuncSummary>, TaintMeta) {
     let summaries: Vec<TaintFuncSummary> = []
     let sum_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum", b))
     let abi = taint_abi_for(info.format, info.arch)
     let ok_arch = info.arch == "x86_64" || info.arch == "aarch64" || info.arch == "riscv" || info.arch == "riscv64"
+    let fp_iters: u64 = 0u64
+    let fp_converged = true
+    let scc_count: u64 = 0u64
+    let cycle_funcs: u64 = 0u64
+
     if info.parse_error.len() == 0u64 && info.format != "wasm32" && ok_arch && stmts.len() > 0u64 {
         let sym_map: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sym", b))
         let sym_vas: Vec<u64> = []
@@ -1205,52 +1711,108 @@ pub fn analyze_taint_interproc(b: [u8], info: BinaryInfo, func_name: str, stmts:
         let cur_norm = taint_norm_sym(func_name)
         let all_names: Vec<str> = []
         let all_stmts: Vec<Vec<IrStmt>> = []
-        // Hop 1: direct callees from target.
+        // Bounded 3-hop BFS callee discovery.
         taint_collect_callees(b, info, stmts, cur_norm, sym_map, sym_vas.view_of(), sym_szs.view_of(), mut seen, mut all_names, mut all_stmts)
-        // Hop 2: sub-callees referenced by hop-1 wrappers (bounded at MAX_TAINT_SUMMARIES).
-        let hop1_len = all_names.len()
-        let h2_names: Vec<str> = []
-        let h2_stmts: Vec<Vec<IrStmt>> = []
-        for ci in 0..hop1_len {
-            if all_names.len() + h2_names.len() >= MAX_TAINT_SUMMARIES { break }
-            taint_collect_callees(b, info, all_stmts[ci].view_of(), cur_norm, sym_map, sym_vas.view_of(), sym_szs.view_of(), mut seen, mut h2_names, mut h2_stmts)
-        }
-        for hi in 0..h2_names.len() {
-            if all_names.len() >= MAX_TAINT_SUMMARIES { break }
-            all_names.push(h2_names[hi].clone())
-            all_stmts.push(h2_stmts[hi].clone())
-        }
-        // Bounded 2-pass bottom-up fixed-point (handles chains & diamond graphs without recursion).
-        let empty_idx: std.SecureMap<str, u64> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sum0", b))
-        for ci in 0..all_names.len() {
-            let sm = summarize_func_taint_with_summaries(abi, all_names[ci], all_stmts[ci].view_of(), b, [], empty_idx)
-            if taint_summary_nonempty(sm) {
-                sum_idx.insert(all_names[ci].clone(), summaries.len())
-                summaries.push(sm)
+        let frontier_start: u64 = 0u64
+        let hop: u64 = 1u64
+        while (hop < MAX_TAINT_HOPS && all_names.len() < MAX_TAINT_SUMMARIES) {
+            let frontier_end = all_names.len()
+            if frontier_start >= frontier_end { break }
+            let nxt_names: Vec<str> = []
+            let nxt_stmts: Vec<Vec<IrStmt>> = []
+            let ci = frontier_start
+            while (ci < frontier_end && all_names.len() + nxt_names.len() < MAX_TAINT_SUMMARIES) {
+                taint_collect_callees(b, info, all_stmts[ci].view_of(), cur_norm, sym_map, sym_vas.view_of(), sym_szs.view_of(), mut seen, mut nxt_names, mut nxt_stmts)
+                ci += 1u64
             }
+            for ni in 0..nxt_names.len() {
+                if all_names.len() >= MAX_TAINT_SUMMARIES { break }
+                all_names.push(nxt_names[ni].clone())
+                all_stmts.push(nxt_stmts[ni].clone())
+            }
+            frontier_start = frontier_end
+            hop += 1u64
         }
-        for ci in 0..all_names.len() {
-            let sm = summarize_func_taint_with_summaries(abi, all_names[ci], all_stmts[ci].view_of(), b, summaries.view_of(), sum_idx)
-            if taint_summary_nonempty(sm) {
-                match sum_idx.get_cloned_str(all_names[ci]) {
-                    .Some(idx) if idx < summaries.len() => { summaries[idx] = sm }
-                    _ => {
-                        sum_idx.insert(all_names[ci].clone(), summaries.len())
-                        summaries.push(sm)
+
+        // Order callees bottom-up (reverse topological SCC order) via iterative Tarjan SCC.
+        let scc_res = taint_tarjan_order(all_names.view_of(), all_stmts.view_of(), b)
+        let scc_order = scc_res.0
+        scc_count = scc_res.1
+        cycle_funcs = scc_res.2
+
+        let sig_map: std.SecureMap<str, str> = std.SecureMap.with_key(derive_sip_key_bytes("bloodray.taint.sig", b))
+        fp_converged = false
+        let iter: u64 = 0u64
+        while (iter < MAX_TAINT_FP_ITERS) {
+            iter += 1u64
+            let changed = false
+            for ci in scc_order {
+                let cname = all_names[ci]
+                let sm = summarize_func_taint_with_summaries(abi, cname, all_stmts[ci].view_of(), b, summaries.view_of(), sum_idx)
+                if taint_summary_nonempty(sm) {
+                    let nsig = taint_summary_sig(sm)
+                    let prev_sig = sig_map.get_cloned_str(cname) ?? ""
+                    if nsig != prev_sig {
+                        sig_map.insert(cname.clone(), nsig)
+                        changed = true
+                    }
+                    match sum_idx.get_cloned_str(cname) {
+                        .Some(idx) if idx < summaries.len() => { summaries[idx] = sm }
+                        _ => {
+                            sum_idx.insert(cname.clone(), summaries.len())
+                            summaries.push(sm)
+                        }
                     }
                 }
             }
+            if !changed {
+                fp_converged = true
+                break
+            }
         }
+        fp_iters = iter
     }
-    let res = taint_analyze_core(abi, func_name, stmts, b, summaries.view_of(), sum_idx, false)
-    (res.0, summaries)
+    let res = taint_analyze_core_with_steps(abi, func_name, stmts, b, summaries.view_of(), sum_idx, false)
+    let meta = TaintMeta {
+        max_hops: MAX_TAINT_HOPS,
+        fp_iterations: fp_iters,
+        fp_converged: fp_converged,
+        scc_count: scc_count,
+        cycle_funcs: cycle_funcs
+    }
+    (res.0, summaries, meta)
+}
+
+pub fn analyze_taint_interproc(b: [u8], info: BinaryInfo, func_name: str, stmts: [IrStmt]) -> (Vec<TaintFinding>, Vec<TaintFuncSummary>) {
+    let r = analyze_taint_interproc_meta(b, info, func_name, stmts)
+    (r.0, r.1)
+}
+
+priv fn push_taint_steps_json(mut out: std.bytes.Bytes, steps: [TaintStep]) {
+    out.push_byte(91u8)
+    for k in 0..steps.len() {
+        if k > 0u64 { out.push_byte(44u8) }
+        let ws = steps[k]
+        out.push_byte(123u8)
+        push_kv_str(mut out, "func", ws.func_name, false)
+        push_kv_str(mut out, "addr", hex_u64(ws.addr), true)
+        push_kv_str(mut out, "role", ws.role, true)
+        push_kv_str(mut out, "detail", ws.detail, true)
+        out.push_str(",\"arg_index\":${ws.arg_index}")
+        out.push_byte(125u8)
+    }
+    out.push_byte(93u8)
 }
 
 pub fn emit_taint_json(path: str, arch: str, name: str, findings: [TaintFinding]) -> str {
-    emit_taint_json_with_summaries(path, arch, name, findings, [])
+    emit_taint_json_meta(path, arch, name, findings, [], default_taint_meta())
 }
 
 pub fn emit_taint_json_with_summaries(path: str, arch: str, name: str, findings: [TaintFinding], summaries: [TaintFuncSummary]) -> str {
+    emit_taint_json_meta(path, arch, name, findings, summaries, default_taint_meta())
+}
+
+pub fn emit_taint_json_meta(path: str, arch: str, name: str, findings: [TaintFinding], summaries: [TaintFuncSummary], meta: TaintMeta) -> str {
     let out = std.bytes.Bytes.new()
     out.push_byte(123u8)
     push_kv_str(mut out, "schema", "bloodray-taint/v1", false)
@@ -1260,6 +1822,11 @@ pub fn emit_taint_json_with_summaries(path: str, arch: str, name: str, findings:
     push_kv_str(mut out, "name", name, true)
     push_kv_u64(mut out, "count", findings.len(), true)
     push_kv_u64(mut out, "summary_count", summaries.len(), true)
+    push_kv_u64(mut out, "max_hops", meta.max_hops, true)
+    push_kv_u64(mut out, "fp_iterations", meta.fp_iterations, true)
+    push_kv_bool(mut out, "fp_converged", meta.fp_converged)
+    push_kv_u64(mut out, "scc_count", meta.scc_count, true)
+    push_kv_u64(mut out, "cycle_funcs", meta.cycle_funcs, true)
     push_kv_key(mut out, "findings", true)
     out.push_byte(91u8)
     for i in 0..findings.len() {
@@ -1276,6 +1843,8 @@ pub fn emit_taint_json_with_summaries(path: str, arch: str, name: str, findings:
         push_kv_u64(mut out, "arg_index", f.arg_index, true)
         push_kv_str(mut out, "provenance", f.provenance, true)
         push_kv_str(mut out, "source", f.source, true)
+        push_kv_key(mut out, "witness", true)
+        push_taint_steps_json(mut out, f.witness.view_of())
         out.push_byte(125u8)
     }
     out.push_byte(93u8)
@@ -1287,6 +1856,8 @@ pub fn emit_taint_json_with_summaries(path: str, arch: str, name: str, findings:
         out.push_byte(123u8)
         push_kv_str(mut out, "func", sm.func_name, false)
         push_kv_str(mut out, "ret_source", sm.ret_source, true)
+        push_kv_key(mut out, "ret_steps", true)
+        push_taint_steps_json(mut out, sm.ret_steps.view_of())
         push_kv_key(mut out, "sink_params", true)
         out.push_byte(91u8)
         for j in 0..sm.sink_params.len() {
@@ -1297,6 +1868,8 @@ pub fn emit_taint_json_with_summaries(path: str, arch: str, name: str, findings:
             push_kv_str(mut out, "rule_id", sp.rule_id, true)
             push_kv_str(mut out, "cwe", sp.cwe, true)
             push_kv_str(mut out, "sink", sp.sink, true)
+            push_kv_key(mut out, "steps", true)
+            push_taint_steps_json(mut out, sp.steps.view_of())
             out.push_byte(125u8)
         }
         out.push_byte(93u8)
@@ -1308,6 +1881,8 @@ pub fn emit_taint_json_with_summaries(path: str, arch: str, name: str, findings:
             out.push_byte(123u8)
             push_kv_u64(mut out, "param_idx", op.param_idx, false)
             push_kv_str(mut out, "source", op.source, true)
+            push_kv_key(mut out, "steps", true)
+            push_taint_steps_json(mut out, op.steps.view_of())
             out.push_byte(125u8)
         }
         out.push_byte(93u8)
@@ -1326,14 +1901,28 @@ pub fn emit_taint_json_with_summaries(path: str, arch: str, name: str, findings:
 }
 
 pub fn emit_taint_text(path: str, arch: str, name: str, findings: [TaintFinding]) -> str {
-    emit_taint_text_with_summaries(path, arch, name, findings, [])
+    emit_taint_text_meta(path, arch, name, findings, [], default_taint_meta())
 }
 
 pub fn emit_taint_text_with_summaries(path: str, arch: str, name: str, findings: [TaintFinding], summaries: [TaintFuncSummary]) -> str {
+    emit_taint_text_meta(path, arch, name, findings, summaries, default_taint_meta())
+}
+
+pub fn emit_taint_text_meta(path: str, arch: str, name: str, findings: [TaintFinding], summaries: [TaintFuncSummary], meta: TaintMeta) -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("bloodray $VERSION taint — $path ($arch, $name, ${findings.len()} findings, ${summaries.len()} summaries)\n")
+    let conv_s = if meta.fp_converged { "converged" } else { "capped" }
+    out.push_str("bloodray $VERSION taint — $path ($arch, $name, ${findings.len()} findings, ${summaries.len()} summaries, ${meta.max_hops}-hop, fp=${meta.fp_iterations} $conv_s, scc=${meta.scc_count}, cycles=${meta.cycle_funcs})\n")
     for f in findings {
         out.push_str("  [${f.severity}] ${f.rule_id} (${f.cwe}) ${f.func_name}@${hex_u64(f.call_addr)} -> ${f.sink}(arg${f.arg_index}) [${f.provenance}: ${f.source}]\n")
+        if f.witness.len() > 0u64 {
+            out.push_str("    chain: ")
+            for k in 0..f.witness.len() {
+                if k > 0u64 { out.push_str(" -> ") }
+                let ws = f.witness[k]
+                out.push_str("${ws.func_name}@${hex_u64(ws.addr)}[${ws.role}:${ws.detail}]")
+            }
+            out.push_str("\n")
+        }
     }
     std.text.from_utf8_lossy(out.view_of())
 }
@@ -1364,6 +1953,10 @@ priv fn push_taint_sarif_rule(mut out: std.bytes.Bytes, r: TaintSarifRule, comma
 }
 
 pub fn emit_taint_sarif_json(path: str, arch: str, name: str, findings: [TaintFinding], summaries: [TaintFuncSummary]) -> str {
+    emit_taint_sarif_json_meta(path, arch, name, findings, summaries, default_taint_meta())
+}
+
+pub fn emit_taint_sarif_json_meta(path: str, arch: str, name: str, findings: [TaintFinding], summaries: [TaintFuncSummary], meta: TaintMeta) -> str {
     let out = std.bytes.Bytes.new()
     out.push_byte(123u8)
     push_kv_str(mut out, "$$schema", "https://json.schemastore.org/sarif-2.1.0.json", false)
@@ -1420,6 +2013,67 @@ pub fn emit_taint_sarif_json(path: str, arch: str, name: str, findings: [TaintFi
         out.push_byte(93u8)
         out.push_byte(125u8)
         out.push_byte(93u8)
+        if f.witness.len() > 0u64 {
+            push_kv_key(mut out, "codeFlows", true)
+            out.push_byte(91u8)
+            out.push_byte(123u8)
+            push_kv_key(mut out, "message", false)
+            out.push_byte(123u8)
+            push_kv_str(mut out, "text", "Dataflow path: ${f.source} -> ${f.sink}(arg${f.arg_index}) (${f.witness.len()} steps)", false)
+            out.push_byte(125u8)
+            push_kv_key(mut out, "threadFlows", true)
+            out.push_byte(91u8)
+            out.push_byte(123u8)
+            push_kv_key(mut out, "locations", false)
+            out.push_byte(91u8)
+            let nest: u64 = 0u64
+            for k in 0..f.witness.len() {
+                if k > 0u64 { out.push_byte(44u8) }
+                let ws = f.witness[k]
+                let imp = if ws.role == "source" || ws.role == "sink" { "essential" } else { "important" }
+                out.push_byte(123u8)
+                push_kv_u64(mut out, "nestingLevel", nest, false)
+                push_kv_str(mut out, "importance", imp, true)
+                push_kv_key(mut out, "location", true)
+                out.push_byte(123u8)
+                push_kv_key(mut out, "physicalLocation", false)
+                out.push_byte(123u8)
+                push_kv_key(mut out, "artifactLocation", false)
+                out.push_byte(123u8); push_kv_str(mut out, "uri", path, false); out.push_byte(125u8)
+                push_kv_key(mut out, "address", true)
+                out.push_byte(123u8)
+                push_kv_u64(mut out, "absoluteAddress", ws.addr, false)
+                push_kv_str(mut out, "name", "${ws.func_name}@${hex_u64(ws.addr)}", true)
+                out.push_byte(125u8)
+                out.push_byte(125u8)
+                push_kv_key(mut out, "logicalLocations", true)
+                out.push_byte(91u8)
+                out.push_byte(123u8)
+                push_kv_str(mut out, "name", ws.func_name, false)
+                push_kv_str(mut out, "fullyQualifiedName", "${ws.func_name}@${hex_u64(ws.addr)}", true)
+                push_kv_str(mut out, "kind", "function", true)
+                out.push_byte(125u8)
+                out.push_byte(93u8)
+                push_kv_key(mut out, "message", true)
+                out.push_byte(123u8)
+                push_kv_str(mut out, "text", "[${ws.role}] ${ws.func_name}@${hex_u64(ws.addr)}: ${ws.detail}", false)
+                out.push_byte(125u8)
+                push_kv_key(mut out, "properties", true)
+                out.push_byte(123u8)
+                push_kv_str(mut out, "bloodray:role", ws.role, false)
+                push_kv_str(mut out, "bloodray:addr", hex_u64(ws.addr), true)
+                out.push_str(",\"bloodray:arg_index\":${ws.arg_index}")
+                out.push_byte(125u8)
+                out.push_byte(125u8)
+                out.push_byte(125u8)
+                if ws.role == "call" && nest < 8u64 { nest += 1u64 }
+            }
+            out.push_byte(93u8)
+            out.push_byte(125u8)
+            out.push_byte(93u8)
+            out.push_byte(125u8)
+            out.push_byte(93u8)
+        }
         push_kv_key(mut out, "properties", true)
         out.push_byte(123u8)
         push_kv_str(mut out, "bloodray:cwe", f.cwe, false)
@@ -1428,6 +2082,7 @@ pub fn emit_taint_sarif_json(path: str, arch: str, name: str, findings: [TaintFi
         push_kv_str(mut out, "bloodray:call_addr", hex_u64(f.call_addr), true)
         push_kv_str(mut out, "bloodray:provenance", f.provenance, true)
         push_kv_str(mut out, "bloodray:source", f.source, true)
+        push_kv_u64(mut out, "bloodray:witness_steps", f.witness.len(), true)
         out.push_byte(125u8)
         out.push_byte(125u8)
     }
@@ -1437,6 +2092,11 @@ pub fn emit_taint_sarif_json(path: str, arch: str, name: str, findings: [TaintFi
     push_kv_str(mut out, "bloodray:arch", arch, false)
     push_kv_str(mut out, "bloodray:target", name, true)
     push_kv_u64(mut out, "bloodray:summary_count", summaries.len(), true)
+    push_kv_u64(mut out, "bloodray:max_hops", meta.max_hops, true)
+    push_kv_u64(mut out, "bloodray:fp_iterations", meta.fp_iterations, true)
+    push_kv_bool(mut out, "bloodray:fp_converged", meta.fp_converged)
+    push_kv_u64(mut out, "bloodray:scc_count", meta.scc_count, true)
+    push_kv_u64(mut out, "bloodray:cycle_funcs", meta.cycle_funcs, true)
     out.push_byte(125u8)
     out.push_byte(125u8)
     out.push_byte(93u8)

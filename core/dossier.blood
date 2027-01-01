@@ -38,6 +38,66 @@ priv fn dossier_entropy_svg(bins: [u64]) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+priv fn trunc_svg_label(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return html_escape(s) }
+    html_escape(s[0..max_len].clone())
+}
+
+priv fn dossier_taint_flow_svg(taint_findings: [TaintFinding]) -> str {
+    let flows: Vec<u64> = []
+    for i in 0..taint_findings.len() {
+        if taint_findings[i].witness.len() > 0u64 && flows.len() < 12u64 {
+            flows.push(i)
+        }
+    }
+    if flows.len() == 0u64 { return "" }
+    let max_nodes: u64 = 1u64
+    for fi in flows {
+        let wn = taint_findings[fi].witness.len()
+        if wn > max_nodes { max_nodes = wn }
+    }
+    if max_nodes > 8u64 { max_nodes = 8u64 }
+    let node_w: u64 = 152u64
+    let node_h: u64 = 48u64
+    let gap_x: u64 = 24u64
+    let row_h: u64 = 78u64
+    let w = 24u64 + max_nodes * node_w + (if max_nodes > 1u64 { (max_nodes - 1u64) * gap_x } else { 0u64 }) + 24u64
+    let h = 16u64 + flows.len() * row_h
+    let out = std.bytes.Bytes.new()
+    out.push_str("<div style=\"margin-top:10px;overflow-x:auto\"><div class=\"muted\" style=\"margin-bottom:4px\">Dataflow Witness Call-Chains (${flows.len()} flows)</div>")
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $w $h\" width=\"$w\" height=\"$h\" role=\"img\" aria-label=\"taint call-chain diagram\">")
+    out.push_str("<defs><marker id=\"tarr\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"#64748b\"/></marker></defs>")
+    for ri in 0..flows.len() {
+        let f = taint_findings[flows[ri]]
+        let y_lbl = 16u64 + ri * row_h
+        let y = y_lbl + 10u64
+        out.push_str("<text x=\"12\" y=\"$y_lbl\" fill=\"#94a3b8\" font-size=\"10\" font-family=\"ui-monospace,monospace\">${html_escape(f.rule_id)} (${html_escape(f.cwe)}) -&gt; ${html_escape(f.sink)}(arg${f.arg_index})</text>")
+        let wn = if f.witness.len() < 8u64 { f.witness.len() } else { 8u64 }
+        for ni in 0..wn {
+            let ws = f.witness[ni]
+            let x = 12u64 + ni * (node_w + gap_x)
+            let stroke = if ws.role == "source" { "#f59e0b" } else if ws.role == "sink" { "#ef4444" } else if ws.role == "out_param" { "#a855f7" } else { "#38bdf8" }
+            let fill = if ws.role == "sink" { "#2a1215" } else if ws.role == "source" { "#261c0a" } else { "#0f172a" }
+            out.push_str("<rect x=\"$x\" y=\"$y\" width=\"$node_w\" height=\"$node_h\" rx=\"6\" fill=\"$fill\" stroke=\"$stroke\" stroke-width=\"1.4\"/>")
+            let tx = x + 8u64
+            let ty1 = y + 15u64
+            let ty2 = y + 29u64
+            let ty3 = y + 41u64
+            out.push_str("<text x=\"$tx\" y=\"$ty1\" fill=\"$stroke\" font-size=\"9\" font-family=\"ui-monospace,monospace\">${html_escape(ws.role)} @ ${hex_u64(ws.addr)}</text>")
+            out.push_str("<text x=\"$tx\" y=\"$ty2\" fill=\"#e2e8f0\" font-size=\"10\" font-weight=\"600\" font-family=\"ui-monospace,monospace\">${trunc_svg_label(ws.func_name, 20u64)}</text>")
+            out.push_str("<text x=\"$tx\" y=\"$ty3\" fill=\"#94a3b8\" font-size=\"9\" font-family=\"ui-monospace,monospace\">${trunc_svg_label(ws.detail, 22u64)}</text>")
+            if ni + 1u64 < wn {
+                let x1 = x + node_w
+                let x2 = x + node_w + gap_x - 2u64
+                let ym = y + (node_h / 2u64)
+                out.push_str("<line x1=\"$x1\" y1=\"$ym\" x2=\"$x2\" y2=\"$ym\" stroke=\"#64748b\" stroke-width=\"1.3\" marker-end=\"url(#tarr)\"/>")
+            }
+        }
+    }
+    out.push_str("</svg></div>")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 priv fn dossier_badge(label: str, val: str, cls: str) -> str {
     "<span class=\"b $cls\">${html_escape(label)}: ${html_escape(val)}</span>"
 }
@@ -152,12 +212,13 @@ pub fn build_dossier_html_with_taint_and_summaries(
     if taint_findings.len() == 0u64 {
         out.push_str("<div class=\"muted\">No non-constant tainted arguments reached monitored sinks.</div>")
     } else {
-        out.push_str("<table><thead><tr><th>Rule</th><th>CWE</th><th>Severity</th><th>Addr</th><th>Sink</th><th>Source</th></tr></thead><tbody>")
+        out.push_str("<table><thead><tr><th>Rule</th><th>CWE</th><th>Severity</th><th>Addr</th><th>Sink</th><th>Source</th><th>Hops</th></tr></thead><tbody>")
         for tf in taint_findings {
             let tcls = if tf.severity == "critical" { "err" } else { "warn" }
-            out.push_str("<tr><td>${html_escape(tf.rule_id)}</td><td>${html_escape(tf.cwe)}</td><td><span class=\"b $tcls\">${html_escape(tf.severity)}</span></td><td>${hex_u64(tf.call_addr)}</td><td>${html_escape(tf.sink)}(arg${tf.arg_index})</td><td>${html_escape(tf.provenance)}: ${html_escape(tf.source)}</td></tr>")
+            out.push_str("<tr><td>${html_escape(tf.rule_id)}</td><td>${html_escape(tf.cwe)}</td><td><span class=\"b $tcls\">${html_escape(tf.severity)}</span></td><td>${hex_u64(tf.call_addr)}</td><td>${html_escape(tf.sink)}(arg${tf.arg_index})</td><td>${html_escape(tf.provenance)}: ${html_escape(tf.source)}</td><td>${tf.witness.len()}</td></tr>")
         }
         out.push_str("</tbody></table>")
+        out.push_str(dossier_taint_flow_svg(taint_findings))
     }
     if taint_summaries.len() > 0u64 {
         out.push_str("<div class=\"muted\" style=\"margin-top:8px\">Callee Summaries (${taint_summaries.len()})</div>")

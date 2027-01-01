@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "7.9.0"
+pub const VERSION: str = "8.0.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -934,10 +934,10 @@ pub fn bray_taint_out_fmt(b: [u8], path: str, target_section: str, max_insns: u6
             else { "// bloodray taint error: ${res.3}\n" }
     }
     let stmts = lift_to_ir(b, res.0, res.1.view_of())
-    let t_res = analyze_taint_interproc(b, res.0, res.2, stmts.view_of())
-    if fmt == "sarif" { emit_taint_sarif_json(path, res.0.arch, res.2, t_res.0.view_of(), t_res.1.view_of()) }
-    else if fmt == "json" { emit_taint_json_with_summaries(path, res.0.arch, res.2, t_res.0.view_of(), t_res.1.view_of()) }
-    else { emit_taint_text_with_summaries(path, res.0.arch, res.2, t_res.0.view_of(), t_res.1.view_of()) }
+    let t_res = analyze_taint_interproc_meta(b, res.0, res.2, stmts.view_of())
+    if fmt == "sarif" { emit_taint_sarif_json_meta(path, res.0.arch, res.2, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
+    else if fmt == "json" { emit_taint_json_meta(path, res.0.arch, res.2, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
+    else { emit_taint_text_meta(path, res.0.arch, res.2, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
 }
 
 pub fn bray_taint_out(b: [u8], path: str, target_section: str, max_insns: u64, as_json: bool, arch_override: str) -> str {
@@ -956,10 +956,10 @@ pub fn bray_func_taint_fmt(b: [u8], path: str, func_q: str, max_insns: u64, fmt:
             let lim = if max_insns == 0u64 { 512u64 } else if max_insns > 4096u64 { 4096u64 } else { max_insns }
             let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
             let stmts = lift_to_ir(b, info, insns.view_of())
-            let t_res = analyze_taint_interproc(b, info, r.3, stmts.view_of())
-            if fmt == "sarif" { emit_taint_sarif_json(path, info.arch, r.3, t_res.0.view_of(), t_res.1.view_of()) }
-            else if fmt == "json" { emit_taint_json_with_summaries(path, info.arch, r.3, t_res.0.view_of(), t_res.1.view_of()) }
-            else { emit_taint_text_with_summaries(path, info.arch, r.3, t_res.0.view_of(), t_res.1.view_of()) }
+            let t_res = analyze_taint_interproc_meta(b, info, r.3, stmts.view_of())
+            if fmt == "sarif" { emit_taint_sarif_json_meta(path, info.arch, r.3, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
+            else if fmt == "json" { emit_taint_json_meta(path, info.arch, r.3, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
+            else { emit_taint_text_meta(path, info.arch, r.3, t_res.0.view_of(), t_res.1.view_of(), t_res.2) }
         }
         .None => if fmt == "sarif" { emit_taint_sarif_json(path, info.arch, func_q, [], []) }
             else if fmt == "json" { emit_taint_json(path, info.arch, func_q, []) }
