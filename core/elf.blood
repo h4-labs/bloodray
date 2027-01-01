@@ -165,6 +165,15 @@ fn is_unsafe_rpath(s: str) -> bool {
     false
 }
 
+fn is_standard_elf_interp(s: str) -> bool {
+    if s.len() == 0u64 { return true }
+    if !s.starts_with("/") || s.contains("..") { return false }
+    if s.starts_with("/tmp") || s.starts_with("/var/tmp") || s.starts_with("/dev/shm") { return false }
+    s.starts_with("/lib/") || s.starts_with("/lib64/") || s.starts_with("/usr/lib/")
+        || s.starts_with("/usr/lib64/") || s.starts_with("/system/bin/linker")
+        || s.starts_with("/libexec/ld-elf") || s.starts_with("/nix/store/")
+}
+
 fn is_fortify_sym(name: str) -> bool {
     if !name.ends_with("_chk") || !name.starts_with("__") {
         return false
@@ -441,6 +450,9 @@ pub fn parse_elf(b: [u8], path: str, sha: str) -> BinaryInfo {
                 dyn_sz = p_filesz
             } else if p_type == 3u32 && p_offset < b.len() {
                 info.interp = rd_cstr(b, p_offset, 256u64)
+                if info.interp.len() > 0u64 && !is_standard_elf_interp(info.interp) {
+                    info.warnings.push("ELF PT_INTERP uses non-standard dynamic linker: ${info.interp}")
+                }
             } else if p_type == 4u32 || p_type == 0x6474e553u32 {
                 let abi = parse_gnu_abi_tag(b, p_offset, p_filesz, le)
                 if abi.len() > 0u64 {

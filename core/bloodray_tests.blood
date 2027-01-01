@@ -3697,3 +3697,69 @@ test "v7.8.0 Mach-O LC_LINKER_OPTION emits note and BRAY032" {
     let saw_rule = for f in findings { if f.rule_id == "BRAY032" { break true } } else { false }
     assert saw_rule
 }
+
+priv fn make_test_elf_v790(interp: str) -> std.bytes.Bytes {
+    let e = std.bytes.Bytes.new()
+    for _ in 0u64..0xc0u64 { e.push_byte(0u8) }
+    e.set(0u64, 0x7fu8); e.set(1u64, 0x45u8); e.set(2u64, 0x4cu8); e.set(3u64, 0x46u8)
+    e.set(4u64, 2u8); e.set(5u64, 1u8); e.set(6u64, 1u8)
+    e.put_u16_le(16u64, 3u16); e.put_u16_le(18u64, 62u16); e.put_u32_le(20u64, 1u32)
+    e.put_u64_le(32u64, 64u64); e.put_u16_le(54u64, 56u16); e.put_u16_le(56u64, 1u16)
+    e.put_u32_le(64u64, 3u32)
+    e.put_u64_le(72u64, 0x80u64)
+    e.put_u64_le(96u64, interp.len() + 1u64)
+    for i in 0..interp.len() { e.set(0x80u64 + i, interp.byte(i)) }
+    e
+}
+
+priv fn make_test_pe_v790(sec_chars: u32) -> std.bytes.Bytes {
+    let p = std.bytes.Bytes.new()
+    for _ in 0u64..0x240u64 { p.push_byte(0u8) }
+    p.set(0u64, 0x4du8); p.set(1u64, 0x5au8)
+    p.put_u32_le(0x3cu64, 0x80u32)
+    p.set(0x80u64, 0x50u8); p.set(0x81u64, 0x45u8)
+    p.put_u16_le(0x84u64, 0x8664u16)
+    p.put_u16_le(0x86u64, 1u16)
+    p.put_u16_le(0x94u64, 0xf0u16)
+    p.put_u16_le(0x98u64, 0x020bu16)
+    p.put_u32_le(0xa8u64, 0x1010u32)
+    p.put_u64_le(0xb0u64, 0x140000000u64)
+    p.put_u32_le(0xd4u64, 0x200u32)
+    let sname = ".stub"
+    for i in 0..sname.len() { p.set(0x188u64 + i, sname.byte(i)) }
+    p.put_u32_le(0x190u64, 0x200u32)
+    p.put_u32_le(0x194u64, 0x1000u32)
+    p.put_u32_le(0x198u64, 0x40u32)
+    p.put_u32_le(0x19cu64, 0x200u32)
+    p.put_u32_le(0x1acu64, sec_chars)
+    p
+}
+
+test "v7.9.0 ELF non-standard and traversal PT_INTERP emit BRAY034" {
+    let b1 = make_test_elf_v790("/tmp/custom-ld.so")
+    let f1 = audit_binary(parse_elf(b1.view_of(), "tmp.elf", "0"), [])
+    let saw1 = for x in f1 { if x.rule_id == "BRAY034" { break true } } else { false }
+    assert saw1
+
+    let b2 = make_test_elf_v790("/lib64/../tmp/ld.so")
+    let f2 = audit_binary(parse_elf(b2.view_of(), "trav.elf", "0"), [])
+    let saw2 = for x in f2 { if x.rule_id == "BRAY034" { break true } } else { false }
+    assert saw2
+
+    let b3 = make_test_elf_v790("/lib64/ld-linux-x86-64.so.2")
+    let f3 = audit_binary(parse_elf(b3.view_of(), "ok.elf", "0"), [])
+    let saw3 = for x in f3 { if x.rule_id == "BRAY034" { break true } } else { false }
+    assert !saw3
+}
+
+test "v7.9.0 PE entry point in writable section emits BRAY033" {
+    let b1 = make_test_pe_v790(0xc0000040u32)
+    let f1 = audit_binary(parse_pe(b1.view_of(), "stub.exe", "0"), [])
+    let saw1 = for x in f1 { if x.rule_id == "BRAY033" { break true } } else { false }
+    assert saw1
+
+    let b2 = make_test_pe_v790(0x60000020u32)
+    let f2 = audit_binary(parse_pe(b2.view_of(), "ok.exe", "0"), [])
+    let saw2 = for x in f2 { if x.rule_id == "BRAY033" { break true } } else { false }
+    assert !saw2
+}
