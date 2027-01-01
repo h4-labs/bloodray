@@ -189,17 +189,22 @@ pub fn diff_taint_findings(
     }
 }
 
-pub fn diff_binary_taint(a: [u8], name_a: str, b: [u8], name_b: str, max_insns: u64) -> TaintDiffReport {
+pub fn diff_binary_taint_with_shas(a: [u8], name_a: str, b: [u8], name_b: str, max_insns: u64) -> (TaintDiffReport, str, str) {
     let ra = collect_all_funcs_taint(a, name_a, max_insns)
     let rb = collect_all_funcs_taint(b, name_b, max_insns)
     let err = if ra.0.parse_error.len() > 0u64 { "baseline: ${ra.0.parse_error}" }
         else if rb.0.parse_error.len() > 0u64 { "target: ${rb.0.parse_error}" }
         else { "" }
-    diff_taint_findings(
+    let rep = diff_taint_findings(
         name_a, ra.0.arch, ra.4, ra.1.view_of(),
         name_b, rb.0.arch, rb.4, rb.1.view_of(),
         err
     )
+    (rep, ra.0.sha256, rb.0.sha256)
+}
+
+pub fn diff_binary_taint(a: [u8], name_a: str, b: [u8], name_b: str, max_insns: u64) -> TaintDiffReport {
+    diff_binary_taint_with_shas(a, name_a, b, name_b, max_insns).0
 }
 
 pub fn emit_taint_diff_json(d: TaintDiffReport) -> str {
@@ -429,13 +434,123 @@ pub fn emit_taint_diff_junit(d: TaintDiffReport) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+fn td_is_hex64(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.len() != 64u64 { return false }
+    for i in 0u64..b.len() {
+        let ch = b[i]
+        let ok = (ch >= 48u8 && ch <= 57u8) || (ch >= 97u8 && ch <= 102u8)
+        if !ok { return false }
+    }
+    true
+}
+
+fn push_bray_intoto_subject(mut out: std.bytes.Bytes, first: bool, name: str, digest: str) -> bool {
+    if !td_is_hex64(digest) { return first }
+    if !first { out.push_byte(44u8) }
+    out.push_str("{\"name\":")
+    push_json_str(mut out, name)
+    out.push_str(",\"digest\":{\"sha256\":")
+    push_json_str(mut out, digest)
+    out.push_str("}}")
+    false
+}
+
+pub struct TaintIntotoTarget {
+    pub path: str
+    pub arch: str
+    pub scope: str
+    pub bin_sha: str
+}
+
+/// Emits an in-toto Statement v1 envelope (`https://in-toto.io/Statement/v1`) for a taint sweep.
+pub fn emit_taint_intoto(target: TaintIntotoTarget, findings: [TaintFinding], meta: TaintMeta) -> str {
+    let json_sha = sha256_hex(std.bytes.of_str(emit_taint_json_meta(target.path, target.arch, target.scope, findings, [], meta)).view_of())
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[")
+    let first = push_bray_intoto_subject(mut out, true, target.path, target.bin_sha)
+    let _ = push_bray_intoto_subject(mut out, first, "bloodray-taint/v1:${target.path}", json_sha)
+    out.push_str("],\"predicateType\":\"https://h4-labs.github.io/bloodray/predicates/taint/v1\",\"predicate\":{\"producer\":{\"name\":\"bloodray\",\"version\":")
+    push_json_str(mut out, VERSION)
+    out.push_str(",\"coreCaps\":[]},\"path\":")
+    push_json_str(mut out, target.path)
+    out.push_str(",\"arch\":")
+    push_json_str(mut out, target.arch)
+    out.push_str(",\"scope\":")
+    push_json_str(mut out, target.scope)
+    out.push_str(",\"fpConverged\":${meta.fp_converged},\"fpIterations\":${meta.fp_iterations},\"sccCount\":${meta.scc_count},\"findingCount\":${findings.len()},\"findings\":[")
+    let flim = if findings.len() < 128u64 { findings.len() } else { 128u64 }
+    for fi in 0u64..flim {
+        if fi > 0u64 { out.push_byte(44u8) }
+        let f = findings[fi]
+        out.push_str("{\"ruleId\":")
+        push_json_str(mut out, f.rule_id)
+        out.push_str(",\"cwe\":")
+        push_json_str(mut out, f.cwe)
+        out.push_str(",\"severity\":")
+        push_json_str(mut out, f.severity)
+        out.push_str(",\"func\":")
+        push_json_str(mut out, f.func_name)
+        out.push_str(",\"sink\":")
+        push_json_str(mut out, f.sink)
+        out.push_str(",\"source\":")
+        push_json_str(mut out, f.source)
+        out.push_byte(125u8)
+    }
+    out.push_str("]}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Emits an in-toto Statement v1 envelope (`https://in-toto.io/Statement/v1`) for a TaintDiffReport,
+/// binding baseline and target binary SHA-256 digests when valid 64-hex lowercase strings are supplied.
+pub fn emit_taint_diff_intoto_with_shas(d: TaintDiffReport, sha_a: str, sha_b: str) -> str {
+    let diff_sha = sha256_hex(std.bytes.of_str(emit_taint_diff_json(d)).view_of())
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[")
+    let first = push_bray_intoto_subject(mut out, true, d.path_a, sha_a)
+    first = push_bray_intoto_subject(mut out, first, d.path_b, sha_b)
+    let _ = push_bray_intoto_subject(mut out, first, "bloodray-taint-diff/v1:${d.path_a}->${d.path_b}", diff_sha)
+    out.push_str("],\"predicateType\":\"https://h4-labs.github.io/bloodray/predicates/taint-diff/v1\",\"predicate\":{\"producer\":{\"name\":\"bloodray\",\"version\":")
+    push_json_str(mut out, VERSION)
+    out.push_str(",\"coreCaps\":[]},\"pathA\":")
+    push_json_str(mut out, d.path_a)
+    out.push_str(",\"pathB\":")
+    push_json_str(mut out, d.path_b)
+    out.push_str(",\"archA\":")
+    push_json_str(mut out, d.arch_a)
+    out.push_str(",\"archB\":")
+    push_json_str(mut out, d.arch_b)
+    out.push_str(",\"verdict\":")
+    push_json_str(mut out, d.verdict)
+    out.push_str(",\"regressionScore\":${d.regression_score},\"introducedCount\":${d.introduced_count},\"fixedCount\":${d.fixed_count},\"persistedCount\":${d.persisted_count},\"flows\":[")
+    let flim = if d.items.len() < 256u64 { d.items.len() } else { 256u64 }
+    for fi in 0u64..flim {
+        if fi > 0u64 { out.push_byte(44u8) }
+        let it = d.items[fi]
+        out.push_str("{\"state\":")
+        push_json_str(mut out, taint_diff_state_str(it.state))
+        out.push_str(",\"ruleId\":")
+        push_json_str(mut out, it.rule_id)
+        out.push_str(",\"cwe\":")
+        push_json_str(mut out, it.cwe)
+        out.push_str(",\"severity\":")
+        push_json_str(mut out, it.severity)
+        out.push_str(",\"key\":")
+        push_json_str(mut out, it.key)
+        out.push_byte(125u8)
+    }
+    out.push_str("]}}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 pub fn bray_taint_diff_out(a: [u8], name_a: str, b: [u8], name_b: str, fmt: str, max_insns: u64) -> str {
-    let d = diff_binary_taint(a, name_a, b, name_b, max_insns)
+    let (d, sha_a, sha_b) = diff_binary_taint_with_shas(a, name_a, b, name_b, max_insns)
     match fmt {
         "json" => emit_taint_diff_json(d)
         "svg" => emit_taint_diff_svg(d)
         "sarif" => emit_taint_diff_sarif(d)
         "junit" => emit_taint_diff_junit(d)
+        "intoto" => emit_taint_diff_intoto_with_shas(d, sha_a, sha_b)
         "md" => emit_taint_diff_md(d)
         "markdown" => emit_taint_diff_md(d)
         _ => emit_taint_diff_text(d)
