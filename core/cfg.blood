@@ -425,3 +425,218 @@ pub fn emit_cfg_mermaid(graph: CfgReport) -> str {
     }
     std.text.from_utf8_lossy(out.view_of())
 }
+
+priv const MAX_SVG_BLOCKS: u64 = 48u64
+
+priv fn cfg_taint_rank(role: str) -> u8 {
+    if role == "sink" { 3u8 }
+    else if role == "source" { 2u8 }
+    else if role.len() > 0u64 { 1u8 }
+    else { 0u8 }
+}
+
+priv fn block_taint_role(blk: BasicBlock, taint_addrs: [u64], taint_roles: [str]) -> str {
+    let best = ""
+    let best_r: u8 = 0u8
+    let lim = if taint_addrs.len() < taint_roles.len() { taint_addrs.len() } else { taint_roles.len() }
+    for i in 0u64..lim {
+        let a = taint_addrs[i]
+        let inside = (a >= blk.start_addr && a <= blk.end_addr) || for ia in blk.insn_addrs { if ia == a { break true } } else { false }
+        if inside {
+            let r = cfg_taint_rank(taint_roles[i])
+            if r > best_r {
+                best_r = r
+                best = taint_roles[i].clone()
+            }
+        }
+    }
+    best
+}
+
+pub fn emit_cfg_svg_with_taint(graph: CfgReport, taint_addrs: [u64], taint_roles: [str]) -> str {
+    let total_n = graph.blocks.len()
+    let n = if total_n > MAX_SVG_BLOCKS { MAX_SVG_BLOCKS } else { total_n }
+    if n == 0u64 {
+        return "<svg xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-label=\"control-flow graph diagram\" viewBox=\"0 0 420 72\" width=\"420\" height=\"72\"><rect width=\"420\" height=\"72\" rx=\"8\" fill=\"#0d1117\" stroke=\"#30363d\"/><text x=\"210\" y=\"40\" text-anchor=\"middle\" fill=\"#8b949e\" font-family=\"monospace\" font-size=\"12\">No basic blocks decoded for CFG</text></svg>"
+    }
+
+    let layers: Vec<i64> = []
+    for _ in 0u64..n { layers.push(-1i64) }
+    let q: Vec<u64> = [0u64]
+    layers[0] = 0i64
+    let qi: u64 = 0u64
+    while qi < q.len() {
+        let u = q[qi]
+        qi += 1u64
+        let lu = layers[u]
+        for e in graph.edges {
+            if e.src == u && e.dst < n && layers[e.dst] < 0i64 {
+                layers[e.dst] = lu + 1i64
+                q.push(e.dst)
+            }
+        }
+    }
+    let max_layer: u64 = 0u64
+    for i in 0u64..n {
+        if layers[i] < 0i64 {
+            layers[i] = (max_layer + 1u64).to_i64()
+        }
+        let li = layers[i].to_u64()
+        if li > max_layer { max_layer = li }
+    }
+    let num_layers = max_layer + 1u64
+    let layer_counts: Vec<u64> = []
+    let col_idx: Vec<u64> = []
+    for _ in 0u64..num_layers { layer_counts.push(0u64) }
+    for i in 0u64..n {
+        let li = layers[i].to_u64()
+        col_idx.push(layer_counts[li])
+        layer_counts[li] = layer_counts[li] + 1u64
+    }
+    let max_cols: u64 = 1u64
+    for lc in layer_counts {
+        if lc > max_cols { max_cols = lc }
+    }
+
+    let box_w: u64 = 196u64
+    let box_h: u64 = 58u64
+    let gap_x: u64 = 28u64
+    let gap_y: u64 = 44u64
+    let pad_x: u64 = 36u64
+    let pad_top: u64 = 52u64
+    let pad_bot: u64 = 44u64
+    let has_right_arc = graph.loops.len() > 0u64 || for e in graph.edges {
+        if e.src < n && e.dst < n && layers[e.dst] < layers[e.src] { break true }
+    } else { false }
+    let has_bot_arc = for e in graph.edges {
+        if e.src < n && e.dst < n && layers[e.src] == layers[e.dst] {
+            let cs = col_idx[e.src]
+            let cd = col_idx[e.dst]
+            if cs + 1u64 != cd && cd + 1u64 != cs { break true }
+        }
+    } else { false }
+    let extra_r: u64 = if has_right_arc { 44u64 } else { 0u64 }
+    let extra_b: u64 = if has_bot_arc { 20u64 } else { 0u64 }
+    let row_span_w = max_cols * box_w + (max_cols - 1u64) * gap_x
+    let svg_w = pad_x * 2u64 + (if row_span_w < 680u64 { 680u64 } else { row_span_w }) + extra_r
+    let svg_h = pad_top + num_layers * box_h + (num_layers - 1u64) * gap_y + pad_bot + extra_b
+
+    let bx: Vec<u64> = []
+    let by: Vec<u64> = []
+    for i in 0u64..n {
+        let li = layers[i].to_u64()
+        let cols_here = layer_counts[li]
+        let used_w = cols_here * box_w + (cols_here - 1u64) * gap_x
+        let x0 = (svg_w - extra_r - used_w) / 2u64
+        bx.push(x0 + col_idx[i] * (box_w + gap_x))
+        by.push(pad_top + li * (box_h + gap_y))
+    }
+
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" role=\"img\" aria-label=\"control-flow graph diagram\" viewBox=\"0 0 ${svg_w} ${svg_h}\" width=\"${svg_w}\" height=\"${svg_h}\">")
+    out.push_str("<defs>")
+    out.push_str("<marker id=\"cfgArrG\" markerWidth=\"8\" markerHeight=\"6\" refX=\"7\" refY=\"3\" orient=\"auto\"><path d=\"M0,0 L8,3 L0,6 z\" fill=\"#3fb950\"/></marker>")
+    out.push_str("<marker id=\"cfgArrR\" markerWidth=\"8\" markerHeight=\"6\" refX=\"7\" refY=\"3\" orient=\"auto\"><path d=\"M0,0 L8,3 L0,6 z\" fill=\"#f85149\"/></marker>")
+    out.push_str("<marker id=\"cfgArrP\" markerWidth=\"8\" markerHeight=\"6\" refX=\"7\" refY=\"3\" orient=\"auto\"><path d=\"M0,0 L8,3 L0,6 z\" fill=\"#bc8cff\"/></marker>")
+    out.push_str("<marker id=\"cfgArrS\" markerWidth=\"8\" markerHeight=\"6\" refX=\"7\" refY=\"3\" orient=\"auto\"><path d=\"M0,0 L8,3 L0,6 z\" fill=\"#8b949e\"/></marker>")
+    out.push_str("</defs>")
+    out.push_str("<rect width=\"${svg_w}\" height=\"${svg_h}\" rx=\"10\" fill=\"#0d1117\" stroke=\"#30363d\"/>")
+    out.push_str("<text x=\"20\" y=\"28\" fill=\"#e6edf3\" font-family=\"monospace\" font-size=\"13\" font-weight=\"700\">CFG: ${html_escape(graph.name)} | blocks=${n}/${total_n} | edges=${graph.edges.len()} | loops=${graph.loops.len()} | McCabe=${graph.cyclomatic}</text>")
+
+    for e in graph.edges {
+        if e.src >= n || e.dst >= n { continue }
+        let is_loop_back = for lp in graph.loops {
+            if lp.latch_id == e.src && lp.header_id == e.dst { break true }
+        } else { false }
+        let col = if is_loop_back { "#bc8cff" }
+            else if e.kind == "branch_true" { "#3fb950" }
+            else if e.kind == "branch_false" { "#f85149" }
+            else { "#8b949e" }
+        let mk = if is_loop_back { "cfgArrP" }
+            else if e.kind == "branch_true" { "cfgArrG" }
+            else if e.kind == "branch_false" { "cfgArrR" }
+            else { "cfgArrS" }
+        if is_loop_back {
+            let sx = bx[e.src] + box_w
+            let sy = by[e.src] + box_h / 2u64
+            let dx = bx[e.dst] + box_w
+            let dy = by[e.dst] + box_h / 2u64
+            let cx = (if sx > dx { sx } else { dx }) + 34u64
+            out.push_str("<path data-edge=\"loop_back\" d=\"M${sx},${sy} C${cx},${sy} ${cx},${dy} ${dx},${dy}\" fill=\"none\" stroke=\"#bc8cff\" stroke-width=\"1.6\" stroke-dasharray=\"5,3\" marker-end=\"url(#cfgArrP)\"/>")
+        } else if layers[e.src] == layers[e.dst] {
+            let cs = col_idx[e.src]
+            let cd = col_idx[e.dst]
+            if cd == cs + 1u64 {
+                let sx = bx[e.src] + box_w
+                let sy = by[e.src] + box_h / 2u64
+                let dx = bx[e.dst]
+                out.push_str("<path data-edge=\"${html_escape(e.kind)}\" d=\"M${sx},${sy} L${dx},${sy}\" fill=\"none\" stroke=\"$col\" stroke-width=\"1.5\" marker-end=\"url(#$mk)\"/>")
+            } else if cs == cd + 1u64 {
+                let sx = bx[e.src]
+                let sy = by[e.src] + box_h / 2u64
+                let dx = bx[e.dst] + box_w
+                out.push_str("<path data-edge=\"${html_escape(e.kind)}\" d=\"M${sx},${sy} L${dx},${sy}\" fill=\"none\" stroke=\"$col\" stroke-width=\"1.5\" marker-end=\"url(#$mk)\"/>")
+            } else {
+                let sx = bx[e.src] + box_w / 2u64
+                let sy = by[e.src] + box_h
+                let dx = bx[e.dst] + box_w / 2u64
+                let arch_y = sy + 18u64
+                out.push_str("<path data-edge=\"${html_escape(e.kind)}\" d=\"M${sx},${sy} C${sx},${arch_y} ${dx},${arch_y} ${dx},${sy}\" fill=\"none\" stroke=\"$col\" stroke-width=\"1.5\" marker-end=\"url(#$mk)\"/>")
+            }
+        } else if layers[e.dst] < layers[e.src] {
+            let sx = bx[e.src] + box_w
+            let sy = by[e.src] + box_h / 2u64
+            let dx = bx[e.dst] + box_w
+            let dy = by[e.dst] + box_h / 2u64
+            let cx = svg_w - 16u64
+            out.push_str("<path data-edge=\"${html_escape(e.kind)}\" d=\"M${sx},${sy} C${cx},${sy} ${cx},${dy} ${dx},${dy}\" fill=\"none\" stroke=\"$col\" stroke-width=\"1.5\" stroke-dasharray=\"4,2\" marker-end=\"url(#$mk)\"/>")
+        } else {
+            let x1 = bx[e.src] + box_w / 2u64
+            let y1 = by[e.src] + box_h
+            let x2 = bx[e.dst] + box_w / 2u64
+            let y2 = by[e.dst]
+            let mid_y = (y1 + y2) / 2u64
+            out.push_str("<path data-edge=\"${html_escape(e.kind)}\" d=\"M${x1},${y1} C${x1},${mid_y} ${x2},${mid_y} ${x2},${y2}\" fill=\"none\" stroke=\"$col\" stroke-width=\"1.5\" marker-end=\"url(#$mk)\"/>")
+        }
+    }
+
+    for i in 0u64..n {
+        let blk = graph.blocks[i]
+        let is_hdr = for lp in graph.loops { if lp.header_id == blk.id { break true } } else { false }
+        let trole = block_taint_role(blk, taint_addrs, taint_roles)
+        let border = if trole == "sink" { "#f85149" }
+            else if trole == "source" { "#d29922" }
+            else if trole.len() > 0u64 { "#58a6ff" }
+            else if is_hdr { "#bc8cff" }
+            else { "#30363d" }
+        let fill = if trole == "sink" { "#2d1418" }
+            else if trole == "source" { "#2b2110" }
+            else if trole.len() > 0u64 { "#122234" }
+            else { "#161b22" }
+        let x = bx[i]
+        let y = by[i]
+        let term = if blk.terminator.len() > 16u64 { blk.terminator[0..16].clone() } else { blk.terminator.clone() }
+        let taint_attr = if trole.len() > 0u64 { " data-taint-role=\"${html_escape(trole)}\"" } else { "" }
+        out.push_str("<g$taint_attr><title>bb${blk.id} ${hex_u64(blk.start_addr)}..${hex_u64(blk.end_addr)} (${blk.insn_count} insns, term=${html_escape(blk.terminator)})</title>")
+        out.push_str("<rect x=\"$x\" y=\"$y\" width=\"$box_w\" height=\"$box_h\" rx=\"7\" fill=\"$fill\" stroke=\"$border\" stroke-width=\"1.6\"/>")
+        out.push_str("<text x=\"${x + 10u64}\" y=\"${y + 19u64}\" fill=\"#e6edf3\" font-family=\"monospace\" font-size=\"11\" font-weight=\"700\">bb${blk.id} · ${hex_u64(blk.start_addr)}</text>")
+        out.push_str("<text x=\"${x + 10u64}\" y=\"${y + 35u64}\" fill=\"#8b949e\" font-family=\"monospace\" font-size=\"10\">${blk.insn_count} insns · ${html_escape(term)}</text>")
+        out.push_str("<text x=\"${x + 10u64}\" y=\"${y + 50u64}\" fill=\"#6e7681\" font-family=\"monospace\" font-size=\"9\">idom: bb${blk.idom_id}</text>")
+        let pill_x = x + box_w - 44u64
+        if trole.len() > 0u64 {
+            let plbl = if trole == "sink" { "SINK" } else if trole == "source" { "SRC" } else { "TAINT" }
+            let pcol = if trole == "sink" { "#f85149" } else if trole == "source" { "#d29922" } else { "#58a6ff" }
+            out.push_str("<rect x=\"$pill_x\" y=\"${y + 6u64}\" width=\"38\" height=\"14\" rx=\"3\" fill=\"$pcol\"/>")
+            out.push_str("<text x=\"${pill_x + 19u64}\" y=\"${y + 16u64}\" text-anchor=\"middle\" fill=\"#0d1117\" font-family=\"monospace\" font-size=\"8\" font-weight=\"700\">$plbl</text>")
+        } else if is_hdr {
+            out.push_str("<rect x=\"$pill_x\" y=\"${y + 6u64}\" width=\"38\" height=\"14\" rx=\"3\" fill=\"#bc8cff\"/>")
+            out.push_str("<text x=\"${pill_x + 19u64}\" y=\"${y + 16u64}\" text-anchor=\"middle\" fill=\"#0d1117\" font-family=\"monospace\" font-size=\"8\" font-weight=\"700\">LOOP</text>")
+        }
+        out.push_str("</g>")
+    }
+
+    let ly = svg_h - 16u64
+    out.push_str("<text x=\"20\" y=\"$ly\" fill=\"#8b949e\" font-family=\"monospace\" font-size=\"10\">Legend: <tspan fill=\"#3fb950\">branch_true</tspan> · <tspan fill=\"#f85149\">branch_false/SINK</tspan> · <tspan fill=\"#bc8cff\">loop_back/LOOP</tspan> · <tspan fill=\"#d29922\">SRC</tspan> · <tspan fill=\"#58a6ff\">TAINT</tspan></text>")
+    out.push_str("</svg>")
+    std.text.from_utf8_lossy(out.view_of())
+}

@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "8.1.0"
+pub const VERSION: str = "9.0.0"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -220,6 +220,22 @@ priv fn decode_code_insns_arch(b: [u8], path: str, target_section: str, max_insn
     (info, [], "", "CFG/xref analysis requires x86_64 or wasm32 (got $arch)")
 }
 
+priv fn emit_cfg_svg_live(b: [u8], info: BinaryInfo, fn_name: str, insns: [Insn], cfg: CfgReport) -> str {
+    let t_addrs: Vec<u64> = []
+    let t_roles: Vec<str> = []
+    if info.parse_error.len() == 0u64 && insns.len() > 0u64 {
+        let stmts = lift_to_ir(b, info, insns)
+        let taint_res = analyze_taint_interproc(b, info, fn_name, stmts.view_of())
+        for tf in taint_res.0 {
+            for ws in tf.witness {
+                t_addrs.push(ws.addr)
+                t_roles.push(ws.role.clone())
+            }
+        }
+    }
+    emit_cfg_svg_with_taint(cfg, t_addrs.view_of(), t_roles.view_of())
+}
+
 pub fn bray_cfg_out(b: [u8], path: str, target_section: str, max_insns: u64, fmt: str) -> str {
     let res = decode_code_insns(b, path, target_section, max_insns)
     if res.3.len() > 0u64 && fmt == "json" {
@@ -236,6 +252,7 @@ pub fn bray_cfg_out(b: [u8], path: str, target_section: str, max_insns: u64, fmt
     let cfg = build_flow_graph(res.2, res.1.view_of(), b)
     if fmt == "dot" { return emit_cfg_dot(cfg) }
     if fmt == "mermaid" { return emit_cfg_mermaid(cfg) }
+    if fmt == "svg" { return emit_cfg_svg_live(b, res.0, res.2, res.1.view_of(), cfg) }
     emit_cfg_json(path, res.0.arch, cfg)
 }
 
@@ -457,9 +474,11 @@ pub fn bray_func_flow_graph(b: [u8], path: str, func_q: str, max_insns: u64, fmt
     match resolve_symbol_range_bytes(b, info, func_q) {
         .Some(r) => {
             let insns = disasm_by_arch(b, info.arch, r.0, r.1, r.2, lim)
+            annotate_insns(b, info, mut insns)
             let cfg = build_flow_graph(r.3, insns.view_of(), b)
             if fmt == "dot" { return emit_cfg_dot(cfg) }
             if fmt == "mermaid" { return emit_cfg_mermaid(cfg) }
+            if fmt == "svg" { return emit_cfg_svg_live(b, info, r.3, insns.view_of(), cfg) }
             emit_cfg_json(path, info.arch, cfg)
         }
         .None => "bloodray cfg error: function '$func_q' not found\n"
@@ -910,6 +929,7 @@ pub fn bray_cfg_out_arch(b: [u8], path: str, target_section: str, max_insns: u64
     let cfg = build_flow_graph(res.2, res.1.view_of(), b)
     if fmt == "dot" { return emit_cfg_dot(cfg) }
     if fmt == "mermaid" { return emit_cfg_mermaid(cfg) }
+    if fmt == "svg" { return emit_cfg_svg_live(b, res.0, res.2, res.1.view_of(), cfg) }
     emit_cfg_json(path, res.0.arch, cfg)
 }
 

@@ -25,10 +25,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld
 
-      - name: Install Blood 0.0.29
+      - name: Install Blood 0.0.30
         run: |
           curl -fsSL https://blood-lang.org/install.sh -o /tmp/install-blood.sh
-          sh /tmp/install-blood.sh --version 0.0.29
+          sh /tmp/install-blood.sh --version 0.0.30
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Build offline studio site
