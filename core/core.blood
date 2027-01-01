@@ -1,6 +1,6 @@
 // Public zero-capability facade for bloodray_core (caps: [], deps: []).
 
-pub const VERSION: str = "9.2.0"
+pub const VERSION: str = "9.2.1"
 
 pub fn detect_format(b: [u8]) -> str {
     if b.len() >= 4u64 && b[0] == 0x7fu8 && b[1] == 0x45u8 && b[2] == 0x4cu8 && b[3] == 0x46u8 {
@@ -968,6 +968,18 @@ pub fn bray_func_taint(b: [u8], path: str, func_q: str, max_insns: u64, as_json:
     bray_func_taint_fmt(b, path, func_q, max_insns, if as_json { "json" } else { "text" })
 }
 
+pub fn is_plt_section_addr(info: BinaryInfo, vaddr: u64) -> bool {
+    if vaddr == 0u64 { return false }
+    for sec in info.sections {
+        if sec.name != ".plt" && sec.name != ".plt.got" && sec.name != ".plt.sec" { continue }
+        if sec.size == 0u64 || sec.vaddr == 0u64 { continue }
+        if vaddr >= sec.vaddr && vaddr - sec.vaddr < sec.size {
+            return true
+        }
+    }
+    false
+}
+
 pub fn collect_all_funcs_taint(b: [u8], path: str, max_insns: u64) -> (BinaryInfo, Vec<TaintFinding>, Vec<TaintFuncSummary>, TaintMeta, u64) {
     let info = inspect_bytes(b, path)
     let dm = default_taint_meta()
@@ -984,6 +996,7 @@ pub fn collect_all_funcs_taint(b: [u8], path: str, max_insns: u64) -> (BinaryInf
     for sym in info.symbols {
         if swept >= 64u64 { break }
         if sym.sym_type != "FUNC" || sym.is_import || sym.size == 0u64 || sym.name.len() == 0u64 { continue }
+        if sym.section == ".plt" || sym.section == ".plt.got" || sym.section == ".plt.sec" || is_elf_mapping_symbol(sym.name) || is_plt_section_addr(info, sym.vaddr) { continue }
         match resolve_symbol_range_bytes(b, info, sym.name) {
             .Some(r) => {
                 swept += 1u64

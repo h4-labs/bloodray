@@ -1698,7 +1698,7 @@ pub fn analyze_taint_interproc_meta(b: [u8], info: BinaryInfo, func_name: str, s
         let sym_szs: Vec<u64> = []
         for sym in info.symbols {
             if sym.vaddr == 0u64 || sym.is_import || sym.sym_type != "FUNC" { continue }
-            if sym.section == ".plt" || sym.section == ".plt.sec" || is_elf_mapping_symbol(sym.name) { continue }
+            if sym.section == ".plt" || sym.section == ".plt.got" || sym.section == ".plt.sec" || is_elf_mapping_symbol(sym.name) || is_plt_section_addr(info, sym.vaddr) { continue }
             let ns = taint_norm_sym(sym.name)
             if ns.len() == 0u64 || taint_is_known_api(ns) { continue }
             if !sym_map.contains_str(ns) {
