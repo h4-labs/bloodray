@@ -148,7 +148,7 @@
     <div class="brand">
       <span class="brand-dot"></span>
       <span>bloodray</span>
-      <small id="verLabel">Offline Studio • Pure Blood 0.0.29</small>
+      <small id="verLabel">Offline Studio • Pure Blood 0.0.30</small>
     </div>
     <div class="header-right">
       <span class="badge ok" id="wasmStatus">Loading bloodray.wasm…</span>
@@ -681,7 +681,7 @@
       document.getElementById("curFileLabel").textContent = `${fname} (${bytes.length.toLocaleString()} B)`;
       const insp = JSON.parse(callWasm("bray_inspect", binA, nameA));
       cache.inspect = insp;
-      document.getElementById("verLabel").textContent = `v${insp.version} • Pure Blood 0.0.29`;
+      document.getElementById("verLabel").textContent = `v${insp.version} • Pure Blood 0.0.30`;
 
       const sel = document.getElementById("secSel");
       clear(sel);
@@ -709,6 +709,11 @@
     function ensureCfg() {
       const k = "cfg:" + getSec();
       if (!cache[k]) cache[k] = JSON.parse(callWasm("bray_cfg", binA, nameA, getSec(), 512));
+      return cache[k];
+    }
+    function ensureCfgSvg() {
+      const k = "cfg_svg:" + getSec();
+      if (!cache[k]) cache[k] = callWasm("bray_cfg_svg", binA, nameA, getSec(), 512);
       return cache[k];
     }
     function ensureIr() {
@@ -1277,8 +1282,8 @@
       if (cfg.error) { root.appendChild(el("div", { class: "card", text: cfg.error })); return; }
       const layoutBtn = el("button", {
         class: "btn",
-        text: cfgLayout === "layered" ? "Layout: Layered (Sugiyama)" : "Layout: Grid",
-        onclick: () => { cfgLayout = cfgLayout === "layered" ? "grid" : "layered"; renderActive(); },
+        text: cfgLayout === "layered" ? "Layout: Layered (Sugiyama)" : cfgLayout === "grid" ? "Layout: Grid" : "Layout: Taint-Overlay SVG (Blood)",
+        onclick: () => { cfgLayout = cfgLayout === "layered" ? "taint-svg" : cfgLayout === "taint-svg" ? "grid" : "layered"; renderActive(); },
       });
       const copyMm = el("button", {
         class: "btn",
@@ -1316,6 +1321,23 @@
       root.appendChild(hdr);
 
       const loopHdrs = new Set((cfg.loops || []).map((l) => l.header_id));
+      if (cfgLayout === "taint-svg") {
+        const svgText = ensureCfgSvg();
+        if (svgText.trimStart().startsWith("<svg")) {
+          const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+          const parsedSvg = doc.documentElement;
+          const wrap = el("div", { class: "svg-box", style: "overflow:auto;padding:12px" });
+          const imported = document.importNode(parsedSvg, true);
+          imported.style.maxWidth = "100%";
+          imported.style.height = "auto";
+          cfgSvgRef = imported;
+          wrap.appendChild(imported);
+          root.appendChild(wrap);
+          return;
+        }
+        root.appendChild(el("div", { class: "card", text: svgText }));
+        return;
+      }
       const blocks = (cfg.blocks || []).slice(0, 120);
       const bw = 184, bh = 58;
       let pos = new Map(), backSet = new Set();

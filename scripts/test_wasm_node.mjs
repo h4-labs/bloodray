@@ -114,6 +114,10 @@ if (disRaw.instructions.length !== 7 || disRaw.instructions[0].mnemonic !== "end
 }
 const cfgRaw = JSON.parse(callBuf("bray_cfg", loopCode, "loop.bin", "raw", 64));
 if (cfgRaw.loop_count !== 1) throw new Error(`expected 1 loop, got ${cfgRaw.loop_count}`);
+const cfgSvgRaw = callBuf("bray_cfg_svg", loopCode, "loop.bin", "raw", 64);
+if (!cfgSvgRaw.includes("<svg ") || !cfgSvgRaw.includes('data-edge="loop_back"') || cfgSvgRaw.toLowerCase().includes("<script")) {
+  throw new Error(`unexpected bray_cfg_svg output: ${cfgSvgRaw.slice(0, 200)}`);
+}
 const xrRaw = JSON.parse(callBuf("bray_xrefs", loopCode, "loop.bin", "raw", 64));
 if (xrRaw.count < 2) throw new Error(`expected >= 2 xrefs, got ${xrRaw.count}`);
 const cgRaw = JSON.parse(callBuf("bray_callgraph", loopCode, "loop.bin", "raw", 64));
@@ -371,7 +375,7 @@ if (taintSarifWasm.version !== "2.1.0" || taintSarifWasm.runs[0].tool.driver.rul
   throw new Error(`unexpected bray_taint_sarif output: ${JSON.stringify(taintSarifWasm)}`);
 }
 
-console.log("PASS [wasm-node 2]: all 22 WASM exports verified (inspect/disasm/cfg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch/dossier/dossier_diff/taint/taint_sarif)");
+console.log("PASS [wasm-node 2]: all 23 WASM exports verified (inspect/disasm/cfg/cfg_svg/xrefs/callgraph/ir/strings/sigs/audit/diff/demangle/scan_yara/capa/decompile/func_disasm/func_decompile/emulate/emulate_arch/dossier/dossier_diff/taint/taint_sarif)");
 
 if (cliPath && fs.existsSync(cliPath)) {
   const cliBytes = fs.readFileSync(cliPath);
