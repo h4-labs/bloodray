@@ -457,4 +457,36 @@ if (cliPath && fs.existsSync(cliPath)) {
   console.log(`PASS [wasm-node 8]: CLI === WASM byte-for-byte taint+taint_sarif parity (${cliTaint.length}/${cliTaintSarif.length} bytes)`);
 }
 
+{
+  const na = enc.encode("base.bin"), nb = enc.encode("target.bin"), fj = enc.encode("json"), fsFmt = enc.encode("svg");
+  const pA = w.blood_alloc(16, 16) >>> 0, pB = w.blood_alloc(16, 16) >>> 0;
+  const pNA = w.blood_alloc(na.length, 16) >>> 0, pNB = w.blood_alloc(nb.length, 16) >>> 0;
+  const pFJ = w.blood_alloc(fj.length, 16) >>> 0, pFS = w.blood_alloc(fsFmt.length, 16) >>> 0;
+  let outCap = 65536, outP = w.blood_alloc(outCap, 16) >>> 0;
+  try {
+    new Uint8Array(w.memory.buffer, pNA, na.length).set(na);
+    new Uint8Array(w.memory.buffer, pNB, nb.length).set(nb);
+    new Uint8Array(w.memory.buffer, pFJ, fj.length).set(fj);
+    new Uint8Array(w.memory.buffer, pFS, fsFmt.length).set(fsFmt);
+    const n1 = w.bray_taint_diff(pA, 4, pNA, na.length, pB, 4, pNB, nb.length, pFJ, fj.length, 128, outP, outCap);
+    if (n1 < 0) throw new Error(`bray_taint_diff json failed: ${n1}`);
+    const tdObj = JSON.parse(dec.decode(new Uint8Array(w.memory.buffer, outP, n1)));
+    if (tdObj.schema !== "bloodray-taint-diff/v1" || tdObj.version !== "9.2.0") {
+      throw new Error(`unexpected taint_diff schema/version: ${JSON.stringify(tdObj)}`);
+    }
+    const n2 = w.bray_taint_diff(pA, 4, pNA, na.length, pB, 4, pNB, nb.length, pFS, fsFmt.length, 128, outP, outCap);
+    if (n2 < 0) throw new Error(`bray_taint_diff svg failed: ${n2}`);
+    const tdSvg = dec.decode(new Uint8Array(w.memory.buffer, outP, n2));
+    if (!tdSvg.includes("<svg ") || tdSvg.includes("<script")) {
+      throw new Error("invalid bray_taint_diff svg output");
+    }
+    console.log("PASS [wasm-node 9]: bray_taint_diff JSON+SVG verified inside 0-import wasm32");
+  } finally {
+    w.blood_free(pA, 16); w.blood_free(pB, 16);
+    w.blood_free(pNA, na.length); w.blood_free(pNB, nb.length);
+    w.blood_free(pFJ, fj.length); w.blood_free(pFS, fsFmt.length);
+    w.blood_free(outP, outCap);
+  }
+}
+
 console.log("ALL BLOODRAY WASM32 NODE TESTS PASSED");

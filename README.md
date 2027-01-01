@@ -1,6 +1,6 @@
 # bloodray
 
-Zero-authority (`caps: []`, `deps: []`) offline reverse-engineering workbench and binary security platform written in pure Blood `0.0.29`.
+Zero-authority (`caps: []`, `deps: []`) offline reverse-engineering workbench and binary security platform written in pure Blood `0.0.30`.
 
 - **Live Browser Studio (0 bytes uploaded, 0 WASM imports):** https://h4-labs.github.io/bloodray/
 - **Releases:** https://github.com/h4-labs/bloodray/releases
@@ -11,8 +11,8 @@ flowchart LR
     C --> P["Parsers + entropy + strings + sigs + YARA"]
     C --> D["x86-64 (+AVX2/BMI2) / AArch64 / RV64IM+C / WASM"]
     C --> A["CFG / dominators / loops / xrefs / SCC / Micro-IR / BinDiff / SARIF 2.1.0"]
-    A --> CLI["CLI + 16-tool MCP 2026-07-28 ([.Fs, .Stdio, .Env])"]
-    A --> W["bloodray.wasm (caps: [], 22 exports, 0 imports)"]
+    A --> CLI["CLI + 17-tool MCP 2026-07-28 ([.Fs, .Stdio, .Env])"]
+    A --> W["bloodray.wasm (caps: [], 23 exports, 0 imports)"]
     W --> Web["Offline Interactive Browser Studio"]
 ```
 
@@ -24,7 +24,7 @@ flowchart LR
 | **Architectures** | `x86-64` (incl. VEX2/VEX3 AVX/AVX2/BMI1/BMI2), `AArch64` (ARMv8 `DecodeBitMasks`, signed loads `ldrsb`/`ldrsh`/`ldrsw`/`ldpsw`, `udiv`/`sdiv`/`rev*`/`clz`, BTI/PAC, AdvSIMD/FP), `RISC-V RV64IM+C` (16-bit compressed), `WASM` bytecode |
 | **Analysis** | Recursive/multi-root CFG, Cooper-Harvey-Kennedy dominators, natural loops, McCabe CC, RIP-rel xrefs + string previews, ELF PLT/GOT symbol resolution (`<sym>@plt` / `<sym>@GOT`), Tarjan SCC call graph (**incl. resolved PE32+ IAT & ELF `-fno-plt` `@GOT` indirect call edges**), typed Micro-IR + **structured `while`/`do-while`/`if`/`if-else` decompiler** (incl. nested `if` inside `while` bodies, ABI alias annotations, self-copy suppression), structural BinDiff (imports/sections/mitigations/3-gram Jaccard), stripped Go `pclntab` symbol recovery (Go 1.2–1.20+), stripped DWARF `.eh_frame` CIE/FDE function boundary recovery (`341/341` matched `readelf` on `/usr/bin/ls`) |
 | **Security** | 34-rule OASIS SARIF 2.1.0 auditor (`BRAY001`–`BRAY034`, incl. UAC elevation, pre-entry constructors, CLR/.NET mixed-mode native code, weak/re-exported/upward/lazy Mach-O dylibs, legacy `DT_RPATH`/`LC_LINKER_OPTION`, suspicious PE entry points, and non-standard ELF `PT_INTERP`), 24-rule MITRE ATT&CK behavioral capability inference (`capa`: `CAPA001`–`CAPA024`), **witness-carrying 3-hop Tarjan-SCC fixed-point inter-procedural taint engine** (`TAINT001`–`TAINT006`: `CWE-78`/`134`/`120`/`427`/`190`/`94` over 6-arg Micro-IR, SysV AMD64 + **Windows PE32+ MS x64 ABI** `rcx`/`rdx`/`r8`/`r9` across IR lifter, structured decompiler parameter inference, and taint engine + AArch64 + RV64IM+C, conservative forward basic-block worklist lattice with `csel`/`cmov` `select` lifting, bounded 3-hop BFS callee discovery + iterative Tarjan SCC reverse-topological fixed-point with mutual-recursion cycle termination, chronological `TaintStep` witness chains (`source -> call/propagate/out_param -> sink` with exact addresses), **OASIS SARIF 2.1.0 `codeFlows`/`threadFlows`/`threadFlowLocations` export**, **zero-script SVG call-chain diagrams** in both HTML dossier and Browser Studio, RV64 `lui`/`auipc`+`addi` RO lifting, AArch64/RV64 stack load/store lifting, out-param buffer & stack-spill taint propagation, zero FPs on constant `.rodata` literals), **zero-authority triple-ISA sandboxed micro-emulator** (`x86-64` SSE2/`div`/`idiv`/`imul`/`adc`/`sbb`/`set*`/`cmov`/`bswap` + `AArch64` `csel`/`madd`/`ubfm`/`sbfm`/`udiv`/`sdiv`/signed loads + `RISC-V RV64IM+C` `mulh*` stack-string & XOR/ADD/ROL deobfuscation), XOR-masked crypto/packer/compiler signatures (no self-match FPs), ASCII + UTF-16LE classified strings, multi-rule YARA-subset engine (hex wildcards, `wide`/`nocase`, boolean conditions), Itanium C++ / Rust legacy (`_ZN`) & v0 (`_R`) demangling |
-| **Delivery** | Native CLI, 16-tool MCP `2026-07-28` stdio server, composite GitHub Action (`action.yml`), reproducible dual-build 22-export 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte incl. `bray_taint_sarif`), offline GitHub Pages Studio with 1-click 2-hop `Taint Demo` (`4` live callee summaries) + real `clang`+`lld-link` `PE64 Win64` demo (`2,560` B, `.pdata` + IAT tail-calls + Win64 taint) + `Download Taint SARIF`, single/diff HTML dossier export (incl. `+NEW`/`-FIXED` taint deltas) & live triple-ISA x86-64/ARM64/RV64 XOR deobfuscator |
+| **Delivery** | Native CLI (incl. **`taint-diff <old> <new> [--format json|text|md|svg] [--fail-on-regression]`**), 17-tool MCP `2026-07-28` stdio server (incl. `bray_taint_diff`), composite GitHub Action (`action.yml`), reproducible dual-build 23-export 0-import `bloodray.wasm` (`CLI === WASM` byte-for-byte incl. `bray_taint_sarif` + `bray_taint_diff`), offline GitHub Pages Studio with 1-click 2-hop `Taint Demo` (`4` live callee summaries) + real `clang`+`lld-link` `PE64 Win64` demo (`2,560` B, `.pdata` + IAT tail-calls + Win64 taint) + `Download Taint SARIF`, single/diff HTML dossier export (incl. `+NEW`/`-FIXED` taint deltas) & live triple-ISA x86-64/ARM64/RV64 XOR deobfuscator |
 
 ## Measured Local Performance (Linux x86-64, 1.76 MB self-ELF / 1.41 MB WASM)
 
@@ -81,6 +81,7 @@ gh attestation verify bloodray --owner h4-labs
 ./bloodray ir ./binary --count 64 [--func main|0x4020] --format text|json [--structured]
 ./bloodray decompile ./binary [--func main|0x4020] --count 64 [--raw --arch x86_64] --format text|json
 ./bloodray taint ./binary [--func main|0x4020] --count 512 [--raw --arch x86_64|aarch64|riscv64] --format json|text|sarif
+./bloodray taint-diff ./old.elf ./new.elf [--count 512] --format json|text|md|svg [--fail-on-regression]
 ./bloodray strings ./binary --min-len 6
 ./bloodray sigs ./binary
 ./bloodray scan ./binary (--pattern "4d 5a ?? 00" | --rules rules.yara)
