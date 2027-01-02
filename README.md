@@ -4,6 +4,8 @@
 
 **[Open Browser Studio](https://h4-labs.github.io/bloodray/)** · **[Releases](https://github.com/h4-labs/bloodray/releases/latest)** · **[Technical Reference](docs/REFERENCE.md)**
 
+![bloodray browser studio running zero-upload inter-procedural taint analysis](docs/studio.png)
+
 ## Install in 10 Seconds
 
 ```bash
