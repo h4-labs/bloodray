@@ -58,7 +58,7 @@ Measured via `python3 scripts/bench.py ./bloodray ./web/bloodray.wasm` (median o
 ## GitHub Action
 
 ```yaml
-- uses: h4-labs/bloodray@v9.4.0
+- uses: h4-labs/bloodray@v9.4.1
   with:
     target: dist/app
     baseline: prev/app

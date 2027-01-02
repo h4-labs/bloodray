@@ -1,6 +1,6 @@
 # bloodray Technical Reference
 
-Detailed format coverage, architecture support, verification gates, and CLI/MCP reference for `bloodray v9.4.0` (pure Blood `0.0.30`).
+Detailed format coverage, architecture support, verification gates, and CLI/MCP reference for `bloodray v9.4.1` (pure Blood `0.0.30`).
 
 ## Formats
 
