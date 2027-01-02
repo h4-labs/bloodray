@@ -34,7 +34,7 @@ Detailed format coverage, architecture support, verification gates, and CLI/MCP 
 ```sh
 bloodray inspect ./binary [--format json|text] [--demangle]
 bloodray disasm ./binary [--section .text | --func main|0x4020] [--addr 0x1000] [--count 64] [--raw] [--arch x86_64|aarch64|riscv64]
-bloodray cfg ./binary --count 512 [--func main|0x4020] [--raw --arch aarch64] --format json|dot|mermaid
+bloodray cfg ./binary --count 512 [--func main|0x4020] [--raw --arch aarch64] --format json|dot|mermaid|svg
 bloodray xrefs ./binary --count 1024
 bloodray callgraph ./binary --count 2048 --format json|mermaid [--demangle]
 bloodray ir ./binary --count 64 [--func main|0x4020] --format text|json [--structured]
@@ -45,7 +45,7 @@ bloodray strings ./binary --min-len 6
 bloodray sigs ./binary
 bloodray scan ./binary (--pattern "4d 5a ?? 00" | --rules rules.yara)
 bloodray demangle "_RNvCs123_4core3foo"
-bloodray audit ./binary --format sarif|text|junit|intoto
+bloodray audit ./binary --format sarif|text|junit
 bloodray capa ./binary --format json|text
 bloodray dossier ./binary [--baseline ./old.elf] --format html|json
 bloodray emulate ./binary [--section .text | --func main|0x4020 | --raw] [--count 2048] --format json|text

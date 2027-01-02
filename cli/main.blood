@@ -24,7 +24,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray disasm <file> [--section NAME | --func NAME|0xVA] [--addr HEX] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray strings <file> [--min-len N] [--count N] [--format json|text]\n")
     write_stdout("  bloodray sigs <file> [--format json|text]\n")
-    write_stdout("  bloodray cfg <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|dot|mermaid]\n")
+    write_stdout("  bloodray cfg <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|dot|mermaid|svg]\n")
     write_stdout("  bloodray xrefs <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64]\n")
     write_stdout("  bloodray callgraph <file> [--section NAME] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|mermaid] [--demangle]\n")
     write_stdout("  bloodray ir <file> [--section NAME | --func NAME|0xVA] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text] [--structured]\n")
@@ -32,6 +32,7 @@ fn print_help() needs { std.sys.Stdio } {
     write_stdout("  bloodray taint <file> [--section NAME | --func NAME|0xVA | --all-funcs] [--count N] [--raw] [--arch x86_64|aarch64|riscv64] [--format json|text|sarif|junit|intoto]\n")
     write_stdout("  bloodray taint-diff <file_a> <file_b> [--count N] [--format json|text|md|svg|sarif|junit|intoto] [--fail-on-regression]\n")
     write_stdout("  bloodray audit <file> [--format sarif|text|junit]\n")
+    write_stdout("  bloodray capa <file> [--format json|text]\n")
     write_stdout("  bloodray dossier <file> [--baseline <base>] [--format html|json]\n")
     write_stdout("  bloodray emulate <file> [--section NAME | --func NAME|0xVA] [--count STEPS] [--raw --arch x86_64|aarch64|riscv64] [--format json|text]\n")
     write_stdout("  bloodray diff <file_a> <file_b> [--format json|text]\n")
@@ -193,6 +194,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             i += 1u64
         } else if a == "--structured" {
             do_structured = true
+            i += 1u64
         } else if a == "--all-funcs" {
             all_funcs = true
             i += 1u64
@@ -212,6 +214,17 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             std.sys.Stdio.eprintln("bloodray: unexpected positional argument '$a'")
             return 2u8
         }
+    }
+
+    if cmd != "inspect" && cmd != "disasm" && cmd != "strings" && cmd != "sigs"
+        && cmd != "cfg" && cmd != "xrefs" && cmd != "callgraph" && cmd != "ir"
+        && cmd != "decompile" && cmd != "taint" && cmd != "taint-diff" && cmd != "audit"
+        && cmd != "capa" && cmd != "dossier" && cmd != "emulate" && cmd != "diff"
+        && cmd != "scan" && cmd != "mitigations" && cmd != "hash"
+    {
+        std.sys.Stdio.eprintln("bloodray: unknown command '$cmd'")
+        print_help()
+        return 2u8
     }
 
     if file_path.len() == 0u64 {
